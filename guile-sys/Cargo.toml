@@ -1,0 +1,8 @@
+[package]
+name = "hubert-guile-sys"
+description = "Raw libguile bindings for Hubert (milestone 3)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

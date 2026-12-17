@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["core", "render", "guile-sys", "guile", "app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+
+[workspace.dependencies]
+# Pinned per spec: GPUI by exact version, helix-core by git tag.
+gpui = { version = "=0.3.0" }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"] }
+helix-core = { git = "https://github.com/helix-editor/helix", tag = "25.07.1" }
+hubert-core = { path = "core" }
+hubert-render = { path = "render" }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+debug = "line-tables-only"

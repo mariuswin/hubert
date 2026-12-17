@@ -1,0 +1,58 @@
+{
+  description = "Hubert: a GUI text editor in Rust (GPUI), programmable in Guile Scheme";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # GPUI tracks the latest stable Rust, often ahead of nixpkgs; the exact
+    # toolchain is pinned in rust-toolchain.toml.
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs = { self, nixpkgs, rust-overlay }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" ];
+      forAll = f: nixpkgs.lib.genAttrs systems (system:
+        f (import nixpkgs { inherit system; overlays = [ rust-overlay.overlays.default ]; }));
+    in {
+      devShells = forAll (pkgs:
+        let
+          # Libraries GPUI loads at run time with dlopen (Vulkan, Wayland, X11, xkb).
+          runtimeLibs = with pkgs; [
+            vulkan-loader
+            wayland
+            libxkbcommon
+            libx11
+            libxcb
+            libxcursor
+            libxrandr
+            libxi
+            fontconfig
+            freetype
+          ];
+        in {
+          default = pkgs.mkShell {
+            nativeBuildInputs = with pkgs; [
+              (rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
+              pkg-config
+              cmake
+              clang
+              python3
+            ];
+            buildInputs = runtimeLibs ++ (with pkgs; [
+              alsa-lib
+              openssl
+              zstd
+              guile_3_0
+              gst_all_1.gstreamer
+              gst_all_1.gst-plugins-base
+              tree-sitter
+            ]);
+            LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
+          };
+        });
+    };
+}

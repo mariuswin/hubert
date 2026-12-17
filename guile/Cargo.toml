@@ -1,0 +1,8 @@
+[package]
+name = "hubert-guile"
+description = "Hubert's Rust-Guile boundary (milestone 3)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

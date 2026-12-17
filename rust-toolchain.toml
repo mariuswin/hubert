@@ -1,0 +1,5 @@
+[toolchain]
+# GPUI tracks the latest stable Rust; gpui 0.3.0 needs >= 1.100.
+channel = "1.100.1"
+components = ["rustfmt", "clippy", "rust-src"]
+profile = "minimal"
