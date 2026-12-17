@@ -1,0 +1,10 @@
+[package]
+name = "hubert-render"
+description = "Hubert layout engine and GPUI editor element"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+hubert-core.workspace = true
