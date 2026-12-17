@@ -1,0 +1,706 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use helix_core::{
+    Change, ChangeSet, LineEnding, Range, Rope, Selection, SmallVec, Tendril, Transaction,
+    chars::{CharCategory, categorize_char},
+    graphemes::{next_grapheme_boundary, prev_grapheme_boundary},
+    history::{History, State},
+};
+
+use crate::io::LoadedText;
+
+/// Consecutive edits of the same kind within this window form one undo step.
+const UNDO_GROUP_TIMEOUT: Duration = Duration::from_millis(1000);
+
+/// What kind of edit a transaction is. Consecutive `Insert`,
+/// `DeleteBackward` or `DeleteForward` edits are grouped into one undo step
+/// (typing a word undoes as a whole); `Other` is always its own step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditKind {
+    Insert,
+    DeleteBackward,
+    DeleteForward,
+    Other,
+}
+
+/// How one transaction changed the line structure, in the line numbers of
+/// the text *before* that transaction: lines `start .. start + old_count`
+/// were replaced by `new_count` lines. The layout engine uses this to splice
+/// its height index and drop stale line layouts.
+///
+/// [`Buffer::drain_line_edits`] returns them in application order: apply
+/// each one to the result of the previous.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineEdit {
+    pub start: usize,
+    pub old_count: usize,
+    pub new_count: usize,
+}
+
+/// An immutable view of a buffer at one version. Cloning a rope is O(1),
+/// so snapshots are cheap to publish after every transaction.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub text: Rope,
+    pub selection: Selection,
+    pub version: u64,
+}
+
+struct PendingGroup {
+    kind: EditKind,
+    original: State,
+    transaction: Transaction,
+    last_edit: Instant,
+}
+
+/// A text buffer: rope, one selection set, undo history and file metadata.
+pub struct Buffer {
+    text: Rope,
+    selection: Selection,
+    history: History,
+    pending: Option<PendingGroup>,
+    path: Option<PathBuf>,
+    line_ending: LineEnding,
+    has_bom: bool,
+    /// History revision that matches the file on disk.
+    saved_revision: Option<usize>,
+    version: u64,
+    line_edits: Vec<LineEdit>,
+}
+
+impl Default for Buffer {
+    fn default() -> Self {
+        Self::from_text(Rope::new())
+    }
+}
+
+impl Buffer {
+    pub fn from_text(text: Rope) -> Self {
+        let line_ending =
+            helix_core::line_ending::auto_detect_line_ending(&text).unwrap_or(helix_core::NATIVE_LINE_ENDING);
+        Self {
+            text,
+            selection: Selection::point(0),
+            history: History::default(),
+            pending: None,
+            path: None,
+            line_ending,
+            has_bom: false,
+            saved_revision: Some(0),
+            version: 0,
+            line_edits: Vec::new(),
+        }
+    }
+
+    pub fn with_text(s: &str) -> Self {
+        Self::from_text(Rope::from_str(s))
+    }
+
+    pub fn from_loaded(loaded: LoadedText, path: Option<PathBuf>) -> Self {
+        let mut b = Self::from_text(loaded.text);
+        b.line_ending = loaded.line_ending;
+        b.has_bom = loaded.has_bom;
+        b.path = path;
+        b
+    }
+
+    // ----- accessors -------------------------------------------------------
+
+    pub fn text(&self) -> &Rope {
+        &self.text
+    }
+
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn line_ending(&self) -> LineEnding {
+        self.line_ending
+    }
+
+    pub fn has_bom(&self) -> bool {
+        self.has_bom
+    }
+
+    /// Increments on every change to the text (not on selection changes).
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn is_modified(&self) -> bool {
+        self.pending.is_some() || self.saved_revision != Some(self.history.current_revision())
+    }
+
+    pub fn display_name(&self) -> String {
+        match &self.path {
+            Some(p) => {
+                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
+            }
+            None => "untitled".into(),
+        }
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot { text: self.text.clone(), selection: self.selection.clone(), version: self.version }
+    }
+
+    /// Line edits since the last call, in application order.
+    pub fn drain_line_edits(&mut self) -> Vec<LineEdit> {
+        std::mem::take(&mut self.line_edits)
+    }
+
+    /// The primary cursor as (line, column in chars), both 0-based.
+    pub fn cursor_line_col(&self) -> (usize, usize) {
+        let head = self.selection.primary().head;
+        let line = self.text.char_to_line(head);
+        (line, head - self.text.line_to_char(line))
+    }
+
+    /// The selected text of every range, joined by the buffer's line ending.
+    pub fn selected_text(&self) -> String {
+        let slice = self.text.slice(..);
+        let parts: Vec<_> = self.selection.iter().filter(|r| !r.is_empty()).map(|r| r.fragment(slice)).collect();
+        parts.join(self.line_ending.as_str())
+    }
+
+    // ----- saving ----------------------------------------------------------
+
+    /// Ends the current undo group and returns what the background writer
+    /// needs. Call [`Self::mark_saved`] with the returned revision once the
+    /// write succeeded.
+    pub fn begin_save(&mut self) -> (Rope, bool, usize) {
+        self.commit_pending();
+        (self.text.clone(), self.has_bom, self.history.current_revision())
+    }
+
+    pub fn mark_saved(&mut self, revision: usize, path: PathBuf) {
+        self.saved_revision = Some(revision);
+        self.path = Some(path);
+    }
+
+    pub fn set_path(&mut self, path: PathBuf) {
+        self.path = Some(path);
+    }
+
+    // ----- selection -------------------------------------------------------
+
+    pub fn set_selection(&mut self, selection: Selection) {
+        self.commit_pending();
+        let max = self.text.len_chars();
+        self.selection = selection.transform(|r| Range::new(r.anchor.min(max), r.head.min(max)));
+    }
+
+    /// Moves every range's head to the position `f` computes for it.
+    /// `extend` keeps the anchor (Shift), otherwise ranges collapse.
+    pub fn move_heads(&mut self, extend: bool, mut f: impl FnMut(&Rope, Range) -> usize) {
+        self.commit_pending();
+        let text = &self.text;
+        let max = text.len_chars();
+        let ranges: SmallVec<[Range; 1]> = self
+            .selection
+            .iter()
+            .map(|&r| {
+                let head = f(text, r).min(max);
+                if extend { Range::new(r.anchor, head) } else { Range::point(head) }
+            })
+            .collect();
+        self.selection = Selection::new(ranges, self.selection.primary_index());
+    }
+
+    /// Left/Right. Without Shift, a non-empty range collapses to its edge.
+    pub fn move_horizontally(&mut self, forward: bool, extend: bool) {
+        if !extend && self.selection.iter().any(|r| !r.is_empty()) {
+            self.move_heads(false, |_, r| if forward { r.to() } else { r.from() });
+            return;
+        }
+        self.move_heads(extend, |text, r| {
+            let s = text.slice(..);
+            if forward { next_grapheme_boundary(s, r.head) } else { prev_grapheme_boundary(s, r.head) }
+        });
+    }
+
+    /// Ctrl+Left/Right: to the previous word start or next word end.
+    pub fn move_word(&mut self, forward: bool, extend: bool) {
+        self.move_heads(extend, |text, r| word_boundary(text, r.head, forward));
+    }
+
+    pub fn move_line_start(&mut self, extend: bool) {
+        self.move_heads(extend, |text, r| text.line_to_char(text.char_to_line(r.head)));
+    }
+
+    pub fn move_line_end(&mut self, extend: bool) {
+        self.move_heads(extend, |text, r| line_end(text, text.char_to_line(r.head)));
+    }
+
+    pub fn move_doc_start(&mut self, extend: bool) {
+        self.move_heads(extend, |_, _| 0);
+    }
+
+    pub fn move_doc_end(&mut self, extend: bool) {
+        self.move_heads(extend, |text, _| text.len_chars());
+    }
+
+    pub fn select_all(&mut self) {
+        self.set_selection(Selection::single(0, self.text.len_chars()));
+    }
+
+    // ----- editing ---------------------------------------------------------
+
+    /// Replaces every range with `s` and puts a cursor after each insertion.
+    pub fn insert_text(&mut self, s: &str) {
+        self.insert_with_kind(s, EditKind::Insert);
+    }
+
+    /// Like [`Self::insert_text`] but always its own undo step.
+    pub fn paste(&mut self, s: &str) {
+        self.insert_with_kind(s, EditKind::Other);
+    }
+
+    pub fn insert_newline(&mut self) {
+        let le = self.line_ending.as_str();
+        self.insert_with_kind(le, EditKind::Insert);
+    }
+
+    fn insert_with_kind(&mut self, s: &str, kind: EditKind) {
+        let t = Tendril::from(s);
+        let changes = self.selection.iter().map(|r| (r.from(), r.to(), Some(t.clone()))).collect();
+        self.edit(changes, kind);
+    }
+
+    /// Backspace: deletes each selection, or the grapheme before each cursor.
+    pub fn delete_backward(&mut self) {
+        let s = self.text.slice(..);
+        let changes = self
+            .selection
+            .iter()
+            .map(|r| {
+                if r.is_empty() { (prev_grapheme_boundary(s, r.head), r.head, None) } else { (r.from(), r.to(), None) }
+            })
+            .collect();
+        let kind = if self.selection.iter().all(|r| r.is_empty()) { EditKind::DeleteBackward } else { EditKind::Other };
+        self.edit(changes, kind);
+    }
+
+    /// Delete: deletes each selection, or the grapheme after each cursor.
+    pub fn delete_forward(&mut self) {
+        let s = self.text.slice(..);
+        let changes = self
+            .selection
+            .iter()
+            .map(|r| {
+                if r.is_empty() { (r.head, next_grapheme_boundary(s, r.head), None) } else { (r.from(), r.to(), None) }
+            })
+            .collect();
+        let kind = if self.selection.iter().all(|r| r.is_empty()) { EditKind::DeleteForward } else { EditKind::Other };
+        self.edit(changes, kind);
+    }
+
+    /// Deletes the selected text of every range (used by Cut).
+    pub fn delete_selection(&mut self) {
+        let changes =
+            self.selection.iter().filter(|r| !r.is_empty()).map(|r| (r.from(), r.to(), None)).collect::<Vec<_>>();
+        if !changes.is_empty() {
+            self.edit(changes, EditKind::Other);
+        }
+    }
+
+    /// Replaces one char range with `s`, leaving a single cursor after it.
+    /// Used by the platform text-input path (IME composition).
+    pub fn replace_range(&mut self, from: usize, to: usize, s: &str, kind: EditKind) {
+        let max = self.text.len_chars();
+        let (from, to) = (from.min(max), to.min(max));
+        self.selection = Selection::single(from, to);
+        self.edit(vec![(from, to, (!s.is_empty()).then(|| Tendril::from(s)))], kind);
+    }
+
+    /// Applies non-overlapping changes sorted by position, one per resulting
+    /// cursor, and places a cursor at the end of each change.
+    fn edit(&mut self, changes: Vec<Change>, kind: EditKind) {
+        let mut cursors: SmallVec<[Range; 1]> = SmallVec::with_capacity(changes.len());
+        let mut cleaned: Vec<Change> = Vec::with_capacity(changes.len());
+        let mut delta: isize = 0;
+        let mut last_to = 0;
+        for (from, to, ins) in changes {
+            let from = from.max(last_to);
+            let to = to.max(from);
+            let ins_len = ins.as_ref().map_or(0, |t| t.chars().count());
+            let pos = (from as isize + delta) as usize + ins_len;
+            cursors.push(Range::point(pos));
+            delta += ins_len as isize - (to - from) as isize;
+            last_to = to;
+            cleaned.push((from, to, ins));
+        }
+        if cleaned.iter().all(|(f, t, i)| f == t && i.as_ref().is_none_or(|s| s.is_empty())) {
+            return;
+        }
+        let primary = self.selection.primary_index().min(cursors.len().saturating_sub(1));
+        let transaction = Transaction::change(&self.text, cleaned.into_iter());
+        let selection = Selection::new(cursors, primary);
+        self.apply(transaction, selection, kind);
+    }
+
+    fn apply(&mut self, transaction: Transaction, selection: Selection, kind: EditKind) {
+        let now = Instant::now();
+        let continues_group = matches!(&self.pending, Some(p)
+            if p.kind == kind && kind != EditKind::Other && now.duration_since(p.last_edit) < UNDO_GROUP_TIMEOUT);
+        if !continues_group {
+            self.commit_pending();
+        }
+
+        let original = State { doc: self.text.clone(), selection: self.selection.clone() };
+        self.apply_changes(transaction.changes());
+        self.selection = selection;
+
+        match &mut self.pending {
+            Some(p) if continues_group => {
+                let composed = std::mem::replace(&mut p.transaction, Transaction::new(&Rope::new()));
+                p.transaction = composed.compose(transaction);
+                p.last_edit = now;
+            }
+            _ => {
+                self.pending = Some(PendingGroup { kind, original, transaction, last_edit: now });
+            }
+        }
+        if kind == EditKind::Other {
+            self.commit_pending();
+        }
+    }
+
+    /// Applies a change set to the text, recording line edits.
+    fn apply_changes(&mut self, changes: &ChangeSet) {
+        let mut edits: Vec<LineEdit> = Vec::new();
+        let mut deltas: Vec<isize> = Vec::new();
+        for (from, to, ins) in changes.changes_iter() {
+            let start = self.text.char_to_line(from);
+            let end = self.text.char_to_line(to);
+            let inserted_breaks = ins.as_ref().map_or(0, |s| count_line_breaks(s));
+            let old_count = end - start + 1;
+            let delta = (1 + inserted_breaks) as isize - old_count as isize;
+            match edits.last_mut() {
+                // Two changes touching the same line merge into one edit.
+                Some(last) if start < last.start + last.old_count => {
+                    let old_end = (last.start + last.old_count).max(end + 1);
+                    last.old_count = old_end - last.start;
+                    *deltas.last_mut().unwrap() += delta;
+                }
+                _ => {
+                    edits.push(LineEdit { start, old_count, new_count: 0 });
+                    deltas.push(delta);
+                }
+            }
+        }
+        for (e, d) in edits.iter_mut().zip(&deltas) {
+            e.new_count = (e.old_count as isize + d) as usize;
+        }
+        changes.apply(&mut self.text);
+        self.version += 1;
+        // Descending order: applying them in turn never shifts a later one.
+        self.line_edits.extend(edits.into_iter().rev());
+    }
+
+    fn commit_pending(&mut self) {
+        if let Some(p) = self.pending.take() {
+            let tx = p.transaction.with_selection(self.selection.clone());
+            self.history.commit_revision(&tx, &p.original);
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.pending.is_some() || !self.history.at_root()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.commit_pending();
+        let Some(tx) = self.history.undo().cloned() else { return false };
+        self.apply_history(tx);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.commit_pending();
+        let Some(tx) = self.history.redo().cloned() else { return false };
+        self.apply_history(tx);
+        true
+    }
+
+    fn apply_history(&mut self, tx: Transaction) {
+        let mapped = self.selection.clone().map(tx.changes());
+        self.apply_changes(tx.changes());
+        self.selection = tx.selection().cloned().unwrap_or(mapped);
+        let max = self.text.len_chars();
+        self.selection = self.selection.clone().transform(|r| Range::new(r.anchor.min(max), r.head.min(max)));
+    }
+}
+
+/// Char index of the end of `line`, before its line ending.
+pub fn line_end(text: &Rope, line: usize) -> usize {
+    helix_core::line_ending::line_end_char_index(&text.slice(..), line)
+}
+
+fn count_line_breaks(s: &str) -> usize {
+    // ropey's notion of a line break, so counts match `Rope::len_lines`.
+    helix_core::ropey::str_utils::byte_to_line_idx(s, s.len())
+}
+
+/// CUA word motion: Ctrl+Right skips whitespace, then one run of word or
+/// punctuation characters; Ctrl+Left does the same backwards.
+fn word_boundary(text: &Rope, pos: usize, forward: bool) -> usize {
+    let len = text.len_chars();
+    let cat = |c: char| match categorize_char(c) {
+        CharCategory::Whitespace | CharCategory::Eol => 0,
+        CharCategory::Word => 1,
+        _ => 2,
+    };
+    let mut p = pos;
+    if forward {
+        while p < len && cat(text.char(p)) == 0 {
+            p += 1;
+        }
+        if p < len {
+            let k = cat(text.char(p));
+            while p < len && cat(text.char(p)) == k {
+                p += 1;
+            }
+        }
+    } else {
+        while p > 0 && cat(text.char(p - 1)) == 0 {
+            p -= 1;
+        }
+        if p > 0 {
+            let k = cat(text.char(p - 1));
+            while p > 0 && cat(text.char(p - 1)) == k {
+                p -= 1;
+            }
+        }
+    }
+    p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buf(s: &str) -> Buffer {
+        Buffer::with_text(s)
+    }
+
+    fn heads(b: &Buffer) -> Vec<usize> {
+        b.selection().iter().map(|r| r.head).collect()
+    }
+
+    /// Applies the drained line edits to a vector of line ids, mirroring
+    /// what the height index does, and checks the count matches the rope.
+    fn check_line_edits(b: &mut Buffer, mut lines: usize) -> usize {
+        for e in b.drain_line_edits() {
+            assert!(e.start + e.old_count <= lines, "{e:?} beyond {lines}");
+            lines = lines - e.old_count + e.new_count;
+        }
+        assert_eq!(lines, b.text().len_lines());
+        lines
+    }
+
+    #[test]
+    fn typing_inserts_and_moves_cursor() {
+        let mut b = buf("");
+        for c in ["H", "i", "!"] {
+            b.insert_text(c);
+        }
+        assert_eq!(b.text().to_string(), "Hi!");
+        assert_eq!(heads(&b), vec![3]);
+        assert!(b.is_modified());
+    }
+
+    #[test]
+    fn typing_replaces_selection() {
+        let mut b = buf("hello world");
+        b.set_selection(Selection::single(0, 5));
+        b.insert_text("bye");
+        assert_eq!(b.text().to_string(), "bye world");
+        assert_eq!(heads(&b), vec![3]);
+    }
+
+    #[test]
+    fn undo_groups_typing_and_redo_restores() {
+        let mut b = buf("x");
+        b.move_doc_end(false);
+        for c in "abc".chars() {
+            b.insert_text(&c.to_string());
+        }
+        assert_eq!(b.text().to_string(), "xabc");
+        assert!(b.undo());
+        assert_eq!(b.text().to_string(), "x");
+        assert_eq!(heads(&b), vec![1]);
+        assert!(!b.is_modified());
+        assert!(b.redo());
+        assert_eq!(b.text().to_string(), "xabc");
+        assert!(b.is_modified());
+    }
+
+    #[test]
+    fn cursor_motion_breaks_undo_group() {
+        let mut b = buf("");
+        b.insert_text("a");
+        b.move_horizontally(false, false);
+        b.insert_text("b");
+        assert_eq!(b.text().to_string(), "ba");
+        b.undo();
+        assert_eq!(b.text().to_string(), "a");
+        b.undo();
+        assert_eq!(b.text().to_string(), "");
+        assert!(!b.undo());
+    }
+
+    #[test]
+    fn backspace_and_delete_respect_graphemes_and_crlf() {
+        let mut b = buf("a\r\nb");
+        b.set_selection(Selection::point(3));
+        b.delete_backward();
+        assert_eq!(b.text().to_string(), "ab");
+        assert_eq!(heads(&b), vec![1]);
+        let mut b = buf("e\u{301}x"); // e + combining acute
+        b.set_selection(Selection::point(0));
+        b.delete_forward();
+        assert_eq!(b.text().to_string(), "x");
+    }
+
+    #[test]
+    fn shift_motion_extends_and_plain_motion_collapses() {
+        let mut b = buf("abcdef");
+        b.move_horizontally(true, true);
+        b.move_horizontally(true, true);
+        assert_eq!(b.selected_text(), "ab");
+        b.move_horizontally(false, false);
+        assert_eq!(heads(&b), vec![0]);
+        assert!(b.selection().primary().is_empty());
+        b.move_line_end(true);
+        assert_eq!(b.selected_text(), "abcdef");
+    }
+
+    #[test]
+    fn word_motion() {
+        let mut b = buf("foo bar.baz  qux");
+        b.move_word(true, false);
+        assert_eq!(heads(&b), vec![3]);
+        b.move_word(true, false);
+        assert_eq!(heads(&b), vec![7]);
+        b.move_word(true, false);
+        assert_eq!(heads(&b), vec![8]);
+        b.move_doc_end(false);
+        b.move_word(false, false);
+        assert_eq!(heads(&b), vec![13]);
+    }
+
+    #[test]
+    fn home_end_use_logical_line() {
+        let mut b = buf("one\ntwo\r\nthree");
+        b.set_selection(Selection::point(5));
+        b.move_line_end(false);
+        assert_eq!(heads(&b), vec![7]);
+        b.move_line_start(false);
+        assert_eq!(heads(&b), vec![4]);
+    }
+
+    #[test]
+    fn cut_copy_paste() {
+        let mut b = buf("hello world");
+        b.set_selection(Selection::single(6, 11));
+        let copied = b.selected_text();
+        b.delete_selection();
+        assert_eq!(b.text().to_string(), "hello ");
+        b.move_doc_start(false);
+        b.paste(&copied);
+        assert_eq!(b.text().to_string(), "worldhello ");
+        b.undo();
+        assert_eq!(b.text().to_string(), "hello ");
+    }
+
+    #[test]
+    fn every_command_acts_on_all_selections() {
+        let mut b = buf("ab\ncd\nef");
+        let ranges = [0, 3, 6].map(Range::point).into_iter().collect();
+        b.set_selection(Selection::new(ranges, 0));
+        b.insert_text("> ");
+        assert_eq!(b.text().to_string(), "> ab\n> cd\n> ef");
+        assert_eq!(heads(&b), vec![2, 7, 12]);
+        b.delete_backward();
+        assert_eq!(b.text().to_string(), "> ab\n> cd\n> ef".replace("> ", ">"));
+        b.undo();
+        assert_eq!(b.text().to_string(), "> ab\n> cd\n> ef");
+    }
+
+    #[test]
+    fn line_edits_track_line_count() {
+        let mut b = buf("a\nb\nc\n");
+        let mut n = b.text().len_lines();
+        b.drain_line_edits();
+        b.set_selection(Selection::point(2));
+        b.insert_text("x\ny\nz");
+        n = check_line_edits(&mut b, n);
+        b.select_all();
+        b.delete_selection();
+        n = check_line_edits(&mut b, n);
+        assert_eq!(n, 1);
+        b.undo();
+        n = check_line_edits(&mut b, n);
+        b.undo();
+        check_line_edits(&mut b, n);
+        assert_eq!(b.text().to_string(), "a\nb\nc\n");
+    }
+
+    #[test]
+    fn line_edits_merge_cursors_on_one_line() {
+        let mut b = buf("abc\ndef");
+        let ranges = [1, 2].map(Range::point).into_iter().collect();
+        b.set_selection(Selection::new(ranges, 0));
+        b.insert_newline();
+        let edits = b.drain_line_edits();
+        assert_eq!(edits, vec![LineEdit { start: 0, old_count: 1, new_count: 3 }]);
+        assert_eq!(b.text().len_lines(), 4);
+    }
+
+    #[test]
+    fn line_edits_randomized() {
+        // Small deterministic LCG so the test needs no extra crates.
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut rnd = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        let mut b = buf("line one\nline two\n\nfour\n");
+        let mut n = b.text().len_lines();
+        let pieces = ["", "x", "\n", "ab\ncd", "\r\n", "\n\n\n", "é"];
+        for _ in 0..500 {
+            let len = b.text().len_chars();
+            let k = 1 + rnd(3);
+            let mut points: Vec<usize> = (0..k).map(|_| rnd(len + 1)).collect();
+            points.sort();
+            let ranges = points.iter().map(|&p| Range::new(p, (p + rnd(4)).min(len))).collect();
+            b.set_selection(Selection::new(ranges, 0));
+            match rnd(5) {
+                0 => b.delete_backward(),
+                1 => b.delete_forward(),
+                2 => {
+                    b.undo();
+                }
+                _ => b.insert_text(pieces[rnd(pieces.len())]),
+            }
+            n = check_line_edits(&mut b, n);
+        }
+    }
+
+    #[test]
+    fn snapshot_is_independent() {
+        let mut b = buf("abc");
+        let snap = b.snapshot();
+        b.insert_text("x");
+        assert_eq!(snap.text.to_string(), "abc");
+        assert_eq!(b.version(), snap.version + 1);
+    }
+}

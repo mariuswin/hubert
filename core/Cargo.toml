@@ -1,0 +1,9 @@
+[package]
+name = "hubert-core"
+description = "Hubert text core: buffers, selections, transactions and history on helix-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+helix-core.workspace = true
