@@ -82,6 +82,34 @@ scheduled for later milestones are listed at the end.
 18. **Spec benchmarks not yet built**: open a 1 GB log (milestone 6) and
     type at 120 Hz. Only "scroll at 4K" exists.
 
+## Planned deviations (decided, not yet built)
+
+19. **Keys bound to built-in commands skip the Guile thread (milestone 3).**
+    The spec sends every key event through the Guile dispatcher. Then a
+    package that keeps the Guile thread busy (a hook, a timer, an LSP
+    handler, a slow fiber) delays typing even though rendering keeps
+    going. Instead:
+    - Guile still owns keymaps. Whenever the keymap stack or the editor
+      state layer changes, it publishes a read-only copy to Rust.
+    - Rust looks every key up in that copy, including prefix sequences.
+      Typed text from the input method goes the same way.
+    - When the key resolves to a built-in Rust primitive (insert text,
+      cursor motion, selection, delete, undo, clipboard), the core thread
+      runs it directly. Guile is told afterwards, so its after-edit and
+      after-command hooks still run, asynchronously.
+    - When the key resolves to a Scheme command, or the copy is stale, the
+      event goes into the Guile queue as the spec describes.
+    - Keys keep their order. While an earlier key event is still waiting
+      in the Guile queue or its command is running, later keys queue
+      behind it rather than overtaking it. A key can therefore only be
+      delayed by a command the user invoked, never by background Scheme
+      work.
+    - Rebinding a key to a Scheme command, or attaching a synchronous hook
+      to it, sends that key through Guile again. Nothing is lost in
+      programmability.
+    - Test: typing stays within one frame while Scheme runs a busy loop in
+      a fiber or a timer.
+
 ## Scheduled for later milestones (not deviations)
 
 - Faces, styled ranges, mixed sizes, variable line heights, tree-sitter
