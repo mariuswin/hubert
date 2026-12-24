@@ -1,0 +1,21 @@
+Hubert scroll benchmark
+file: /tmp/hbench/big.rs (100001 lines)
+window: 1100x800 logical px, scale 2, 2200x1600 device px, active: false (GPUI frame throttling off)
+font: DejaVu Sans 16 px, soft wrap on
+budget at 120 Hz: 8.33 ms
+
+smooth (30 px/frame): 600 frames, 46 visible lines/frame, 1.0 lines shaped/frame
+  editor CPU per frame (layout+paint) ms: mean 0.93  p50 0.99  p95 1.62  p99 2.20  max 2.48  over 8.33: 0 (0.0%)
+    layout ms: mean 0.39  p99 0.95   paint ms: mean 0.55  p99 1.33
+  presented frame interval ms: mean 8.61 (116 fps)  p50 8.67  p95 8.95  p99 9.08  max 13.10
+
+page (1 viewport/frame): 300 frames, 46 visible lines/frame, 10.1 lines shaped/frame
+  editor CPU per frame (layout+paint) ms: mean 1.37  p50 1.16  p95 3.12  p99 5.87  max 7.12  over 8.33: 0 (0.0%)
+    layout ms: mean 0.86  p99 4.88   paint ms: mean 0.51  p99 1.06
+  presented frame interval ms: mean 8.57 (117 fps)  p50 8.56  p95 8.92  p99 9.13  max 10.11
+
+jump (random position/frame): 300 frames, 46 visible lines/frame, 0.0 lines shaped/frame
+  editor CPU per frame (layout+paint) ms: mean 0.97  p50 1.10  p95 1.55  p99 1.81  max 2.08  over 8.33: 0 (0.0%)
+    layout ms: mean 0.32  p99 0.61   paint ms: mean 0.65  p99 1.31
+  presented frame interval ms: mean 8.63 (116 fps)  p50 8.67  p95 8.91  p99 9.02  max 9.23
+
