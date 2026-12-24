@@ -8,6 +8,9 @@
 #
 #   nix develop -c bench/scroll-4k-headless.sh
 #
+# BENCH_FILE=path benchmarks that file instead (for example a large source
+# file with syntax highlighting); its reports get the file name as a tag.
+#
 # Needs a GPU usable by Vulkan; sway and grim come from nixpkgs.
 set -euo pipefail
 
@@ -19,7 +22,14 @@ work=$(mktemp -d /tmp/hubert-bench.XXXXXX)
 lines=${LINES_TO_GENERATE:-100000}
 
 cargo build --release -p hubert --bins
-./target/release/hubert-gen-text "$work/text.txt" "$lines"
+if [ -n "${BENCH_FILE:-}" ]; then
+  file=$(realpath "$BENCH_FILE")
+  tag=-$(basename "$file" | tr . -)
+else
+  file=$work/text.txt
+  tag=
+  ./target/release/hubert-gen-text "$file" "$lines"
+fi
 
 cat > "$work/sway.conf" <<'EOF'
 output HEADLESS-1 mode 3840x2160@120Hz scale 1 position 0 0
@@ -48,7 +58,7 @@ stamp=$(date +%Y-%m-%d)
 for scale in 1 2; do
   SWAYSOCK=$swaysock "$sway_bin/swaymsg" "output HEADLESS-1 mode 3840x2160@120Hz scale $scale" > /dev/null
   sleep 0.5
-  env -u DISPLAY WAYLAND_DISPLAY="$display" ./target/release/hubert "$work/text.txt" \
-    --fullscreen --bench-scroll --bench-out "$out_dir/$stamp-4k-scale$scale.txt"
+  env -u DISPLAY WAYLAND_DISPLAY="$display" ./target/release/hubert "$file" \
+    --fullscreen --bench-scroll --bench-out "$out_dir/$stamp-4k-scale$scale$tag.txt"
 done
 echo "reports in $out_dir"

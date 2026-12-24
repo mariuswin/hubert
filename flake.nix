@@ -40,6 +40,7 @@
               cmake
               clang
               python3
+              zoxide
             ];
             buildInputs = runtimeLibs ++ (with pkgs; [
               alsa-lib
@@ -52,6 +53,9 @@
             ]);
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
+            # Tree-sitter grammars and highlight queries matching the pinned
+            # helix-core (helix 25.07.1 in nixpkgs).
+            HELIX_RUNTIME = "${pkgs.helix.runtime}";
           };
         });
     };

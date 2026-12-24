@@ -12,6 +12,7 @@ license = "MPL-2.0"
 gpui = { version = "=0.3.0" }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"] }
 helix-core = { git = "https://github.com/helix-editor/helix", tag = "25.07.1" }
+futures = "0.3"
 hubert-core = { path = "core" }
 hubert-render = { path = "render" }
 

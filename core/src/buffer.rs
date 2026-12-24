@@ -9,6 +9,7 @@ use helix_core::{
 };
 
 use crate::io::LoadedText;
+use crate::style::StyleLayer;
 
 /// Consecutive edits of the same kind within this window form one undo step.
 const UNDO_GROUP_TIMEOUT: Duration = Duration::from_millis(1000);
@@ -67,6 +68,12 @@ pub struct Buffer {
     saved_revision: Option<usize>,
     version: u64,
     line_edits: Vec<LineEdit>,
+    /// Styled ranges over the text, moved through every edit.
+    pub styles: StyleLayer,
+    /// Applied change sets with the text before each, for consumers that
+    /// update incrementally (the syntax worker).
+    changes: Vec<(Rope, ChangeSet)>,
+    read_only: bool,
 }
 
 impl Default for Buffer {
@@ -90,6 +97,9 @@ impl Buffer {
             saved_revision: Some(0),
             version: 0,
             line_edits: Vec::new(),
+            styles: StyleLayer::default(),
+            changes: Vec::new(),
+            read_only: false,
         }
     }
 
@@ -152,6 +162,38 @@ impl Buffer {
     /// Line edits since the last call, in application order.
     pub fn drain_line_edits(&mut self) -> Vec<LineEdit> {
         std::mem::take(&mut self.line_edits)
+    }
+
+    /// Change sets applied since the last call, each with the text before
+    /// it, in application order.
+    pub fn drain_changes(&mut self) -> Vec<(Rope, ChangeSet)> {
+        std::mem::take(&mut self.changes)
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// A read-only buffer ignores every edit command, undo and redo.
+    /// [`Buffer::replace_all`] still works.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+    }
+
+    /// Replaces the whole text outside the undo history (generated
+    /// buffers such as a directory listing). Styles are cleared and the
+    /// cursor goes to `cursor`, clamped.
+    pub fn replace_all(&mut self, text: Rope, cursor: usize) {
+        let old_lines = self.text.len_lines();
+        self.text = text;
+        self.history = History::default();
+        self.pending = None;
+        self.saved_revision = Some(0);
+        self.styles = StyleLayer::default();
+        self.changes.clear();
+        self.version += 1;
+        self.line_edits.push(LineEdit { start: 0, old_count: old_lines, new_count: self.text.len_lines() });
+        self.selection = Selection::point(cursor.min(self.text.len_chars()));
     }
 
     /// The primary cursor as (line, column in chars), both 0-based.
@@ -321,6 +363,9 @@ impl Buffer {
     /// Applies non-overlapping changes sorted by position, one per resulting
     /// cursor, and places a cursor at the end of each change.
     fn edit(&mut self, changes: Vec<Change>, kind: EditKind) {
+        if self.read_only {
+            return;
+        }
         let mut cursors: SmallVec<[Range; 1]> = SmallVec::with_capacity(changes.len());
         let mut cleaned: Vec<Change> = Vec::with_capacity(changes.len());
         let mut delta: isize = 0;
@@ -397,7 +442,10 @@ impl Buffer {
         for (e, d) in edits.iter_mut().zip(&deltas) {
             e.new_count = (e.old_count as isize + d) as usize;
         }
+        let old = self.text.clone();
         changes.apply(&mut self.text);
+        self.styles.map(changes);
+        self.changes.push((old, changes.clone()));
         self.version += 1;
         // Descending order: applying them in turn never shifts a later one.
         self.line_edits.extend(edits.into_iter().rev());
@@ -415,6 +463,9 @@ impl Buffer {
     }
 
     pub fn undo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         self.commit_pending();
         let Some(tx) = self.history.undo().cloned() else { return false };
         self.apply_history(tx);
@@ -422,6 +473,9 @@ impl Buffer {
     }
 
     pub fn redo(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
         self.commit_pending();
         let Some(tx) = self.history.redo().cloned() else { return false };
         self.apply_history(tx);

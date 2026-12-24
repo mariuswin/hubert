@@ -13,4 +13,5 @@ pub mod element;
 pub mod gpui_shaper;
 pub mod height_index;
 pub mod layout;
+pub mod theme;
 pub mod view;

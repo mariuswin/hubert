@@ -107,7 +107,7 @@ impl ScrollBench {
                 f32::from(vp.width) * window.scale_factor(),
                 f32::from(vp.height) * window.scale_factor(),
                 window.is_window_active(),
-                ed.style.font.family,
+                ed.theme.faces.default_face().family.as_deref().unwrap_or("?"),
                 f32::from(ed.style.font_size),
                 if ed.soft_wrap { "on" } else { "off" },
             );

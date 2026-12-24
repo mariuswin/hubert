@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use crate::editor::{Editor, FrameSample};
+use crate::gpui_shaper::{GpuiShaper, hsla};
 use crate::layout::LineLayout;
 
 pub const SCROLLBAR_WIDTH: f32 = 10.0;
@@ -27,7 +28,6 @@ pub struct Prepainted {
     hitbox: Hitbox,
     text_origin: gpui::Point<Pixels>,
     lines: Vec<(f32, Arc<LineLayout<ShapedLine>>)>,
-    row_height: f32,
     rects: Vec<(Bounds<Pixels>, Hsla)>,
     cursors: Vec<Bounds<Pixels>>,
     thumb: Option<Bounds<Pixels>>,
@@ -87,22 +87,28 @@ impl Element for EditorElement {
             let t0 = Instant::now();
             let pad = f32::from(ed.style.padding);
             let text_origin = point(bounds.origin.x + px(pad), bounds.origin.y + px(pad * 0.5));
-            let text_w = (f32::from(bounds.size.width) - 2.0 * pad - SCROLLBAR_WIDTH).max(1.0);
+            let bar = if ed.show_scrollbar { SCROLLBAR_WIDTH } else { 0.0 };
+            let text_w = (f32::from(bounds.size.width) - 2.0 * pad - bar).max(1.0);
             let text_h = (f32::from(bounds.size.height) - pad * 0.5).max(1.0);
             ed.text_bounds = Some(Bounds::new(text_origin, size(px(text_w), px(text_h))));
             let row_height = ed.style.row_height();
             let wrap = ed.soft_wrap.then_some(text_w);
-            let style_key = ed.style.key();
+            let style_key = ed.theme.key() ^ ((f32::from(ed.style.font_size).to_bits() as u64) << 32);
             let rope = ed.buffer.text().clone();
-            let mut shaper = ed.shaper(window);
-            ed.view.configure(&rope, row_height, wrap, style_key, text_h);
-            if ed.autoscroll {
-                ed.autoscroll = false;
-                let head = ed.buffer.selection().primary().head;
-                ed.view.autoscroll(&rope, head, &mut shaper);
-            }
+            let tab = ed.style.tab_width();
             let misses = ed.view.cache.misses;
-            ed.view.layout_viewport(&rope, &mut shaper);
+            {
+                let mut shaper =
+                    GpuiShaper::new(window.text_system(), &mut ed.table, &ed.buffer.styles, &ed.theme.faces, tab);
+                ed.view.configure(&rope, row_height, wrap, style_key, text_h);
+                if ed.autoscroll {
+                    ed.autoscroll = false;
+                    let head = ed.buffer.selection().primary().head;
+                    ed.view.autoscroll(&rope, head, &mut shaper);
+                }
+                ed.view.layout_viewport(&rope, &mut shaper);
+            }
+            ed.request_highlights();
             let shaped = (ed.view.cache.misses - misses) as u32;
 
             let lines: Vec<_> = ed.view.visible().iter().map(|v| (v.y, v.layout.clone())).collect();
@@ -119,17 +125,17 @@ impl Element for EditorElement {
 
             let mut cursors = Vec::new();
             for r in ed.buffer.selection().iter() {
-                if let Some((x, y)) = ed.view.cursor_point(&rope, r.head) {
+                if let Some((x, y, h)) = ed.view.cursor_point(&rope, r.head) {
                     cursors.push(Bounds::new(
                         point(text_origin.x + px(x - 1.0), text_origin.y + px(y)),
-                        size(px(2.), px(row_height)),
+                        size(px(2.), px(h)),
                     ));
                 }
             }
 
             // Scrollbar thumb from the height index.
             let range = ed.view.scroll_range();
-            let thumb = (range > 0.0).then(|| {
+            let thumb = (range > 0.0 && ed.show_scrollbar).then(|| {
                 let track_h = f32::from(bounds.size.height);
                 let total = range + text_h as f64;
                 let thumb_h = ((text_h as f64 / total) * track_h as f64).max(24.0) as f32;
@@ -148,13 +154,12 @@ impl Element for EditorElement {
                 hitbox,
                 text_origin,
                 lines,
-                row_height,
                 rects,
                 cursors,
                 thumb,
-                background: ed.style.background,
-                cursor_color: ed.style.cursor,
-                scrollbar_color: ed.style.scrollbar,
+                background: hsla(ed.theme.background),
+                cursor_color: hsla(ed.theme.cursor),
+                scrollbar_color: hsla(ed.theme.scrollbar),
                 show_cursor: ed.cursor_visible && ed.focus_handle_ref().is_focused(window),
                 layout_us: t0.elapsed().as_micros() as u32,
                 shaped,
@@ -179,17 +184,26 @@ impl Element for EditorElement {
         window.set_cursor_style(CursorStyle::IBeam, &p.hitbox);
         window.paint_quad(fill(bounds, p.background));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for (y, layout) in &p.lines {
+                for piece in &layout.pieces {
+                    let row = layout.rows[piece.row];
+                    let x = p.text_origin.x + px(piece.x);
+                    let top = p.text_origin.y + px(*y + row.y);
+                    let _ =
+                        piece.line.paint_background(point(x, top), px(row.height), TextAlign::Left, None, window, cx);
+                }
+            }
             for (r, color) in &p.rects {
                 window.paint_quad(fill(*r, *color));
             }
-            let rh = px(p.row_height);
             for (y, layout) in &p.lines {
                 for piece in &layout.pieces {
-                    let origin = point(
-                        p.text_origin.x + px(piece.x),
-                        p.text_origin.y + px(*y + piece.row as f32 * p.row_height),
-                    );
-                    let _ = piece.line.paint(origin, rh, TextAlign::Left, None, window, cx);
+                    let row = layout.rows[piece.row];
+                    // Every piece's baseline sits on the row's baseline.
+                    let (ascent, descent) = (piece.line.ascent, piece.line.descent);
+                    let origin =
+                        point(p.text_origin.x + px(piece.x), p.text_origin.y + px(*y + row.y + row.baseline) - ascent);
+                    let _ = piece.line.paint(origin, ascent + descent, TextAlign::Left, None, window, cx);
                 }
             }
             if p.show_cursor {
@@ -224,7 +238,11 @@ fn selection_rects(
     underline: Option<f32>,
     out: &mut Vec<(Bounds<Pixels>, Hsla)>,
 ) {
-    let color = if underline.is_some() { ed.style.text } else { ed.style.selection };
+    let color = if underline.is_some() {
+        hsla(ed.theme.faces.default_face().foreground.unwrap_or(hubert_core::style::Rgba(0x000000ff)))
+    } else {
+        hsla(ed.theme.selection)
+    };
     for v in ed.view.visible() {
         let line_chars = v.text.chars().count();
         let line_end = v.char_start + line_chars;
@@ -246,10 +264,10 @@ fn selection_rects(
             }
             let x1 = v.layout.x_of_byte(a) - row.x_start;
             let x2 = v.layout.x_of_byte(b) - row.x_start + extra;
-            let top = v.y + i as f32 * v.layout.row_height;
+            let top = v.y + row.y;
             let (y, h) = match underline {
-                Some(t) => (top + v.layout.row_height - t, t),
-                None => (top, v.layout.row_height),
+                Some(t) => (top + row.height - t, t),
+                None => (top, row.height),
             };
             out.push((Bounds::new(point(origin.x + px(x1), origin.y + px(y)), size(px(x2 - x1), px(h))), color));
         }

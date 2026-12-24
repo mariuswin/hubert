@@ -10,6 +10,8 @@
 
 mod buffer;
 pub mod io;
+pub mod style;
+pub mod syntax;
 
 pub use buffer::{Buffer, EditKind, LineEdit, Snapshot};
 pub use helix_core;
