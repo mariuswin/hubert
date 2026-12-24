@@ -13,7 +13,7 @@ use std::sync::Arc;
 use hubert_core::{LineEdit, Rope};
 
 use crate::height_index::HeightIndex;
-use crate::layout::{LineLayout, TextShaper};
+use crate::layout::{LineLayout, LineStyle, TextShaper};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ScrollAnchor {
@@ -221,8 +221,10 @@ impl<L: Clone> ViewLayout<L> {
     ) -> (Arc<LineLayout<L>>, Arc<str>) {
         let text = Self::line_text(rope, line);
         let wrap = self.wrap_width;
+        let style: LineStyle = shaper.style_line(rope.line_to_char(line), &text);
+        let key = style.key ^ self.style_key.rotate_left(17);
         let (layout, text) =
-            self.cache.get_or_build(&text, self.style_key, wrap, || LineLayout::build(&text, shaper, wrap));
+            self.cache.get_or_build(&text, key, wrap, || LineLayout::build(&text, &style, shaper, wrap));
         if line < self.heights.len() {
             self.heights.set(line, layout.height());
         }
@@ -323,8 +325,8 @@ impl<L: Clone> ViewLayout<L> {
     pub fn autoscroll<S: TextShaper<Line = L>>(&mut self, rope: &Rope, pos: usize, shaper: &mut S) {
         let (line, layout, _, byte) = self.locate(rope, pos, shaper);
         let (row, _) = layout.position_of_byte(byte);
-        let top = row as f32 * layout.row_height;
-        let bottom = top + layout.row_height;
+        let top = layout.rows[row].y;
+        let bottom = top + layout.rows[row].height;
         let cursor_top = ScrollAnchor { line, offset: top };
         if cursor_top.before(&self.scroll) {
             self.scroll = cursor_top;
@@ -371,7 +373,7 @@ impl<L: Clone> ViewLayout<L> {
         let mut left = dy.abs();
         let lines = rope.len_lines();
         while left > 0.0 {
-            let step = layout.row_height;
+            let step = layout.rows[row].height.max(1.0);
             if up {
                 if row > 0 {
                     row -= 1;
@@ -408,14 +410,15 @@ impl<L: Clone> ViewLayout<L> {
         (v.char_start + v.text[..byte].chars().count()).min(rope.len_chars())
     }
 
-    /// Viewport position (x, y of the row top) of a cursor at `pos`, if
-    /// its line is visible this frame.
-    pub fn cursor_point(&self, rope: &Rope, pos: usize) -> Option<(f32, f32)> {
+    /// Viewport position (x, y of the row top, row height) of a cursor at
+    /// `pos`, if its line is visible this frame.
+    pub fn cursor_point(&self, rope: &Rope, pos: usize) -> Option<(f32, f32, f32)> {
         let line = rope.char_to_line(pos.min(rope.len_chars()));
         let v = self.visible.iter().find(|v| v.line == line)?;
         let byte = char_to_byte_clamped(&v.text, pos - v.char_start);
         let (row, x) = v.layout.position_of_byte(byte);
-        Some((x, v.y + row as f32 * v.layout.row_height))
+        let r = v.layout.rows[row];
+        Some((x, v.y + r.y, r.height))
     }
 }
 
@@ -498,7 +501,7 @@ mod tests {
         let pos = rope.line_to_char(50);
         v.autoscroll(&rope, pos, &mut FakeShaper);
         v.layout_viewport(&rope, &mut FakeShaper);
-        let (_, y) = v.cursor_point(&rope, pos).unwrap();
+        let (_, y, _) = v.cursor_point(&rope, pos).unwrap();
         assert_eq!(y + 20.0, 200.0);
         // Moving up within the viewport does not scroll.
         let before = v.scroll;
@@ -584,7 +587,7 @@ mod tests {
         for frame in 0..10 {
             for i in 0..50 {
                 let t = format!("{frame}-{i}");
-                c.get_or_build(&t, 0, None, || LineLayout::build(&t, &mut FakeShaper, None));
+                c.get_or_build(&t, 0, None, || crate::layout::tests::plain(&t, None));
             }
             c.end_frame();
         }

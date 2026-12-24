@@ -1,12 +1,19 @@
-//! Line layout: proportional text, pixel tab stops and pixel soft wrap.
+//! Line layout: proportional text, mixed font sizes, pixel tab stops and
+//! pixel soft wrap.
 //!
-//! Nothing here assumes a character grid. A line is shaped by a
-//! [`TextShaper`] into clusters with x-offsets; tabs advance to the next
-//! multiple of the tab width in pixels; soft wrap breaks rows by pixel
-//! width. Cursor placement and hit-testing work on x-positions.
+//! Nothing here assumes a character grid. A line arrives as text plus style
+//! runs; it is cut into segments of one font size (and at tabs), each
+//! shaped by a [`TextShaper`] into clusters with x-offsets. Tabs advance to
+//! the next multiple of the tab width in pixels; soft wrap breaks rows by
+//! pixel width. Each row is as tall as its tallest piece, and all pieces in
+//! a row share one baseline. Cursor placement and hit-testing work on
+//! x-positions.
 //!
 //! The shaper is a trait so the layout logic is testable without a window
 //! and the GPUI dependency stays in one adapter (`gpui_shaper`).
+
+/// Index of a resolved style (font, size, colours) known to the shaper.
+pub type StyleId = u32;
 
 /// A shaped piece of text without tabs or line breaks.
 pub struct Shaped<L> {
@@ -19,18 +26,43 @@ pub struct Shaped<L> {
     pub width: f32,
 }
 
+/// Vertical metrics of one font size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Metrics {
+    pub ascent: f32,
+    pub descent: f32,
+    /// Row height for text of this size alone (line spacing included).
+    pub row_height: f32,
+}
+
+/// The styles of one line: runs of (byte length, style) covering the text,
+/// and a hash of them for the layout cache.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LineStyle {
+    pub runs: Vec<(usize, StyleId)>,
+    pub key: u64,
+}
+
 /// Shapes text for the layout engine. Implemented over GPUI's text system
 /// for the app and by fake shapers in tests.
 pub trait TextShaper {
     type Line: Clone;
-    /// Shapes `text`, which contains no tab and no line break.
-    fn shape(&mut self, text: &str) -> Shaped<Self::Line>;
+    /// Shapes `text`, which contains no tab and no line break, as runs of
+    /// styles that all have the same font size.
+    fn shape(&mut self, text: &str, runs: &[(usize, StyleId)]) -> Shaped<Self::Line>;
     /// Cuts the byte range `from..to` out of a shaped line, rebased to x = 0.
     fn slice(&mut self, line: &Self::Line, from: usize, to: usize) -> Self::Line;
-    /// Height of one visual row.
-    fn row_height(&self) -> f32;
+    /// Font size of a style: segments break where it changes.
+    fn font_size(&mut self, style: StyleId) -> f32;
+    /// Metrics of a style's font.
+    fn metrics(&mut self, style: StyleId) -> Metrics;
     /// Width of one tab stop in pixels.
     fn tab_width(&self) -> f32;
+    /// Style runs for a line starting at char `char_start`. The default is
+    /// one run of style 0.
+    fn style_line(&mut self, _char_start: usize, text: &str) -> LineStyle {
+        LineStyle { runs: vec![(text.len(), 0)], key: 0 }
+    }
 }
 
 /// One visual row of a wrapped line: bytes `start..end`, whose first
@@ -40,6 +72,17 @@ pub struct Row {
     pub start: usize,
     pub end: usize,
     pub x_start: f32,
+    /// Top of the row relative to the line top.
+    pub y: f32,
+    pub height: f32,
+    /// Baseline relative to the row top.
+    pub baseline: f32,
+}
+
+impl Row {
+    fn span(start: usize, end: usize, x_start: f32) -> Self {
+        Row { start, end, x_start, y: 0.0, height: 0.0, baseline: 0.0 }
+    }
 }
 
 /// A piece of shaped text to paint at `x` within row `row`.
@@ -48,6 +91,8 @@ pub struct Piece<L> {
     pub row: usize,
     pub x: f32,
     pub line: L,
+    pub ascent: f32,
+    pub descent: f32,
 }
 
 /// The layout of one logical line (without its line ending).
@@ -59,75 +104,180 @@ pub struct LineLayout<L> {
     /// (len, width).
     pub boundaries: Vec<(usize, f32)>,
     pub pieces: Vec<Piece<L>>,
-    pub row_height: f32,
     pub width: f32,
+    height: f32,
+}
+
+/// A run of text shaped as one unit: bytes `start..start + len` at
+/// unwrapped x `x`.
+struct Segment<L> {
+    start: usize,
+    len: usize,
+    x: f32,
+    shaped: Shaped<L>,
+    metrics: Metrics,
+}
+
+/// Style runs restricted to `from..to`, rebased to `from`.
+fn runs_in(runs: &[(usize, StyleId)], from: usize, to: usize) -> Vec<(usize, StyleId)> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for &(len, style) in runs {
+        let (a, b) = (pos.max(from), (pos + len).min(to));
+        if a < b {
+            out.push((b - a, style));
+        }
+        pos += len;
+        if pos >= to {
+            break;
+        }
+    }
+    out
+}
+
+/// The style at byte `at` (the last run if past the end).
+fn style_at(runs: &[(usize, StyleId)], at: usize) -> StyleId {
+    let mut pos = 0;
+    for &(len, style) in runs {
+        if at < pos + len {
+            return style;
+        }
+        pos += len;
+    }
+    runs.last().map_or(0, |r| r.1)
 }
 
 impl<L: Clone> LineLayout<L> {
-    pub fn build<S: TextShaper<Line = L>>(text: &str, shaper: &mut S, wrap_width: Option<f32>) -> Self {
-        // Shape the tab-separated segments and place them on pixel tab stops.
+    pub fn build<S: TextShaper<Line = L>>(
+        text: &str,
+        style: &LineStyle,
+        shaper: &mut S,
+        wrap_width: Option<f32>,
+    ) -> Self {
+        let runs: &[(usize, StyleId)] = if style.runs.is_empty() { &[(text.len(), 0)] } else { &style.runs };
+        // Segment boundaries: tabs, and run edges where the font size changes.
         let tab = shaper.tab_width().max(1.0);
+        let mut cuts: Vec<usize> = Vec::new();
+        let mut pos = 0;
+        let mut prev_size: Option<f32> = None;
+        for &(len, st) in runs {
+            let size = shaper.font_size(st);
+            if prev_size.is_some_and(|p| p != size) {
+                cuts.push(pos);
+            }
+            prev_size = Some(size);
+            pos += len;
+        }
         let mut boundaries: Vec<(usize, f32)> = Vec::with_capacity(text.len() + 1);
-        let mut segments: Vec<(usize, usize, f32, Shaped<L>)> = Vec::new();
+        let mut segments: Vec<Segment<L>> = Vec::new();
         let mut x = 0.0f32;
-        let mut offset = 0;
-        for (i, seg) in text.split('\t').enumerate() {
-            if i > 0 {
-                // The tab character itself.
-                boundaries.push((offset, x));
-                x = ((x / tab).floor() + 1.0) * tab;
-                offset += 1;
+        let mut seg_start = 0;
+        let mut cut_iter = cuts.into_iter().peekable();
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i <= text.len() {
+            let at_tab = i < text.len() && bytes[i] == b'\t';
+            let at_cut = cut_iter.peek() == Some(&i);
+            if i == text.len() || at_tab || at_cut {
+                if at_cut {
+                    cut_iter.next();
+                }
+                if i > seg_start {
+                    let seg_runs = runs_in(runs, seg_start, i);
+                    let shaped = shaper.shape(&text[seg_start..i], &seg_runs);
+                    let metrics = shaper.metrics(style_at(runs, seg_start));
+                    boundaries.extend(shaped.clusters.iter().map(|&(b, cx)| (seg_start + b, x + cx)));
+                    let w = shaped.width;
+                    segments.push(Segment { start: seg_start, len: i - seg_start, x, shaped, metrics });
+                    x += w;
+                }
+                if at_tab {
+                    boundaries.push((i, x));
+                    x = ((x / tab).floor() + 1.0) * tab;
+                    seg_start = i + 1;
+                } else {
+                    seg_start = i;
+                }
             }
-            if !seg.is_empty() {
-                let shaped = shaper.shape(seg);
-                boundaries.extend(shaped.clusters.iter().map(|&(b, cx)| (offset + b, x + cx)));
-                let w = shaped.width;
-                segments.push((offset, seg.len(), x, shaped));
-                x += w;
+            if i == text.len() {
+                break;
             }
-            offset += seg.len();
+            // Advance by one char (cuts and tabs sit on char boundaries).
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
         }
         boundaries.push((text.len(), x));
         let width = x;
 
-        let rows = wrap_rows(text, &boundaries, wrap_width);
-
-        let mut layout = LineLayout {
-            len: text.len(),
-            rows,
-            boundaries,
-            pieces: Vec::new(),
-            row_height: shaper.row_height(),
-            width,
-        };
+        let mut rows = wrap_rows(text, &boundaries, wrap_width);
+        let mut layout =
+            LineLayout { len: text.len(), rows: Vec::new(), boundaries, pieces: Vec::new(), width, height: 0.0 };
 
         // Cut segments into per-row pieces for painting.
         let mut pieces = Vec::new();
-        for (r, row) in layout.rows.iter().enumerate() {
-            for (seg_start, seg_len, seg_x, shaped) in &segments {
-                let seg_end = seg_start + seg_len;
-                let from = row.start.max(*seg_start);
+        for (r, row) in rows.iter().enumerate() {
+            for seg in &segments {
+                let seg_end = seg.start + seg.len;
+                let from = row.start.max(seg.start);
                 let to = row.end.min(seg_end);
                 if from >= to {
                     continue;
                 }
-                let local_from = from - seg_start;
-                let local_to = to - seg_start;
-                let line = if local_from == 0 && local_to == seg_end - seg_start {
-                    shaped.line.clone()
+                let (local_from, local_to) = (from - seg.start, to - seg.start);
+                let line = if local_from == 0 && local_to == seg.len {
+                    seg.shaped.line.clone()
                 } else {
-                    shaper.slice(&shaped.line, local_from, local_to)
+                    shaper.slice(&seg.shaped.line, local_from, local_to)
                 };
-                let x_local = layout.x_of_byte(from) - seg_x;
-                pieces.push(Piece { row: r, x: seg_x + x_local - row.x_start, line });
+                let x_local = layout.x_of_byte(from) - seg.x;
+                pieces.push((
+                    Piece {
+                        row: r,
+                        x: seg.x + x_local - row.x_start,
+                        line,
+                        ascent: seg.metrics.ascent,
+                        descent: seg.metrics.descent,
+                    },
+                    seg.metrics.row_height,
+                ));
             }
         }
-        layout.pieces = pieces;
+
+        // Row metrics: the tallest piece sets the height, one baseline.
+        let mut y = 0.0;
+        for (r, row) in rows.iter_mut().enumerate() {
+            let mut asc: f32 = 0.0;
+            let mut desc: f32 = 0.0;
+            let mut h: f32 = 0.0;
+            for (p, rh) in pieces.iter().filter(|(p, _)| p.row == r) {
+                asc = asc.max(p.ascent);
+                desc = desc.max(p.descent);
+                h = h.max(*rh);
+            }
+            if h == 0.0 {
+                // Empty row (or only tabs): the style at its start.
+                let m = shaper.metrics(style_at(runs, row.start));
+                (asc, desc, h) = (m.ascent, m.descent, m.row_height);
+            }
+            let h = h.max(asc + desc).round();
+            row.y = y;
+            row.height = h;
+            row.baseline = ((h - asc - desc) / 2.0 + asc).round();
+            y += h;
+        }
+        layout.height = y;
+        layout.rows = rows;
+        layout.pieces = pieces.into_iter().map(|(p, _)| p).collect();
         layout
     }
 
     pub fn height(&self) -> f32 {
-        self.rows.len() as f32 * self.row_height
+        self.height
+    }
+
+    /// The row containing y (relative to the line top), clamped.
+    pub fn row_at_y(&self, y: f32) -> usize {
+        let i = self.rows.partition_point(|r| r.y + r.height <= y);
+        i.min(self.rows.len() - 1)
     }
 
     /// Unwrapped x of the cluster boundary at or after `byte`.
@@ -175,8 +325,7 @@ impl<L: Clone> LineLayout<L> {
 
     /// The cursor position for a point relative to the line's top-left.
     pub fn byte_at_point(&self, x: f32, y: f32) -> usize {
-        let row = if y <= 0.0 { 0 } else { ((y / self.row_height) as usize).min(self.rows.len() - 1) };
-        self.byte_at_x(row, x)
+        self.byte_at_x(self.row_at_y(y.max(0.0)), x)
     }
 }
 
@@ -188,7 +337,7 @@ impl<L: Clone> LineLayout<L> {
 pub fn wrap_rows(text: &str, boundaries: &[(usize, f32)], wrap_width: Option<f32>) -> Vec<Row> {
     let len = text.len();
     let Some(w) = wrap_width.filter(|w| *w > 0.0) else {
-        return vec![Row { start: 0, end: len, x_start: 0.0 }];
+        return vec![Row::span(0, len, 0.0)];
     };
     let is_space = |from: usize, to: usize| text[from..to].chars().all(char::is_whitespace);
     let mut rows = Vec::new();
@@ -211,7 +360,7 @@ pub fn wrap_rows(text: &str, boundaries: &[(usize, f32)], wrap_width: Option<f32
                 Some(k) if k > row_start => k,
                 _ => i,
             };
-            rows.push(Row { start: boundaries[row_start].0, end: boundaries[brk].0, x_start: x0 });
+            rows.push(Row::span(boundaries[row_start].0, boundaries[brk].0, x0));
             row_start = brk;
             last_break = None;
             i = brk;
@@ -219,7 +368,7 @@ pub fn wrap_rows(text: &str, boundaries: &[(usize, f32)], wrap_width: Option<f32
         }
         i += 1;
     }
-    rows.push(Row { start: boundaries[row_start].0, end: len, x_start: boundaries[row_start].1 });
+    rows.push(Row::span(boundaries[row_start].0, len, boundaries[row_start].1));
     rows
 }
 
@@ -228,7 +377,9 @@ pub(crate) mod tests {
     use super::*;
 
     /// Fake proportional shaper: 'i' and 'l' are narrow, 'm' and 'w' wide,
-    /// everything else 10 px; one cluster per char. Lines paint as Strings.
+    /// everything else 10 px; one cluster per char. Style `n` has font size
+    /// `10 * (n + 1)` and scales widths alike. Rows of size 10 are 20 px.
+    /// Lines paint as Strings.
     pub struct FakeShaper;
 
     pub fn char_width(c: char) -> f32 {
@@ -239,26 +390,39 @@ pub(crate) mod tests {
         }
     }
 
+    fn scale(style: StyleId) -> f32 {
+        (style + 1) as f32
+    }
+
     impl TextShaper for FakeShaper {
         type Line = String;
-        fn shape(&mut self, text: &str) -> Shaped<String> {
+        fn shape(&mut self, text: &str, runs: &[(usize, StyleId)]) -> Shaped<String> {
             let mut x = 0.0;
             let mut clusters = Vec::new();
             for (b, c) in text.char_indices() {
                 clusters.push((b, x));
-                x += char_width(c);
+                x += char_width(c) * scale(style_at(runs, b));
             }
             Shaped { line: text.to_string(), clusters, width: x }
         }
         fn slice(&mut self, line: &String, from: usize, to: usize) -> String {
             line[from..to].to_string()
         }
-        fn row_height(&self) -> f32 {
-            20.0
+        fn font_size(&mut self, style: StyleId) -> f32 {
+            10.0 * scale(style)
+        }
+        fn metrics(&mut self, style: StyleId) -> Metrics {
+            let s = 10.0 * scale(style);
+            Metrics { ascent: 0.8 * s, descent: 0.2 * s, row_height: 2.0 * s }
         }
         fn tab_width(&self) -> f32 {
             40.0
         }
+    }
+
+    /// Builds a line in style 0.
+    pub fn plain(text: &str, wrap: Option<f32>) -> LineLayout<String> {
+        LineLayout::build(text, &LineStyle { runs: vec![(text.len(), 0)], key: 0 }, &mut FakeShaper, wrap)
     }
 
     fn rows_text(text: &str, l: &LineLayout<String>) -> Vec<String> {
@@ -267,7 +431,7 @@ pub(crate) mod tests {
 
     #[test]
     fn proportional_x_positions() {
-        let l = LineLayout::build("ilm", &mut FakeShaper, None);
+        let l = plain("ilm", None);
         assert_eq!(l.boundaries, vec![(0, 0.0), (1, 4.0), (2, 8.0), (3, 24.0)]);
         assert_eq!(l.width, 24.0);
         assert_eq!(l.rows.len(), 1);
@@ -276,7 +440,7 @@ pub(crate) mod tests {
 
     #[test]
     fn tabs_advance_to_pixel_stops() {
-        let l = LineLayout::build("ab\tc\t\td", &mut FakeShaper, None);
+        let l = plain("ab\tc\t\td", None);
         // "ab" = 20px, tab -> 40, "c" 40..50, tab -> 80, tab -> 120, "d" at 120.
         assert_eq!(l.x_of_byte(3), 40.0);
         assert_eq!(l.x_of_byte(5), 80.0);
@@ -290,9 +454,9 @@ pub(crate) mod tests {
     fn wraps_at_word_boundaries_by_pixels() {
         let text = "aaa bbb ccc";
         // Each word is 30px, space 10px. Width 75: "aaa bbb " (70 + hanging) then "ccc".
-        let l = LineLayout::build(text, &mut FakeShaper, Some(75.0));
+        let l = plain(text, Some(75.0));
         assert_eq!(rows_text(text, &l), vec!["aaa bbb ", "ccc"]);
-        let l = LineLayout::build(text, &mut FakeShaper, Some(45.0));
+        let l = plain(text, Some(45.0));
         assert_eq!(rows_text(text, &l), vec!["aaa ", "bbb ", "ccc"]);
         assert_eq!(l.height(), 60.0);
         // Pieces are rebased per row.
@@ -305,25 +469,25 @@ pub(crate) mod tests {
         // Same char count, different pixel widths: wrap depends on pixels.
         let narrow = "iiiiiiiiii iiiiiiiiii"; // 40 + 10 + 40
         let wide = "mmmmmmmmmm mmmmmmmmmm"; // 160 + 10 + 160
-        assert_eq!(LineLayout::build(narrow, &mut FakeShaper, Some(100.0)).rows.len(), 1);
-        assert_eq!(LineLayout::build(wide, &mut FakeShaper, Some(100.0)).rows.len(), 4);
+        assert_eq!(plain(narrow, Some(100.0)).rows.len(), 1);
+        assert_eq!(plain(wide, Some(100.0)).rows.len(), 4);
     }
 
     #[test]
     fn long_word_breaks_between_clusters() {
         let text = "abcdefghij";
-        let l = LineLayout::build(text, &mut FakeShaper, Some(35.0));
+        let l = plain(text, Some(35.0));
         // 'i' is narrow (4 px), so "ghij" is 34 px and still fits in 35.
         assert_eq!(rows_text(text, &l), vec!["abc", "def", "ghij"]);
         // Rows always make progress even if one cluster is wider than the row.
-        let l = LineLayout::build("mm", &mut FakeShaper, Some(5.0));
+        let l = plain("mm", Some(5.0));
         assert_eq!(l.rows.len(), 2);
     }
 
     #[test]
     fn empty_line_has_one_row() {
-        let l = LineLayout::build("", &mut FakeShaper, Some(100.0));
-        assert_eq!(l.rows, vec![Row { start: 0, end: 0, x_start: 0.0 }]);
+        let l = plain("", Some(100.0));
+        assert_eq!(l.rows, vec![Row { start: 0, end: 0, x_start: 0.0, y: 0.0, height: 20.0, baseline: 13.0 }]);
         assert_eq!(l.position_of_byte(0), (0, 0.0));
         assert_eq!(l.byte_at_point(50.0, 5.0), 0);
     }
@@ -331,7 +495,7 @@ pub(crate) mod tests {
     #[test]
     fn cursor_positions_and_hit_testing() {
         let text = "aaa bbb ccc";
-        let l = LineLayout::build(text, &mut FakeShaper, Some(45.0));
+        let l = plain(text, Some(45.0));
         // Byte 4 is the start of row 1 (wrap point belongs to next row).
         assert_eq!(l.position_of_byte(4), (1, 0.0));
         assert_eq!(l.position_of_byte(6), (1, 20.0));
@@ -347,9 +511,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mixed_sizes_share_a_baseline_and_set_the_row_height() {
+        // "ab" in size 10, "CD" in size 20 (style 1), "ef" in size 10.
+        let style = LineStyle { runs: vec![(2, 0), (2, 1), (2, 0)], key: 1 };
+        let l = LineLayout::build("abCDef", &style, &mut FakeShaper, None);
+        assert_eq!(l.rows.len(), 1);
+        // Row height from the big run: 2 * 20.
+        assert_eq!(l.rows[0].height, 40.0);
+        assert_eq!(l.height(), 40.0);
+        // Baseline: centred ascent + descent of the big run (16 + 4) in 40.
+        assert_eq!(l.rows[0].baseline, 26.0);
+        // Three pieces, x continues across sizes.
+        let xs: Vec<_> = l.pieces.iter().map(|p| (p.line.as_str(), p.x, p.ascent)).collect();
+        assert_eq!(xs, vec![("ab", 0.0, 8.0), ("CD", 20.0, 16.0), ("ef", 60.0, 8.0)]);
+        assert_eq!(l.width, 80.0);
+    }
+
+    #[test]
+    fn wrapped_rows_get_their_own_heights() {
+        // A big word, then small words that wrap onto a second row.
+        let text = "BIG aa bb";
+        let style = LineStyle { runs: vec![(4, 1), (5, 0)], key: 2 };
+        // "BIG " = 80px at size 20; "aa " 30, "bb" 20.
+        let l = LineLayout::build(text, &style, &mut FakeShaper, Some(115.0));
+        let rows: Vec<_> = l.rows.iter().map(|r| (&text[r.start..r.end], r.y, r.height)).collect();
+        assert_eq!(rows, vec![("BIG aa ", 0.0, 40.0), ("bb", 40.0, 20.0)]);
+        assert_eq!(l.height(), 60.0);
+        assert_eq!(l.row_at_y(39.0), 0);
+        assert_eq!(l.row_at_y(41.0), 1);
+        assert_eq!(l.byte_at_point(1.0, 45.0), 7);
+    }
+
+    #[test]
     fn multibyte_text() {
         let text = "héllo wörld";
-        let l = LineLayout::build(text, &mut FakeShaper, Some(60.0));
+        let l = plain(text, Some(60.0));
         assert_eq!(rows_text(text, &l), vec!["héllo ", "wörld"]);
         let b = text.find('w').unwrap();
         assert_eq!(l.position_of_byte(b), (1, 0.0));

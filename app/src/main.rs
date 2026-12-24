@@ -8,12 +8,12 @@ mod prompt;
 mod workspace;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use gpui::{
-    App, Bounds, Focusable, SharedString, TitlebarOptions, WindowBounds, WindowOptions, font, prelude::*, px, size,
-};
+use gpui::{App, Bounds, Focusable, SharedString, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use hubert_core::Buffer;
 use hubert_render::editor::{Editor, EditorStyle, cua_bindings};
+use hubert_render::theme::Theme;
 
 use workspace::Workspace;
 
@@ -29,6 +29,10 @@ const FONT_CANDIDATES: &[&str] = &[
     "Liberation Sans",
     "FreeSans",
 ];
+
+/// Monospace families for code spans, tried in order.
+const MONO_CANDIDATES: &[&str] =
+    &["JetBrains Mono", "Fira Code", "Source Code Pro", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono"];
 
 struct Args {
     file: Option<PathBuf>,
@@ -92,7 +96,7 @@ fn parse_args() -> Result<Args, String> {
     Ok(a)
 }
 
-fn pick_font(cx: &App, wanted: Option<&str>) -> String {
+fn pick_font(cx: &App, wanted: Option<&str>, candidates: &[&str]) -> String {
     let names = cx.text_system().all_font_names();
     if let Some(w) = wanted {
         if !names.iter().any(|n| n == w) {
@@ -100,7 +104,7 @@ fn pick_font(cx: &App, wanted: Option<&str>) -> String {
         }
         return w.to_string();
     }
-    FONT_CANDIDATES
+    candidates
         .iter()
         .find(|c| names.iter().any(|n| n == *c))
         .map(|s| s.to_string())
@@ -124,9 +128,11 @@ fn main() {
         cx.bind_keys(cua_bindings());
         cx.bind_keys(workspace::bindings());
 
-        let family = pick_font(cx, args.font.as_deref());
+        let family = pick_font(cx, args.font.as_deref(), FONT_CANDIDATES);
+        let mono = pick_font(cx, None, MONO_CANDIDATES);
         let ui_font: SharedString = family.clone().into();
-        let style = EditorStyle::new(font(family), px(args.font_size));
+        let style = EditorStyle::new(px(args.font_size));
+        let theme = Arc::new(Theme::light(&family, &mono, args.font_size));
 
         let (w, h) = args.size.unwrap_or((1100.0, 800.0));
         let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
@@ -160,7 +166,7 @@ fn main() {
             },
             move |window, cx| {
                 let editor = cx.new(|cx| {
-                    let mut e = Editor::new(Buffer::default(), style, cx);
+                    let mut e = Editor::new(Buffer::default(), style, theme, cx);
                     e.soft_wrap = wrap;
                     e
                 });

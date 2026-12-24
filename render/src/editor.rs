@@ -4,15 +4,21 @@
 use std::ops::Range;
 use std::time::Duration;
 
+use std::sync::Arc;
+
+use futures::StreamExt;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, Font, Hsla, MouseButton, MouseDownEvent,
+    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, ShapedLine, Task, UTF16Selection, Window, actions, div, point,
-    prelude::*, px, rgb, rgba, size,
+    prelude::*, px, size,
 };
+use hubert_core::style::{OWNER_SYNTAX, StyledRange};
+use hubert_core::syntax::{SyntaxEvent, SyntaxWorker};
 use hubert_core::{Buffer, EditKind, Rope};
 
 use crate::element::EditorElement;
-use crate::gpui_shaper::GpuiShaper;
+use crate::gpui_shaper::{GpuiShaper, StyleTable};
+use crate::theme::Theme;
 use crate::view::ViewLayout;
 
 actions!(
@@ -55,52 +61,42 @@ actions!(
     ]
 );
 
-/// Visual style of the editor. Faces from Guile replace this in milestone 2.
+/// Layout parameters of the editor. Colours and fonts come from the
+/// [`Theme`]'s faces.
 #[derive(Clone)]
 pub struct EditorStyle {
-    pub font: Font,
     pub font_size: Pixels,
     /// Row height as a multiple of the font size.
     pub line_height: f32,
     /// Tab stop width in multiples of the font size.
     pub tab_width_em: f32,
     pub padding: Pixels,
-    pub text: Hsla,
-    pub background: Hsla,
-    pub selection: Hsla,
-    pub cursor: Hsla,
-    pub scrollbar: Hsla,
 }
 
 impl EditorStyle {
-    pub fn new(font: Font, font_size: Pixels) -> Self {
-        Self {
-            font,
-            font_size,
-            line_height: 1.45,
-            tab_width_em: 2.0,
-            padding: px(12.),
-            text: rgb(0x1f2328).into(),
-            background: rgb(0xfcfcfa).into(),
-            selection: rgba(0x2f81f740).into(),
-            cursor: rgb(0x0b5cd5).into(),
-            scrollbar: rgba(0x00000030).into(),
-        }
+    pub fn new(font_size: Pixels) -> Self {
+        Self { font_size, line_height: 1.45, tab_width_em: 2.0, padding: px(12.) }
     }
 
+    /// Row height of the default face.
     pub fn row_height(&self) -> f32 {
         (f32::from(self.font_size) * self.line_height).round()
     }
 
-    /// Changes whenever something that affects shaping changes.
-    pub fn key(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.font.hash(&mut h);
-        f32::from(self.font_size).to_bits().hash(&mut h);
-        format!("{:?}", self.text).hash(&mut h);
-        h.finish()
+    pub fn tab_width(&self) -> f32 {
+        f32::from(self.font_size) * self.tab_width_em
     }
+}
+
+/// Events for the views that embed an editor (file browser, pickers).
+#[derive(Debug, Clone)]
+pub enum EditorEvent {
+    /// Text typed into a read-only buffer.
+    TypedReadOnly(String),
+    /// The text changed.
+    Edited,
+    /// The cursor or selection moved.
+    Moved,
 }
 
 /// One measured frame of the editor element.
@@ -124,7 +120,19 @@ pub struct Editor {
     pub buffer: Buffer,
     pub view: ViewLayout<ShapedLine>,
     pub style: EditorStyle,
+    pub theme: Arc<Theme>,
+    pub(crate) table: StyleTable,
     pub soft_wrap: bool,
+    pub show_scrollbar: bool,
+    /// Tree-sitter highlighting for this editor's buffers.
+    pub highlighting: bool,
+    /// Language of the buffer, once the syntax worker found one.
+    pub language: Option<String>,
+    syntax: Option<SyntaxWorker>,
+    _syntax_task: Option<Task<()>>,
+    /// Highlights requested and received: (version, chars start, end).
+    syntax_inflight: Option<(u64, usize, usize)>,
+    syntax_have: Option<(u64, usize, usize)>,
     focus_handle: FocusHandle,
     pub(crate) autoscroll: bool,
     pub(crate) selecting: bool,
@@ -142,13 +150,23 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn new(buffer: Buffer, style: EditorStyle, cx: &mut Context<Self>) -> Self {
+    pub fn new(buffer: Buffer, style: EditorStyle, theme: Arc<Theme>, cx: &mut Context<Self>) -> Self {
         let view = ViewLayout::new(buffer.text().len_lines(), style.row_height());
+        let table = StyleTable::new(style.line_height);
         let mut e = Self {
             buffer,
             view,
             style,
+            theme,
+            table,
             soft_wrap: true,
+            show_scrollbar: true,
+            highlighting: true,
+            language: None,
+            syntax: None,
+            _syntax_task: None,
+            syntax_inflight: None,
+            syntax_have: None,
             focus_handle: cx.focus_handle(),
             autoscroll: false,
             selecting: false,
@@ -172,40 +190,129 @@ impl Editor {
         self.buffer.drain_line_edits();
         self.view.reset(self.buffer.text());
         self.marked = None;
+        self.start_syntax(cx);
         cx.notify();
     }
 
-    pub(crate) fn focus_handle_ref(&self) -> &FocusHandle {
+    /// Call after replacing the text through [`Buffer::replace_all`] or
+    /// changing styles directly: re-syncs layout state.
+    pub fn text_replaced(&mut self, cx: &mut Context<Self>) {
+        let edits = self.buffer.drain_line_edits();
+        self.buffer.drain_changes();
+        self.view.apply_edits(self.buffer.text(), &edits);
+        self.marked = None;
+        self.autoscroll = true;
+        cx.notify();
+    }
+
+    pub fn focus_handle_ref(&self) -> &FocusHandle {
         &self.focus_handle
     }
 
-    pub fn shaper<'a>(&self, window: &'a Window) -> GpuiShaper<'a> {
-        GpuiShaper {
-            text_system: window.text_system(),
-            font: self.style.font.clone(),
-            font_size: self.style.font_size,
-            color: self.style.text,
-            row_height: self.style.row_height(),
-            tab_width: f32::from(self.style.font_size) * self.style.tab_width_em,
+    // ----- syntax highlighting ----------------------------------------------
+
+    /// (Re)starts the syntax worker for the current buffer.
+    fn start_syntax(&mut self, cx: &mut Context<Self>) {
+        self.buffer.drain_changes();
+        self.buffer.styles.clear_owner(OWNER_SYNTAX);
+        self.syntax = None;
+        self._syntax_task = None;
+        self.syntax_inflight = None;
+        self.syntax_have = None;
+        self.language = None;
+        if !self.highlighting {
+            return;
         }
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let worker = SyntaxWorker::spawn(self.theme.scopes.clone(), move |e| {
+            let _ = tx.unbounded_send(e);
+        });
+        worker.open(self.buffer.version(), self.buffer.text().clone(), self.buffer.path().map(Into::into));
+        self.syntax = Some(worker);
+        self._syntax_task = Some(cx.spawn(async move |this, cx| {
+            while let Some(ev) = rx.next().await {
+                if this.update(cx, |e, cx| e.on_syntax(ev, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn on_syntax(&mut self, ev: SyntaxEvent, cx: &mut Context<Self>) {
+        match ev {
+            SyntaxEvent::Language(l) => self.language = l,
+            SyntaxEvent::Highlights(b) => {
+                self.syntax_inflight = None;
+                if b.version == self.buffer.version() {
+                    let faces = &self.theme.scope_faces;
+                    self.buffer.styles.clear_owner(OWNER_SYNTAX);
+                    self.buffer.styles.add(b.spans.iter().filter_map(|&(start, end, scope)| {
+                        Some(StyledRange {
+                            start,
+                            end,
+                            face: *faces.get(scope as usize)?,
+                            priority: 0,
+                            owner: OWNER_SYNTAX,
+                        })
+                    }));
+                    self.syntax_have = Some((b.version, b.start, b.end));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Asks the worker for highlights around the visible lines unless the
+    /// current ones already cover them. Called after each layout.
+    pub(crate) fn request_highlights(&mut self) {
+        let (Some(worker), Some(_)) = (&self.syntax, &self.language) else { return };
+        let (Some(first), Some(last)) = (self.view.visible().first(), self.view.visible().last()) else { return };
+        let rope = self.buffer.text();
+        let version = self.buffer.version();
+        let lines = rope.len_lines();
+        let (first, last) = (first.line, last.line);
+        let vis = (rope.line_to_char(first), rope.line_to_char((last + 1).min(lines)));
+        let covers =
+            |r: Option<(u64, usize, usize)>| r.is_some_and(|(v, a, b)| v == version && a <= vis.0 && b >= vis.1);
+        if covers(self.syntax_have) || covers(self.syntax_inflight) {
+            return;
+        }
+        if self.syntax_inflight.is_some_and(|(v, ..)| v == version) {
+            return; // one request per version in flight
+        }
+        let margin = (last - first + 1) * 2;
+        let start = rope.line_to_char(first.saturating_sub(margin));
+        let end = rope.line_to_char((last + 1 + margin).min(lines));
+        worker.highlight(version, start, end);
+        self.syntax_inflight = Some((version, start, end));
     }
 
     // ----- bookkeeping after commands --------------------------------------
 
     /// After a command that moved the cursor without editing.
-    fn moved(&mut self, cx: &mut Context<Self>) {
+    pub fn moved(&mut self, cx: &mut Context<Self>) {
         self.view.goal_x = None;
         self.autoscroll = true;
         self.restart_blink(cx);
         cx.notify();
+        cx.emit(EditorEvent::Moved);
     }
 
     /// After a command that edited the text.
     fn edited(&mut self, cx: &mut Context<Self>) {
         let edits = self.buffer.drain_line_edits();
         self.view.apply_edits(self.buffer.text(), &edits);
+        let changes = self.buffer.drain_changes();
+        if let Some(w) = &self.syntax {
+            let n = changes.len() as u64;
+            let v = self.buffer.version();
+            for (i, (_, cs)) in changes.into_iter().enumerate() {
+                w.edit(v + 1 + i as u64 - n, cs);
+            }
+        }
         self.marked = None;
         self.moved(cx);
+        cx.emit(EditorEvent::Edited);
     }
 
     fn restart_blink(&mut self, cx: &mut Context<Self>) {
@@ -239,7 +346,9 @@ impl Editor {
 
     fn vertical_by(&mut self, dy: f32, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         let goal = self.view.goal_x;
-        let mut shaper = self.shaper(window);
+        let tab = self.style.tab_width();
+        let mut shaper =
+            GpuiShaper::new(window.text_system(), &mut self.table, &self.buffer.styles, &self.theme.faces, tab);
         let rope = self.buffer.text().clone();
         let view = &mut self.view;
         // All ranges share one goal x; it comes from the primary when unset.
@@ -258,6 +367,7 @@ impl Editor {
         self.autoscroll = true;
         self.restart_blink(cx);
         cx.notify();
+        cx.emit(EditorEvent::Moved);
     }
 
     fn row(&self) -> f32 {
@@ -496,6 +606,8 @@ impl Editor {
     }
 }
 
+impl EventEmitter<EditorEvent> for Editor {}
+
 impl Focusable for Editor {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -539,6 +651,10 @@ impl gpui::EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.buffer.is_read_only() {
+            cx.emit(EditorEvent::TypedReadOnly(text.to_string()));
+            return;
+        }
         let range = range_utf16.map(|r| self.range_from_utf16(&r)).or(self.marked.clone());
         match range {
             Some(r) => self.buffer.replace_range(r.start, r.end, text, EditKind::Insert),
@@ -555,6 +671,9 @@ impl gpui::EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.buffer.is_read_only() {
+            return;
+        }
         let p = self.buffer.selection().primary();
         let r = range_utf16.map(|r| self.range_from_utf16(&r)).or(self.marked.clone()).unwrap_or(p.from()..p.to());
         self.buffer.replace_range(r.start, r.end, new_text, EditKind::Insert);
@@ -580,8 +699,8 @@ impl gpui::EntityInputHandler for Editor {
     ) -> Option<Bounds<Pixels>> {
         let b = self.text_bounds?;
         let start = self.char_from_utf16(range_utf16.start);
-        let (x, y) = self.view.cursor_point(self.buffer.text(), start)?;
-        Some(Bounds::new(point(b.origin.x + px(x), b.origin.y + px(y)), size(px(2.), px(self.row()))))
+        let (x, y, h) = self.view.cursor_point(self.buffer.text(), start)?;
+        Some(Bounds::new(point(b.origin.x + px(x), b.origin.y + px(y)), size(px(2.), px(h))))
     }
 
     fn character_index_for_point(
