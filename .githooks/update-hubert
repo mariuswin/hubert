@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Shared by the hooks: rebuild and install in the background when on main.
+[ "$(git rev-parse --abbrev-ref HEAD)" = main ] || exit 0
+root=$(git rev-parse --show-toplevel)
+log=${XDG_STATE_HOME:-$HOME/.local/state}/hubert/install.log
+mkdir -p "$(dirname "$log")"
+nohup "$root/scripts/install.sh" >>"$log" 2>&1 </dev/null &
