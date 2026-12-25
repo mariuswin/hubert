@@ -12,6 +12,10 @@
 # by hand with `scripts/install.sh`. Log: ~/.local/state/hubert/install.log
 set -euo pipefail
 
+# Git hooks export GIT_DIR, GIT_INDEX_FILE and friends; they would point the
+# worktree commands below at the main checkout.
+unset $(env | sed -n 's/^\(GIT_[A-Z_]*\)=.*/\1/p')
+
 repo=$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/hubert
 state=${XDG_STATE_HOME:-$HOME/.local/state}/hubert
