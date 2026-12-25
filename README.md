@@ -35,6 +35,26 @@ unhighlighted.
 A Guix manifest (`guix shell -m manifest.scm`) is included as the spec
 asks, but it is untested (see [DEVIATIONS.md](DEVIATIONS.md)).
 
+### Install `hubert` on PATH
+
+`scripts/install.sh` builds the commit at the tip of `main` in a separate
+worktree (`~/.cache/hubert/build`), so uncommitted changes never reach the
+installed binary. It installs a `hubert` wrapper to `~/.local/bin`, which sets
+the run-time libraries and `HELIX_RUNTIME`. The dev shell is kept as a
+Nix profile in `~/.local/state/hubert/devshell` so garbage collection does not
+remove what the wrapper needs.
+
+To keep the installed binary current, turn on the repo's git hooks once:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+After that, every commit, merge, pull or rebase on `main` rebuilds and
+reinstalls in the background. The log is in
+`~/.local/state/hubert/install.log`. If a build fails, the previous binary
+stays installed.
+
 Options:
 
 ```
