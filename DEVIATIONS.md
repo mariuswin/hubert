@@ -1,7 +1,8 @@
 # Deviations from ARCHITECTURE.md
 
-Where milestone 1 differs from the spec, and why. Items that are simply
-scheduled for later milestones are listed at the end.
+Where milestones 1 and 2 differ from the spec, and why, plus the additions
+requested beyond it. Items that are simply scheduled for later milestones
+are listed at the end.
 
 ## Build and tooling
 
@@ -29,9 +30,10 @@ scheduled for later milestones are listed at the end.
    file. Encoding detection is in the spec's Services section.
 7. **The core runs on the main thread.** The spec's separate core thread,
    Guile thread and queues arrive with the Guile embedding (milestone 3).
-   What already holds in milestone 1: buffers publish immutable snapshots
+   What already holds: buffers publish immutable snapshots
    (`Buffer::snapshot`), file reads and writes run on background threads,
-   and the UI never waits on disk.
+   tree-sitter parses on its own worker thread, and the UI never waits on
+   disk or the parser.
 8. **Undo grouping.** Consecutive typing, Backspace or Delete within one
    second and without cursor motion in between form one undo step, as in
    other CUA editors. The spec does not say how undo steps are grouped.
@@ -45,9 +47,11 @@ scheduled for later milestones are listed at the end.
 10. **Left-to-right text only.** Wrapping and hit-testing assume glyph x
     grows with the byte offset. Right-to-left and bidirectional text render,
     but cursor placement in them is wrong.
-11. **Fonts are chosen in Rust.** There are no faces yet (milestone 2), so
-    the editor uses one font: `--font`, or the first installed of a list of
-    common sans-serif families. Line height is 1.45× the font size.
+11. **Fonts and faces are defined in Rust.** The spec defines faces in
+    Guile; until milestone 3 a built-in light theme (`render/src/theme.rs`)
+    does. The default face uses `--font` or the first installed of a list of
+    sans-serif families, code spans the first installed monospace family.
+    Row height is 1.45× the font size of the tallest piece in the row.
 12. **"Behind its own trait".** The risk table says to keep the editor
     element behind its own trait. The layout engine talks to GPUI only
     through the `TextShaper` trait (`render/src/layout.rs`); the
@@ -59,10 +63,13 @@ scheduled for later milestones are listed at the end.
     Physical key positions need the GPUI patch planned for milestone 3, so
     Ctrl+Z is currently the key labelled Z on the active layout.
 14. **CUA keys beyond the spec's list.** The spec names Ctrl+C/V/X/Z and
-    Shift+arrows. Milestone 1 also binds the other usual CUA keys: Ctrl+Y
-    and Ctrl+Shift+Z (redo), Ctrl+A, Ctrl+Left/Right, Ctrl+Home/End,
-    Ctrl+Insert, Shift+Insert, Shift+Delete, Tab, and Ctrl+O, Ctrl+S,
-    Ctrl+Shift+S, Ctrl+Q.
+    Shift+arrows. Hubert also binds the other usual CUA keys: Ctrl+Y and
+    Ctrl+Shift+Z (redo), Ctrl+A, Ctrl+Left/Right, Ctrl+Home/End,
+    Ctrl+Insert, Shift+Insert, Shift+Delete, Tab, Ctrl+S, Ctrl+Shift+S,
+    Ctrl+W (close buffer) and Ctrl+Q. Since the search commands arrived
+    (see below), Ctrl+O searches files below the current folder as in the
+    user's Emacs setup; the portal Open dialog moved to the command palette
+    and Alt+M F F.
 15. **A keyboard-usable confirmation dialog.** GPUI's fallback dialog on
     Linux works only with the mouse, so Hubert installs its own
     (`app/src/prompt.rs`): Enter, Tab/arrows, Escape.
@@ -81,6 +88,72 @@ scheduled for later milestones are listed at the end.
     off; normal runs keep GPUI's defaults.
 18. **Spec benchmarks not yet built**: open a 1 GB log (milestone 6) and
     type at 120 Hz. Only "scroll at 4K" exists.
+
+## Styling (milestone 2)
+
+20. **Markdown and Org sizes come from tree-sitter scopes.** The spec has
+    mode rules written in Guile set heading sizes. Until Guile exists, the
+    built-in theme gives helix's `markup.heading.N` scopes their sizes
+    (1.6×, 1.4×, 1.25×, 1.15×, 1.05×, 1×), which also shows mixed sizes and
+    variable line heights working.
+21. **Styled-range storage is a sorted vector, not a tree.** Ranges are
+    sorted by start with a running maximum of their ends, so an overlap
+    query is a binary search plus a short scan. Adding ranges and mapping
+    them through an edit are O(n); n stays small because tree-sitter ranges
+    are kept only for the visible region (next item).
+22. **Highlights cover the visible region plus two screens.** After each
+    frame the editor asks the worker for that window and replaces the
+    previous batch. Lines scrolled far away from it show without
+    highlighting for a frame or two until the next batch arrives, which is
+    the spec's "layout uses what is ready".
+23. **One highlight per span.** Where tree-sitter captures nest, the
+    innermost capture's face is used; helix layers all of them.
+24. **Grammars come from helix's runtime.** Hubert uses helix-core's syntax
+    layer, which loads compiled grammars and queries from
+    `$HELIX_RUNTIME`. The dev shell points it at nixpkgs' helix 25.07.1
+    runtime; there is no Hubert grammar package yet.
+
+## Additions requested beyond the spec: searches and file browser
+
+The user asked for a file browser as a text buffer (like dired) and the
+search commands of their Emacs setup (vertico, orderless, consult,
+consult-dir, zoxide, fzf). The spec lists project search under Services
+(milestone 6) and has no file browser. Like the CUA keys, all of it is
+hard-coded in Rust until milestone 3 moves commands and keymaps into
+Scheme; the parts that stay in Rust (matching, directory walks, content
+search, file operations) are the primitives those Scheme commands will
+call.
+
+25. **fzf matching runs in process** with nucleo (the matcher helix uses)
+    instead of piping candidates through the `fzf` binary. It accepts
+    fzf's syntax, including `a | b`, and ranks by score, then length.
+    nucleo 0.3 finds no case-sensitive `^`, `$` or exact matches, so those
+    terms match case-insensitively and are checked against the text
+    afterwards.
+26. **fd and ripgrep are libraries, not programs.** File and folder lists
+    use the `ignore` crate and content search uses `grep-searcher`, both
+    from ripgrep, with the same defaults (hidden and git-ignored files
+    skipped, binary files skipped). Ctrl+O lists every file (up to 50,000)
+    and filters in the picker, like the fuzzy mode of the Emacs setup,
+    instead of passing part of the input to fd.
+27. **zoxide is a program.** Hubert reads `zoxide query --list` and runs
+    `zoxide add` for every visited folder, so it shares the shell's
+    database. It uses the `zoxide` on `PATH` (not one from the dev shell,
+    whose version may read a different database).
+28. **Hubert keeps its own recent-files list** in
+    `$XDG_STATE_HOME/hubert/recent-files` (300 entries), not Emacs's
+    recentf file.
+29. **Filtering runs on the UI thread.** Tens of thousands of candidates
+    filter within a few milliseconds per keystroke. The folder search can
+    list several hundred thousand folders under ~, where a keystroke may
+    take tens of milliseconds; moving filtering to a worker comes with the
+    Guile thread work.
+30. **Not carried over from the Emacs setup:** embark actions and the
+    wgrep export-and-edit workflow, preview buffers (Alt+. opens the file
+    for real), narrowing keys, editing the path in a find-file prompt,
+    dirvish icons and git columns, the side bar, opening in another window
+    (no split windows yet), and the dispatch menu on `?` (the command
+    palette lists the commands instead).
 
 ## Planned deviations (decided, not yet built)
 
@@ -112,13 +185,12 @@ scheduled for later milestones are listed at the end.
 
 ## Scheduled for later milestones (not deviations)
 
-- Faces, styled ranges, mixed sizes, variable line heights, tree-sitter
-  (milestone 2). The layout code already stores a height per line and
-  per row, and the cache key includes a style hash.
 - Guile embedding, the C interface, keymaps in Scheme, physical keys
   (milestone 3); `guile-sys/`, `guile/` and `scheme/` are placeholders.
 - Golden-image rendering tests and SRFI-64 Scheme tests.
 - Commands for adding cursors (Ctrl+D, add cursor above or below, split
   selection into lines). Every command already acts on every selection
   range.
-- File watching, encoding detection, large-file mode, search, LSP.
+- File watching, encoding detection, large-file mode, LSP.
+- Block objects and inline objects in the layout (milestone 5); rows
+  already have their own heights and baselines.
