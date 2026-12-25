@@ -124,6 +124,8 @@ pub struct Editor {
     pub(crate) table: StyleTable,
     pub soft_wrap: bool,
     pub show_scrollbar: bool,
+    /// Fill the element with the theme background (off when embedded).
+    pub paint_background: bool,
     /// Tree-sitter highlighting for this editor's buffers.
     pub highlighting: bool,
     /// Language of the buffer, once the syntax worker found one.
@@ -161,6 +163,7 @@ impl Editor {
             table,
             soft_wrap: true,
             show_scrollbar: true,
+            paint_background: true,
             highlighting: true,
             language: None,
             syntax: None,
