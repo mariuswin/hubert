@@ -143,11 +143,13 @@ call.
 28. **Hubert keeps its own recent-files list** in
     `$XDG_STATE_HOME/hubert/recent-files` (300 entries), not Emacs's
     recentf file.
-29. **Filtering runs on the UI thread.** Tens of thousands of candidates
-    filter within a few milliseconds per keystroke. The folder search can
-    list several hundred thousand folders under ~, where a keystroke may
-    take tens of milliseconds; moving filtering to a worker comes with the
-    Guile thread work.
+29. **Short lists filter on the UI thread, long ones in the background.**
+    Up to 5,000 candidates are filtered synchronously per keystroke (well
+    under a millisecond). Longer lists are split into chunks and filtered in
+    parallel on background threads; the list keeps showing the previous
+    result until the new one arrives, and keystrokes typed meanwhile are
+    coalesced into one job. Measured: 50k candidates in 2.4 ms (orderless)
+    / 6.9 ms (fuzzy), 500k in 12 / 77 ms.
 30. **Not carried over from the Emacs setup:** embark actions and the
     wgrep export-and-edit workflow, preview buffers (Alt+. opens the file
     for real), narrowing keys, editing the path in a find-file prompt,
