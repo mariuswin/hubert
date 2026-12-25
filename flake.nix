@@ -40,7 +40,6 @@
               cmake
               clang
               python3
-              zoxide
             ];
             buildInputs = runtimeLibs ++ (with pkgs; [
               alsa-lib

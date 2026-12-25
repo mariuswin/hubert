@@ -4,15 +4,18 @@
 //! hard-coded CUA keys, open and save.
 
 mod bench;
+mod dired;
+mod fsops;
+mod picker;
 mod prompt;
+mod search;
 mod workspace;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{App, Bounds, Focusable, SharedString, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
-use hubert_core::Buffer;
-use hubert_render::editor::{Editor, EditorStyle, cua_bindings};
+use gpui::{App, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use hubert_render::editor::{EditorStyle, cua_bindings};
 use hubert_render::theme::Theme;
 
 use workspace::Workspace;
@@ -127,6 +130,10 @@ fn main() {
         cx.set_prompt_builder(prompt::build);
         cx.bind_keys(cua_bindings());
         cx.bind_keys(workspace::bindings());
+        // Later bindings win at equal context depth: these override the
+        // editor's keys inside pickers and file browsers.
+        cx.bind_keys(picker::bindings());
+        cx.bind_keys(dired::bindings());
 
         let family = pick_font(cx, args.font.as_deref(), FONT_CANDIDATES);
         let mono = pick_font(cx, None, MONO_CANDIDATES);
@@ -165,29 +172,25 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
-                let editor = cx.new(|cx| {
-                    let mut e = Editor::new(Buffer::default(), style, theme, cx);
-                    e.soft_wrap = wrap;
-                    e
-                });
-                window.focus(&editor.read(cx).focus_handle(cx), cx);
                 let ws = cx.new(|cx| {
-                    let mut ws = Workspace::new(editor.clone(), ui_font, cx);
+                    let mut ws = Workspace::new(theme, style, wrap, ui_font, window, cx);
                     if let Some(bench) = bench {
                         ws.on_loaded = Some(Box::new(move |ws, window, cx| {
-                            ws.editor.update(cx, |e, _| e.driver = Some(bench.into_driver()));
+                            if let Some(e) = ws.active_editor() {
+                                e.update(cx, |e, _| e.driver = Some(bench.into_driver()));
+                            }
                             window.refresh();
                         }));
                     }
                     if let Some(path) = file {
-                        ws.open_path(path, window, cx);
+                        ws.open_path(path, None, window, cx);
                     }
                     ws
                 });
                 let quit_target = ws.downgrade();
                 window.on_window_should_close(cx, move |window, cx| {
                     let Some(ws) = quit_target.upgrade() else { return true };
-                    if !ws.read(cx).editor.read(cx).buffer.is_modified() {
+                    if !ws.read(cx).any_modified(cx) {
                         return true;
                     }
                     ws.update(cx, |ws, cx| ws.quit(&workspace::Quit, window, cx));
