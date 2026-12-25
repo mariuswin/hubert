@@ -31,7 +31,7 @@ pub struct Prepainted {
     rects: Vec<(Bounds<Pixels>, Hsla)>,
     cursors: Vec<Bounds<Pixels>>,
     thumb: Option<Bounds<Pixels>>,
-    background: Hsla,
+    background: Option<Hsla>,
     cursor_color: Hsla,
     scrollbar_color: Hsla,
     show_cursor: bool,
@@ -157,7 +157,7 @@ impl Element for EditorElement {
                 rects,
                 cursors,
                 thumb,
-                background: hsla(ed.theme.background),
+                background: ed.paint_background.then(|| hsla(ed.theme.background)),
                 cursor_color: hsla(ed.theme.cursor),
                 scrollbar_color: hsla(ed.theme.scrollbar),
                 show_cursor: ed.cursor_visible && ed.focus_handle_ref().is_focused(window),
@@ -182,7 +182,9 @@ impl Element for EditorElement {
         let focus = self.editor.read(cx).focus_handle_ref().clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.editor.clone()), cx);
         window.set_cursor_style(CursorStyle::IBeam, &p.hitbox);
-        window.paint_quad(fill(bounds, p.background));
+        if let Some(bg) = p.background {
+            window.paint_quad(fill(bounds, bg));
+        }
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for (y, layout) in &p.lines {
                 for piece in &layout.pieces {
