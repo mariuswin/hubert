@@ -1,12 +1,15 @@
-# scheme/
+# scheme/hubert
 
-Guile modules that define Hubert's behaviour: commands, options, modes,
-keymaps, faces and hooks. Empty until milestone 3 (Guile embedding); in
-milestone 1 the CUA keymap is hard-coded in `render/src/editor.rs`.
+The Scheme that defines Hubert's behaviour, loaded in this order and
+compiled into the binary (set `HUBERT_SCHEME_DIR` to this folder to load
+them from disk instead):
 
-Planned layout (from ARCHITECTURE.md):
+| File | Contents |
+|---|---|
+| `core.scm` | The boundary to Rust (`%request`, `%query`, `%next-event`, `%set-keymaps`), commands, keymaps, hooks, the event loop with suspendable commands, pickers |
+| `keys.scm` | Built-in commands (carried out in Rust) and the CUA, global and picker keymaps |
+| `search.scm` | The searches: recent files, folders, files, project search, lines, buffers, command palette |
+| `files.scm` | The file browser's commands and keymaps |
 
-- `hubert/keymaps/cua.scm` — the default global CUA keymap
-- `hubert/commands.scm` — `define-command` and the built-in commands
-- `hubert/options.scm` — `define-option`
-- `hubert/modes/` — major and minor modes
+Then `~/.config/hubert/init.scm`, if it exists. See the README's "Programming
+Hubert in Scheme".
