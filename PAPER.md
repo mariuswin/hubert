@@ -67,6 +67,13 @@ so any flavour can use it.
    for md, markdown and org). Rules run per visible line; what spans
    lines (code blocks, multi-line formulas) is found by one scan per
    buffer version.
+   Objects (spec milestone 5) — done: an inline object sits in a line like
+   a large glyph (the row grows to it); a block object sits below its
+   line, centred, scaled down to the text width. Pictures are block
+   objects: `![…](path)` in Markdown, `[[file:x.png]]` in Org (PNG, JPEG,
+   GIF, WebP, BMP, SVG), decoded on worker threads; until then the link
+   shows. A line holding only a picture link takes no height; under the
+   cursor its source shows above the picture.
 6. **Math.** `$…$` inline and `$$…$$` as a block, rendered by the Typst
    library on a background thread, cached by source and colour, ink in the
    theme's colour; LaTeX (`\(…\)`, `\[…\]`, or `$…$` with backslashes) goes
@@ -210,7 +217,8 @@ list or a marker), and whether tags follow symlinks.
 1. Page: column, running head, paper themes and fonts — done.
 2. Hard wrap (auto-fill) — done.
 3. Hidden markup — done.
-4. Inline and block objects (spec milestone 5), then math with Typst.
+4. Inline and block objects (spec milestone 5) — done, with pictures;
+   then math with Typst.
 5. Virtual folders: the provider API and one browser for folders and
    pickers; `commands:/`, `folders:/`, `search:/`.
 6. Names, tags and attributes: the index, the search syntax, `tags:/`,

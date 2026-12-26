@@ -181,7 +181,10 @@ The serif faces must be installed (on NixOS: `newcomputermodern` and
 **Rendered markup.** `(set-option! 'render-markup '("md" "org"))` (on in
 the paper flavour; Ctrl+Shift+P `toggle-render-markup`) shows Markdown and
 Org as they read: emphasis, heading and link markup hidden, bullets as
-"•", task boxes as ☐ and ☑. The lines with a cursor show their source.
+"•", task boxes as ☐ and ☑, pictures (`![…](fig.png)`, `[[file:fig.svg]]`)
+below their line, centred and scaled to the text width. The lines with a
+cursor show their source; Ctrl+Shift+P `reload-pictures` after a picture
+changed on disk.
 The rules are Scheme data in `markup.scm`: a regular expression with an
 action per group (`hide`, a replacement string, `(face "markup.bold")`,
 `math`, `image`, ...); `(add-markup-rule! 'markdown (markup-rule

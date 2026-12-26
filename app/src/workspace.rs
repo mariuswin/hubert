@@ -27,6 +27,7 @@ use hubert_core::{Buffer, Selection, io};
 use hubert_render::editor::{Editor, EditorStyle, InsertText};
 use hubert_render::gpui_shaper::hsla;
 use hubert_render::markup::{Action as MarkupAction, Rule, Rules};
+use hubert_render::objects::ObjectStore;
 use hubert_render::theme::{Theme, parse_color};
 use hubert_render::view::ScrollAnchor;
 
@@ -151,6 +152,8 @@ pub struct Workspace {
     /// Rendered markup: rules per syntax name, and the extensions it is on for.
     markup_rules: HashMap<String, Arc<Rules>>,
     render_markup: Vec<String>,
+    /// Rendered formulas and pictures, shared by every editor.
+    objects: ObjectStore,
     /// The last `theme` request, laid over the base again when fonts change.
     last_theme: Option<Vec<Value>>,
     title: String,
@@ -197,6 +200,7 @@ impl Workspace {
             auto_fill: None,
             markup_rules: HashMap::new(),
             render_markup: Vec::new(),
+            objects: crate::media::store(),
             last_theme: None,
             title: String::new(),
             ui_font,
@@ -222,9 +226,11 @@ impl Workspace {
         });
         let rule = self.auto_fill.clone();
         let markup = self.markup_for(&e, cx);
+        let objects = self.objects.clone();
         e.update(cx, |e, cx| {
             apply_auto_fill(e, rule.as_ref());
             e.set_markup(markup, cx);
+            e.set_objects(objects, cx);
         });
         self._subs.push(cx.observe(&e, |_, _, cx| cx.notify()));
         e
@@ -700,6 +706,10 @@ impl Workspace {
                             self.markup_rules.insert(syntax, Arc::new(rules));
                             self.refresh_markup(cx);
                         }
+                    }
+                    "reload-objects" => {
+                        self.objects.clear();
+                        self.each_editor(cx, |_, cx| cx.notify());
                     }
                     "render-markup" => {
                         self.render_markup = match arg(1) {

@@ -8,6 +8,7 @@ mod builtins;
 mod dired;
 mod fsops;
 mod keys;
+mod media;
 mod picker;
 mod preview;
 mod prompt;

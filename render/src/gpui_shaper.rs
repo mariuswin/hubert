@@ -84,6 +84,13 @@ impl MarkupContext<'_> {
             })
             .collect();
         if revealed {
+            // The source shows; its pictures stay below it, so moving
+            // through the text does not make it jump.
+            for f in found.iter().filter(|f| f.action == Action::Image) {
+                if let Some((id, ObjectState::Ready { width, height, .. })) = self.image(&f.text) {
+                    out.blocks.push(Block { id, width, height });
+                }
+            }
             return out;
         }
         let LineMarkup { displays, blocks, collapse, .. } = &mut out;

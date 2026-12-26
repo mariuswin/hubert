@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "render", "chez-sys", "chez", "app"]
+members = ["core", "render", "media", "chez-sys", "chez", "app"]
 # A copy of a crates.io crate with a small patch (see vendor/README.md).
 exclude = ["vendor/gpui_platform_linux"]
 

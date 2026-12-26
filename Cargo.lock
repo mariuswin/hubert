@@ -2475,6 +2475,7 @@ dependencies = [
  "grep-searcher",
  "hubert-chez",
  "hubert-core",
+ "hubert-media",
  "hubert-render",
  "ignore",
  "libc",
@@ -2501,6 +2502,14 @@ name = "hubert-core"
 version = "0.1.0"
 dependencies = [
  "helix-core",
+]
+
+[[package]]
+name = "hubert-media"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "resvg",
 ]
 
 [[package]]

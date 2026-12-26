@@ -120,3 +120,8 @@ pictures) or as plain source."
   (set-option! 'render-markup
                (if (null? (option 'render-markup)) '("md" "markdown" "org") '()))
   (message "Rendered markup: ~a" (if (null? (option 'render-markup)) "off" "on")))
+
+(define-command (reload-pictures)
+  "Load the pictures (and formulas) shown in the text again, after they
+changed on disk."
+  (%request '(reload-objects)))

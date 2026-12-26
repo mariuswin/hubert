@@ -342,6 +342,18 @@ consult style), and the file browser's logic in Scheme, with commands.
     formulas over several lines) come from one scan of the buffer per
     version, only for files with rendered markup.
 
+48. **Pictures, simpler than the spec's media pipeline** (milestone 5).
+    Pictures decode on a small pool of object workers (`hubert-media`),
+    at their size times the scale factor, capped at 2400 pixels a side,
+    not downscaled to the display width. They are cached by path for the
+    session, with no memory cap and no modification-time check yet
+    (rendering never touches the disk; `reload-pictures` drops the cache).
+    The size is known only once a picture is decoded, so the text below
+    it moves down then, instead of keeping a placeholder of the known
+    size. Pictures load when their line is laid out, which is the viewport
+    and what cursor motion walks over. No `add-block-image!` from Scheme
+    yet: pictures come from the markup rules' `image` action.
+
 ## Scheduled for later milestones (not deviations)
 
 - Modes in Scheme (item 39), faces of its own (item 11); the REPL server and the
