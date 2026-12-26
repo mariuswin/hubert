@@ -3,106 +3,37 @@
 //! (open, save, save as, close, quit). File IO runs on the background
 //! executor, so the window keeps painting while the disk works.
 //!
-//! Search keys, as in the Emacs setup:
-//!
-//! | Key           | Search                                              |
-//! |---------------|-----------------------------------------------------|
-//! | Ctrl+P        | recent files (fzf)                                  |
-//! | Ctrl+Shift+O  | folders: zoxide, then recent files' folders, then   |
-//! |               | every other folder under ~ (fzf)                     |
-//! | Ctrl+F        | lines in this buffer, with live preview             |
-//! | Ctrl+O        | files below this folder (like fd)                   |
-//! | Ctrl+Shift+F  | file contents in the project (like ripgrep)         |
-//! | Ctrl+R        | in the file browser: zoxide folders, then the rest  |
-//! | Alt+O B       | open buffers                                        |
-//! | Ctrl+Shift+P  | command palette                                     |
-//!
-//! Alt+Z switches any search between orderless and fzf matching.
+//! Keys and commands come from Scheme. Every keystroke is looked up here in
+//! the keymaps Scheme published ([`crate::keys`]): a built-in command runs
+//! at once, a Scheme command is sent to the Scheme thread. While a Scheme
+//! command runs, later keys wait in a queue, so they keep their order. The
+//! searches are Scheme commands (`scheme/hubert/search.scm`) that open
+//! pickers with candidate sources from [`crate::search`].
 
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
+use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    Action as GpuiAction, App, Context, Entity, FocusHandle, Focusable, PathPromptOptions, PromptLevel, SharedString,
-    Subscription, Window, actions, div, prelude::*, px, rgb,
+    App, Context, Entity, FocusHandle, Focusable, Keystroke, KeystrokeEvent, PathPromptOptions, PromptLevel,
+    SharedString, Subscription, Window, actions, div, prelude::*, px, rgb,
 };
+use hubert_chez::Value;
 use hubert_core::{Buffer, Selection, io};
-use hubert_render::editor::{Editor, EditorStyle};
+use hubert_render::editor::{Editor, EditorStyle, InsertText};
 use hubert_render::theme::Theme;
 
+use crate::builtins;
 use crate::dired::{DiredEvent, FileBrowser, FileClipboard};
+use crate::keys::{self, Binding, Focus, Lookup};
 use crate::picker::{Action, Candidate, Picker, PickerEvent, Source, Spec};
+use crate::script::{Link, Request};
 use crate::search::matcher::{Mode, Scheme};
 use crate::search::sources::{self, Kind, RecentFiles};
 
-actions!(
-    hubert,
-    [
-        OpenDialog,
-        Save,
-        SaveAs,
-        Quit,
-        CloseBuffer,
-        RecentFilesSearch,
-        FindFolder,
-        FindFile,
-        SearchProject,
-        SearchLines,
-        SwitchBuffer,
-        CommandPalette,
-        ZoxideJump,
-        DiredJump,
-        ToggleWrap,
-    ]
-);
-
-pub fn bindings() -> Vec<gpui::KeyBinding> {
-    use gpui::KeyBinding as K;
-    let c = Some("Workspace");
-    vec![
-        K::new("ctrl-s", Save, c),
-        K::new("ctrl-shift-s", SaveAs, c),
-        K::new("ctrl-q", Quit, c),
-        K::new("ctrl-w", CloseBuffer, c),
-        K::new("ctrl-p", RecentFilesSearch, c),
-        K::new("ctrl-shift-o", FindFolder, c),
-        K::new("ctrl-o", FindFile, c),
-        K::new("ctrl-shift-f", SearchProject, c),
-        K::new("ctrl-f", SearchLines, c),
-        K::new("alt-o b", SwitchBuffer, c),
-        K::new("ctrl-shift-p", CommandPalette, c),
-        K::new("alt-o alt-j", DiredJump, c),
-        // The Emacs M-m leader for files.
-        K::new("alt-m f r", RecentFilesSearch, c),
-        K::new("alt-m f f", OpenDialog, c),
-        K::new("alt-m f g", SearchProject, c),
-        K::new("alt-m f l", SearchLines, c),
-        K::new("alt-m f d", FindFolder, c),
-        K::new("alt-m f z", ZoxideJump, c),
-        K::new("ctrl-r", ZoxideJump, Some("Dired > Editor")),
-    ]
-}
-
-/// Commands listed in the palette: label, key hint, action.
-fn palette() -> Vec<(&'static str, &'static str, Box<dyn GpuiAction>)> {
-    vec![
-        ("Open file (dialog)", "Alt+M F F", Box::new(OpenDialog)),
-        ("Save", "Ctrl+S", Box::new(Save)),
-        ("Save as", "Ctrl+Shift+S", Box::new(SaveAs)),
-        ("Close buffer", "Ctrl+W", Box::new(CloseBuffer)),
-        ("Quit", "Ctrl+Q", Box::new(Quit)),
-        ("Recent files", "Ctrl+P", Box::new(RecentFilesSearch)),
-        ("Find folder (zoxide, recent, all)", "Ctrl+Shift+O", Box::new(FindFolder)),
-        ("Find file below this folder", "Ctrl+O", Box::new(FindFile)),
-        ("Search project (ripgrep)", "Ctrl+Shift+F", Box::new(SearchProject)),
-        ("Search lines in buffer", "Ctrl+F", Box::new(SearchLines)),
-        ("Switch buffer", "Alt+O B", Box::new(SwitchBuffer)),
-        ("Jump to a zoxide folder", "Alt+M F Z", Box::new(ZoxideJump)),
-        ("File browser at this file", "Alt+O Alt+J", Box::new(DiredJump)),
-        ("Toggle soft wrap", "", Box::new(ToggleWrap)),
-    ]
-}
+actions!(hubert, [OpenDialog, Save, SaveAs, Quit, CloseBuffer, ToggleWrap]);
 
 pub enum Item {
     Text(Entity<Editor>),
@@ -112,19 +43,58 @@ pub enum Item {
 /// Callback run once after the first file finished loading.
 pub type OnLoaded = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
-/// What the open picker is for, beyond its candidate actions.
-enum PickerPurpose {
-    Search,
-    /// Ask for a file or folder name to create in a file browser.
-    Create(Entity<FileBrowser>),
-}
-
 struct OpenPicker {
     picker: Entity<Picker>,
-    purpose: PickerPurpose,
+    /// The Scheme `pick` call waiting for this picker's result.
+    id: i64,
     /// What to restore on cancel: active item, its selection and scroll.
     restore: (usize, Option<(Selection, hubert_render::view::ScrollAnchor)>),
     _sub: Subscription,
+}
+
+/// Key dispatch state.
+#[derive(Default)]
+struct Keys {
+    /// Scheme has loaded its keymaps.
+    ready: bool,
+    /// Events sent to Scheme and not yet finished (or suspended).
+    inflight: usize,
+    /// Keys waiting for those events, with their physical key codes.
+    queue: VecDeque<(Keystroke, Option<u32>)>,
+    /// The prefix keys of a sequence typed so far ("Alt+KeyO").
+    pending: Vec<String>,
+}
+
+/// One part of a picker's candidate list, produced in order.
+enum Step {
+    Ready(Vec<Candidate>),
+    Zoxide(usize),
+    Walk { root: PathBuf, kind: Kind, limit: usize, group: usize },
+}
+
+fn dir_candidate(d: &Path, group: usize) -> Candidate {
+    Candidate { text: sources::abbreviate(d), detail: String::new(), group, action: Action::OpenDir(d.to_path_buf()) }
+}
+
+/// The path a candidate leads to, for dropping duplicates across sources.
+fn target_path(a: &Action) -> Option<&Path> {
+    match a {
+        Action::OpenFile(p) | Action::OpenAt(p, _, _) | Action::OpenDir(p) => Some(p),
+        _ => None,
+    }
+}
+
+/// A picker result as Scheme sees it (see `pick` in `core.scm`).
+fn action_value(a: &Action) -> Value {
+    let s = |p: &Path| Value::Str(p.display().to_string());
+    Value::List(match a {
+        Action::OpenFile(p) => vec![Value::sym("file"), s(p)],
+        Action::OpenAt(p, l, c) => vec![Value::sym("file"), s(p), (*l).into(), (*c).into()],
+        Action::OpenDir(p) => vec![Value::sym("dir"), s(p)],
+        Action::JumpTo(n) => vec![Value::sym("char"), (*n).into()],
+        Action::SwitchBuffer(i) => vec![Value::sym("buffer"), (*i).into()],
+        Action::Item(i) => vec![Value::sym("item"), (*i).into()],
+    })
 }
 
 pub struct Workspace {
@@ -141,6 +111,8 @@ pub struct Workspace {
     ui_font: SharedString,
     /// Called once after the first file finished loading (benchmark hook).
     pub on_loaded: Option<OnLoaded>,
+    link: Link,
+    keys: Keys,
     _subs: Vec<Subscription>,
 }
 
@@ -150,9 +122,18 @@ impl Workspace {
         style: EditorStyle,
         soft_wrap: bool,
         ui_font: SharedString,
+        (link, mut requests): (Link, UnboundedReceiver<Request>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(req) = requests.next().await {
+                if this.update_in(cx, |ws, window, cx| ws.handle_request(req, window, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         let mut ws = Self {
             items: Vec::new(),
             active: 0,
@@ -166,6 +147,8 @@ impl Workspace {
             title: String::new(),
             ui_font,
             on_loaded: None,
+            link,
+            keys: Keys::default(),
             _subs: Vec::new(),
         };
         let e = ws.new_editor(Buffer::default(), cx);
@@ -209,8 +192,13 @@ impl Workspace {
         }
     }
 
+    /// Focuses the active item, or the picker while one is open (a preview
+    /// opening a file must not take the focus from it).
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(f) = self.item_focus(self.active, cx) {
+        if let Some(p) = &self.picker {
+            let f = p.picker.read(cx).focus_handle(cx);
+            window.focus(&f, cx);
+        } else if let Some(f) = self.item_focus(self.active, cx) {
             window.focus(&f, cx);
         }
     }
@@ -354,10 +342,9 @@ impl Workspace {
         });
         let editor = b.read(cx).editor.clone();
         self._subs.push(cx.observe(&editor, |_, _, cx| cx.notify()));
-        self._subs.push(cx.subscribe_in(&b, window, |ws, b, ev: &DiredEvent, window, cx| match ev {
+        self._subs.push(cx.subscribe_in(&b, window, |ws, _, ev: &DiredEvent, window, cx| match ev {
             DiredEvent::OpenFile(p) => ws.open_path(p.clone(), None, window, cx),
             DiredEvent::Message(m) => ws.set_message(m.clone(), cx),
-            DiredEvent::AskCreate(dir) => ws.ask_create(b.clone(), dir.clone(), window, cx),
         }));
         if self.is_scratch(self.active, cx) {
             self.items[self.active] = Item::Dir(b);
@@ -369,16 +356,245 @@ impl Workspace {
         cx.notify();
     }
 
-    // ----- pickers -------------------------------------------------------------------
+    // ----- keys ------------------------------------------------------------------
 
-    fn open_picker(
+    /// Where the keyboard focus is, from the workspace's own state (for keys
+    /// replayed from the queue, whose focus may have changed meanwhile).
+    fn focus_kind(&self, cx: &App) -> Focus {
+        if self.picker.is_some() {
+            return Focus::Picker;
+        }
+        match self.items.get(self.active) {
+            Some(Item::Dir(b)) if b.read(cx).renaming => Focus::DiredRename,
+            Some(Item::Dir(_)) => Focus::Dired,
+            _ => Focus::Text,
+        }
+    }
+
+    /// Called for every keystroke before GPUI handles it; true if Hubert
+    /// consumed it. Unbound keys fall through to text input.
+    pub fn on_keystroke(&mut self, ev: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if ev.keystroke.is_modifier_key() {
+            return false;
+        }
+        let Some(focus) = Focus::from_contexts(&ev.context_stack) else { return false };
+        let physical = crate::physical_key();
+        if !self.keys.ready || self.keys.inflight > 0 || !self.keys.queue.is_empty() {
+            self.keys.queue.push_back((ev.keystroke.clone(), physical));
+            return true;
+        }
+        self.dispatch_key(&ev.keystroke, focus, physical, false, window, cx)
+    }
+
+    /// Looks a key up and runs what it is bound to. `replay`: the key was
+    /// queued, so text nobody binds must be typed here.
+    fn dispatch_key(
         &mut self,
-        spec: Spec,
-        purpose: PickerPurpose,
+        ks: &Keystroke,
+        focus: Focus,
+        physical: Option<u32>,
+        replay: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<Picker> {
-        self.close_picker(false, window, cx);
+    ) -> bool {
+        let keymaps = self.link.keymaps();
+        let names = keys::names(ks, if keymaps.layout_positions { None } else { physical });
+        if crate::debug() {
+            eprintln!(
+                "hubert: key {:?} {:?} (physical {physical:?}) as {names:?} in {}",
+                ks.key,
+                ks.key_char,
+                focus.name()
+            );
+        }
+        for name in &names {
+            let mut seq = self.keys.pending.clone();
+            seq.push(name.clone());
+            match keymaps.lookup(focus, &seq) {
+                Lookup::Bound(b) => {
+                    if !self.keys.pending.is_empty() {
+                        self.keys.pending.clear();
+                        self.message = None;
+                        cx.notify();
+                    }
+                    self.run_binding(b, window, cx);
+                    return true;
+                }
+                Lookup::Prefix => {
+                    self.keys.pending = seq;
+                    self.set_message(format!("{} …", self.keys.pending.join(" ")), cx);
+                    return true;
+                }
+                Lookup::None => {}
+            }
+        }
+        if !self.keys.pending.is_empty() {
+            let seq = format!("{} {}", self.keys.pending.join(" "), names.first().map(String::as_str).unwrap_or("?"));
+            self.keys.pending.clear();
+            self.set_message(format!("{seq} is not bound"), cx);
+            return true;
+        }
+        if replay {
+            let m = &ks.modifiers;
+            if let Some(text) = ks.key_char.clone()
+                && !m.control
+                && !m.alt
+                && !m.platform
+            {
+                window.dispatch_action(Box::new(InsertText(text)), cx);
+            }
+            return true;
+        }
+        false
+    }
+
+    fn run_binding(&mut self, b: Binding, window: &mut Window, cx: &mut Context<Self>) {
+        if b.builtin {
+            match builtins::action(&b.command) {
+                Some(a) => {
+                    window.dispatch_action(a, cx);
+                    // For Scheme's after-command hooks; nothing waits for it.
+                    self.link.send(Value::List(vec![Value::sym("builtin-ran"), Value::sym(b.command)]));
+                }
+                None => self.set_message(format!("{} is not a built-in command", b.command), cx),
+            }
+        } else {
+            self.send_waited(Value::List(vec![Value::sym("command"), Value::sym(b.command)]), cx);
+        }
+    }
+
+    /// Sends an event that Scheme finishes with `(done)`; keys typed until
+    /// then wait.
+    fn send_waited(&mut self, ev: Value, cx: &mut Context<Self>) {
+        if self.link.send(ev) {
+            self.keys.inflight += 1;
+        } else {
+            self.set_message("Scheme is not running", cx);
+        }
+    }
+
+    /// Runs queued keys once nothing is in flight.
+    fn drain_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while self.keys.ready && self.keys.inflight == 0 {
+            let Some((ks, physical)) = self.keys.queue.pop_front() else { break };
+            let focus = self.focus_kind(cx);
+            self.dispatch_key(&ks, focus, physical, true, window, cx);
+        }
+    }
+
+    // ----- requests from Scheme ---------------------------------------------------
+
+    fn handle_request(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
+        match req {
+            Request::Query(q, reply) => {
+                let _ = reply.send(self.query(&q, cx));
+            }
+            Request::Do(v) => {
+                let items = v.items();
+                let Some(kind) = items.first().and_then(Value::as_str) else { return };
+                let arg = |i: usize| items.get(i);
+                let str_arg = |i: usize| arg(i).and_then(Value::as_str).map(str::to_string);
+                let int_arg = |i: usize| arg(i).and_then(Value::as_int);
+                match kind {
+                    "ready" => {
+                        self.keys.ready = true;
+                        self.drain_keys(window, cx);
+                    }
+                    "done" => {
+                        self.keys.inflight = self.keys.inflight.saturating_sub(1);
+                        self.drain_keys(window, cx);
+                    }
+                    "builtin" => match str_arg(1).as_deref().and_then(builtins::action) {
+                        Some(a) => window.dispatch_action(a, cx),
+                        None => self.set_message(format!("{v:?} is not a built-in command"), cx),
+                    },
+                    "message" => self.set_message(str_arg(1).unwrap_or_default(), cx),
+                    "open" => {
+                        if let Some(p) = str_arg(1) {
+                            let at = int_arg(2).map(|l| (l.max(0) as usize, int_arg(3).unwrap_or(0).max(0) as usize));
+                            self.open_path(PathBuf::from(p), at, window, cx);
+                        }
+                    }
+                    "open-dir" => {
+                        if let Some(p) = str_arg(1) {
+                            self.open_dir(PathBuf::from(p), str_arg(2).map(PathBuf::from), window, cx);
+                        }
+                    }
+                    "goto-char" => {
+                        if let (Some(pos), Some(e)) = (int_arg(1), self.active_view_editor(cx)) {
+                            e.update(cx, |e, cx| {
+                                e.buffer.set_selection(Selection::point(
+                                    (pos.max(0) as usize).min(e.buffer.text().len_chars()),
+                                ));
+                                e.moved(cx);
+                            });
+                        }
+                    }
+                    "switch-buffer" => {
+                        if let Some(i) = int_arg(1) {
+                            self.activate(i.max(0) as usize, window, cx);
+                        }
+                    }
+                    "insert" => {
+                        if let Some(t) = str_arg(1) {
+                            window.dispatch_action(Box::new(InsertText(t)), cx);
+                        }
+                    }
+                    "picker" => {
+                        if let (Some(id), Some(spec)) = (int_arg(1), arg(2)) {
+                            self.scheme_picker(id, spec, window, cx);
+                        }
+                    }
+                    "dired-create" => {
+                        let browser = self.items.iter().find_map(|it| match it {
+                            Item::Dir(b) => Some(b.clone()),
+                            _ => None,
+                        });
+                        if let (Some(b), Some(name)) = (browser, str_arg(1)) {
+                            b.update(cx, |b, cx| b.create_named(name, cx));
+                        }
+                    }
+                    _ => self.set_message(format!("Unknown request {v:?}"), cx),
+                }
+            }
+        }
+    }
+
+    fn query(&self, q: &Value, cx: &App) -> Value {
+        let items = q.items();
+        let path = |p: &Path| Value::Str(p.display().to_string());
+        match items.first().and_then(Value::as_str) {
+            Some("current-directory") => path(&self.current_dir(cx)),
+            Some("home") => path(&sources::home()),
+            Some("project-root") => match items.get(1).and_then(Value::as_str) {
+                Some(d) => path(&sources::project_root(Path::new(d))),
+                None => Value::Bool(false),
+            },
+            Some("current-file") => {
+                self.active_editor().and_then(|e| e.read(cx).buffer.path().map(path)).unwrap_or(Value::Bool(false))
+            }
+            Some("dired-directory") => match self.items.get(self.active) {
+                Some(Item::Dir(b)) => path(&b.read(cx).dir),
+                _ => Value::Bool(false),
+            },
+            Some("buffers") => Value::List(
+                self.buffer_entries(cx)
+                    .into_iter()
+                    .map(|(name, detail, modified)| Value::List(vec![name.into(), detail.into(), modified.into()]))
+                    .collect(),
+            ),
+            Some("builtins") => Value::List(builtins::NAMES.iter().map(|n| Value::sym(*n)).collect()),
+            _ => Value::Bool(false),
+        }
+    }
+
+    // ----- pickers -------------------------------------------------------------------
+
+    fn open_picker(&mut self, spec: Spec, id: i64, window: &mut Window, cx: &mut Context<Self>) -> Entity<Picker> {
+        if let Some(old) = self.picker.as_ref().map(|p| p.id) {
+            self.close_picker(false, window, cx);
+            self.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(old), Value::Bool(false)]), cx);
+        }
         let (theme, style, font) = (self.theme.clone(), self.style.clone(), self.ui_font.clone());
         let picker = cx.new(|cx| Picker::new(spec, theme, style, font, window, cx));
         let sub =
@@ -387,10 +603,8 @@ impl Workspace {
             let e = e.read(cx);
             (e.buffer.selection().clone(), e.view.scroll)
         });
-        self.picker =
-            Some(OpenPicker { picker: picker.clone(), purpose, restore: (self.active, restore_view), _sub: sub });
-        let f = picker.read(cx).focus_handle(cx);
-        window.focus(&f, cx);
+        self.picker = Some(OpenPicker { picker: picker.clone(), id, restore: (self.active, restore_view), _sub: sub });
+        self.focus_active(window, cx);
         cx.notify();
         picker
     }
@@ -412,56 +626,174 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Picker results go back to the Scheme `pick` call that opened it.
     fn picker_event(&mut self, ev: &PickerEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match ev {
-            PickerEvent::Cancel => self.close_picker(true, window, cx),
-            PickerEvent::Input(text) => {
-                let purpose = self.picker.as_ref().map(|p| match &p.purpose {
-                    PickerPurpose::Create(b) => Some(b.clone()),
-                    PickerPurpose::Search => None,
-                });
-                self.close_picker(false, window, cx);
-                if let Some(Some(b)) = purpose
-                    && !text.trim().is_empty()
-                {
-                    let name = text.trim().to_string();
-                    b.update(cx, |b, cx| b.create_named(name, cx));
-                }
+        let Some(id) = self.picker.as_ref().map(|p| p.id) else { return };
+        let (kind, value) = match ev {
+            PickerEvent::Cancel => {
+                self.close_picker(true, window, cx);
+                ("resume", Value::Bool(false))
             }
-            PickerEvent::Preview(a) => self.perform(a.clone(), true, window, cx),
+            PickerEvent::Input(text) => {
+                self.close_picker(false, window, cx);
+                ("resume", Value::List(vec![Value::sym("input"), text.trim().into()]))
+            }
             PickerEvent::Accept(a) => {
                 self.close_picker(false, window, cx);
-                self.perform(a.clone(), false, window, cx);
+                ("resume", action_value(a))
             }
-        }
+            PickerEvent::Preview(a) => ("preview", action_value(a)),
+        };
+        self.send_waited(Value::List(vec![Value::sym(kind), Value::Int(id), value]), cx);
     }
 
-    fn perform(&mut self, a: Action, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match a {
-            Action::OpenFile(p) => self.open_path(p, None, window, cx),
-            Action::OpenAt(p, line, col) => self.open_path(p, Some((line, col)), window, cx),
-            Action::OpenDir(p) => self.open_dir(p, None, window, cx),
-            Action::JumpTo(pos) => {
-                if let Some(e) = self.active_view_editor(cx) {
-                    e.update(cx, |e, cx| {
-                        e.buffer.set_selection(Selection::point(pos.min(e.buffer.text().len_chars())));
-                        e.moved(cx);
-                    });
+    /// Opens a picker from a Scheme `pick` spec (see `core.scm`).
+    fn scheme_picker(&mut self, id: i64, spec: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let mut initial = spec.get_int("initial").map(|i| i.max(0) as usize);
+        let dedupe = spec.get("dedupe").is_some_and(|v| v.truthy());
+        let mut source = if spec.get("input").is_some_and(|v| v.truthy()) { Source::Input } else { Source::List };
+        let mut steps: Vec<Step> = Vec::new();
+
+        if let Some(items) = spec.get_list("items") {
+            steps.push(Step::Ready(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, it)| {
+                        let f = it.items();
+                        Candidate {
+                            text: f.first().and_then(Value::as_str).unwrap_or("").to_string(),
+                            detail: f.get(1).and_then(Value::as_str).unwrap_or("").to_string(),
+                            group: f.get(2).and_then(Value::as_int).unwrap_or(0).max(0) as usize,
+                            action: Action::Item(i),
+                        }
+                    })
+                    .collect(),
+            ));
+        }
+        for src in spec.get_list("sources").unwrap_or_default() {
+            let f = src.items();
+            let int = |i: usize| f.get(i).and_then(Value::as_int);
+            let group = |i: usize| int(i).unwrap_or(0).max(0) as usize;
+            match f.first().and_then(Value::as_str) {
+                Some("recent-files") => {
+                    let current = self.active_editor().and_then(|e| e.read(cx).buffer.path().map(Path::to_path_buf));
+                    steps.push(Step::Ready(
+                        self.recent
+                            .files
+                            .iter()
+                            .filter(|f| Some(*f) != current.as_ref())
+                            .map(|f| Candidate {
+                                text: sources::abbreviate(f),
+                                detail: String::new(),
+                                group: 0,
+                                action: Action::OpenFile(f.clone()),
+                            })
+                            .collect(),
+                    ));
                 }
-            }
-            Action::SwitchBuffer(i) => self.activate(i, window, cx),
-            Action::Command(i) => {
-                if let Some((_, _, action)) = palette().into_iter().nth(i) {
-                    self.focus_active(window, cx);
-                    window.dispatch_action(action, cx);
+                Some("recent-dirs") => {
+                    let g = group(1);
+                    steps.push(Step::Ready(self.recent.dirs().iter().map(|d| dir_candidate(d, g)).collect()));
                 }
+                Some("zoxide") => steps.push(Step::Zoxide(group(1))),
+                Some("walk") => {
+                    let root = PathBuf::from(f.get(1).and_then(Value::as_str).unwrap_or("."));
+                    let kind = if f.get(2).and_then(Value::as_str) == Some("dirs") { Kind::Dirs } else { Kind::Files };
+                    let limit = int(3).unwrap_or(50_000).max(0) as usize;
+                    steps.push(Step::Walk { root, kind, limit, group: group(4) });
+                }
+                Some("grep") => {
+                    let root = PathBuf::from(f.get(1).and_then(Value::as_str).unwrap_or("."));
+                    source = Source::Grep { root };
+                }
+                Some("buffer-lines") => {
+                    if let Some((cands, near)) = self.buffer_lines(cx) {
+                        initial = initial.or(near);
+                        steps.push(Step::Ready(cands));
+                    }
+                }
+                Some("buffers") => steps.push(Step::Ready(
+                    self.buffer_entries(cx)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (name, detail, modified))| Candidate {
+                            text: format!("{}{name}", if modified { "• " } else { "" }),
+                            detail,
+                            group: 0,
+                            action: Action::SwitchBuffer(i),
+                        })
+                        .collect(),
+                )),
+                _ => self.set_message(format!("Unknown picker source {src:?}"), cx),
             }
         }
-        // A preview must not steal the focus from the picker.
-        if preview && let Some(p) = &self.picker {
-            let f = p.picker.read(cx).focus_handle(cx);
-            window.focus(&f, cx);
+
+        let spec = Spec {
+            prompt: spec.get_str("prompt").unwrap_or_default(),
+            mode: if spec.get_str("mode").as_deref() == Some("fuzzy") { Mode::Fuzzy } else { Mode::Orderless },
+            scheme: if spec.get_str("scheme").as_deref() == Some("path") { Scheme::Path } else { Scheme::Default },
+            source,
+            groups: spec
+                .get_list("groups")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|g| g.as_str().map(str::to_string))
+                .collect(),
+            live_preview: spec.get("live").is_some_and(|v| v.truthy()),
+            initial,
+        };
+        let p = self.open_picker(spec, id, window, cx);
+        if steps.iter().all(|s| matches!(s, Step::Ready(_))) {
+            // Everything is at hand: fill the list now, no thread.
+            p.update(cx, |p, cx| {
+                for s in steps {
+                    if let Step::Ready(c) = s {
+                        p.append(c, cx);
+                    }
+                }
+                p.set_loading(false, cx);
+            });
+            return;
         }
+        Self::feed(&p, cx, move |send| {
+            let mut seen = HashSet::new();
+            let mut keep =
+                |c: &Candidate| !dedupe || target_path(&c.action).is_none_or(|p| seen.insert(p.to_path_buf()));
+            for step in steps {
+                let ok = match step {
+                    Step::Ready(c) => send(c.into_iter().filter(|c| keep(c)).collect()),
+                    Step::Zoxide(g) => {
+                        send(sources::zoxide_dirs().iter().map(|d| dir_candidate(d, g)).filter(|c| keep(c)).collect())
+                    }
+                    Step::Walk { root, kind, limit, group } => {
+                        let cancel = std::sync::atomic::AtomicBool::new(false);
+                        let mut ok = true;
+                        sources::walk(&root, kind, limit, &cancel, |batch| {
+                            let b: Vec<Candidate> = batch
+                                .into_iter()
+                                .map(|rel| match kind {
+                                    Kind::Dirs => dir_candidate(&root.join(rel), group),
+                                    Kind::Files => Candidate {
+                                        text: rel.display().to_string(),
+                                        detail: String::new(),
+                                        group,
+                                        action: Action::OpenFile(root.join(rel)),
+                                    },
+                                })
+                                .filter(|c| keep(c))
+                                .collect();
+                            ok = send(b);
+                            ok
+                        });
+                        ok
+                    }
+                };
+                if !ok {
+                    return;
+                }
+            }
+        });
     }
 
     /// Streams candidates produced on a background thread into the picker.
@@ -484,268 +816,52 @@ impl Workspace {
         .detach();
     }
 
-    fn recent_files(&mut self, _: &RecentFilesSearch, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.active_editor().and_then(|e| e.read(cx).buffer.path().map(Path::to_path_buf));
-        let cands: Vec<Candidate> = self
-            .recent
-            .files
-            .iter()
-            .filter(|f| Some(*f) != current.as_ref())
-            .map(|f| Candidate {
-                text: sources::abbreviate(f),
-                detail: String::new(),
-                group: 0,
-                action: Action::OpenFile(f.clone()),
-            })
-            .collect();
-        let spec = Spec {
-            prompt: "Recent file".into(),
-            mode: Mode::Fuzzy,
-            scheme: Scheme::Path,
-            source: Source::List,
-            groups: Vec::new(),
-            live_preview: false,
-            initial: None,
-        };
-        let p = self.open_picker(spec, PickerPurpose::Search, window, cx);
-        p.update(cx, |p, cx| {
-            p.append(cands, cx);
-            p.set_loading(false, cx);
-        });
-    }
-
-    /// Folder search: zoxide first, then (with `recent`) the folders of
-    /// recent files, then every other folder under ~.
-    fn folder_picker(&mut self, prompt: &str, mode: Mode, recent: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let mut groups = vec!["zoxide".to_string()];
-        if recent {
-            groups.push("Recent files' folders".to_string());
-        }
-        groups.push("Other folders".to_string());
-        let spec = Spec {
-            prompt: prompt.into(),
-            mode,
-            scheme: Scheme::Path,
-            source: Source::List,
-            groups,
-            live_preview: false,
-            initial: None,
-        };
-        let recent_dirs = if recent { self.recent.dirs() } else { Vec::new() };
-        let p = self.open_picker(spec, PickerPurpose::Search, window, cx);
-        Self::feed(&p, cx, move |send| {
-            let cand = |d: &Path, group: usize| Candidate {
-                text: sources::abbreviate(d),
-                detail: String::new(),
-                group,
-                action: Action::OpenDir(d.to_path_buf()),
-            };
-            let mut seen = std::collections::HashSet::new();
-            let z: Vec<Candidate> =
-                sources::zoxide_dirs().into_iter().filter(|d| seen.insert(d.clone())).map(|d| cand(&d, 0)).collect();
-            if !send(z) {
-                return;
-            }
-            let mut other_group = 1;
-            if recent {
-                let r: Vec<Candidate> =
-                    recent_dirs.into_iter().filter(|d| seen.insert(d.clone())).map(|d| cand(&d, 1)).collect();
-                if !send(r) {
-                    return;
-                }
-                other_group = 2;
-            }
-            let home = sources::home();
-            let cancel = std::sync::atomic::AtomicBool::new(false);
-            sources::walk(&home, Kind::Dirs, 500_000, &cancel, |batch| {
-                let b: Vec<Candidate> = batch
-                    .into_iter()
-                    .map(|rel| home.join(rel))
-                    .filter(|d| !seen.contains(d))
-                    .map(|d| cand(&d, other_group))
-                    .collect();
-                send(b)
-            });
-        });
-    }
-
-    fn find_folder(&mut self, _: &FindFolder, window: &mut Window, cx: &mut Context<Self>) {
-        self.folder_picker("Folder", Mode::Fuzzy, true, window, cx)
-    }
-
-    fn zoxide_jump(&mut self, _: &ZoxideJump, window: &mut Window, cx: &mut Context<Self>) {
-        self.folder_picker("zoxide", Mode::Orderless, false, window, cx)
-    }
-
-    fn find_file(&mut self, _: &FindFile, window: &mut Window, cx: &mut Context<Self>) {
-        let root = self.current_dir(cx);
-        let spec = Spec {
-            prompt: format!("File in {}", sources::abbreviate(&root)),
-            mode: Mode::Orderless,
-            scheme: Scheme::Path,
-            source: Source::List,
-            groups: Vec::new(),
-            live_preview: false,
-            initial: None,
-        };
-        let p = self.open_picker(spec, PickerPurpose::Search, window, cx);
-        Self::feed(&p, cx, move |send| {
-            let cancel = std::sync::atomic::AtomicBool::new(false);
-            sources::walk(&root, Kind::Files, 50_000, &cancel, |batch| {
-                send(
-                    batch
-                        .into_iter()
-                        .map(|rel| Candidate {
-                            text: rel.display().to_string(),
-                            detail: String::new(),
-                            group: 0,
-                            action: Action::OpenFile(root.join(rel)),
-                        })
-                        .collect(),
-                )
-            });
-        });
-    }
-
-    fn search_project(&mut self, _: &SearchProject, window: &mut Window, cx: &mut Context<Self>) {
-        let root = sources::project_root(&self.current_dir(cx));
-        let spec = Spec {
-            prompt: format!("Search {}", sources::abbreviate(&root)),
-            mode: Mode::Orderless,
-            scheme: Scheme::Default,
-            source: Source::Grep { root },
-            groups: Vec::new(),
-            live_preview: false,
-            initial: None,
-        };
-        self.open_picker(spec, PickerPurpose::Search, window, cx);
-    }
-
-    fn search_lines(&mut self, _: &SearchLines, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(e) = self.active_view_editor(cx) else { return };
-        let (cands, current) = {
-            let b = &e.read(cx).buffer;
-            let rope = b.text();
-            let current = rope.char_to_line(b.selection().primary().head);
-            let width = rope.len_lines().to_string().len();
-            let cands: Vec<Candidate> = (0..rope.len_lines())
-                .filter_map(|i| {
-                    let line = rope.line(i).to_string();
-                    let line = line.trim_end_matches(['\n', '\r']);
-                    (!line.trim().is_empty()).then(|| Candidate {
-                        text: line.to_string(),
-                        detail: format!("{:>width$}", i + 1),
-                        group: 0,
-                        action: Action::JumpTo(rope.line_to_char(i)),
-                    })
+    /// The non-blank lines of the active buffer, and the entry nearest the
+    /// cursor (consult-line starts there).
+    fn buffer_lines(&self, cx: &App) -> Option<(Vec<Candidate>, Option<usize>)> {
+        let e = self.active_view_editor(cx)?;
+        let b = &e.read(cx).buffer;
+        let rope = b.text();
+        let current = rope.char_to_line(b.selection().primary().head);
+        let width = rope.len_lines().to_string().len();
+        let cands: Vec<Candidate> = (0..rope.len_lines())
+            .filter_map(|i| {
+                let line = rope.line(i).to_string();
+                let line = line.trim_end_matches(['\n', '\r']);
+                (!line.trim().is_empty()).then(|| Candidate {
+                    text: line.to_string(),
+                    detail: format!("{:>width$}", i + 1),
+                    group: 0,
+                    action: Action::JumpTo(rope.line_to_char(i)),
                 })
-                .collect();
-            // consult-line starts at the line nearest the cursor.
-            let initial = cands
-                .iter()
-                .position(|c| matches!(c.action, Action::JumpTo(p) if rope.char_to_line(p) >= current))
-                .or(cands.len().checked_sub(1));
-            (cands, initial)
-        };
-        let spec = Spec {
-            prompt: "Line".into(),
-            mode: Mode::Orderless,
-            scheme: Scheme::Default,
-            source: Source::List,
-            groups: Vec::new(),
-            live_preview: true,
-            initial: current,
-        };
-        let p = self.open_picker(spec, PickerPurpose::Search, window, cx);
-        p.update(cx, |p, cx| {
-            p.append(cands, cx);
-            p.set_loading(false, cx);
-        });
-    }
-
-    fn switch_buffer(&mut self, _: &SwitchBuffer, window: &mut Window, cx: &mut Context<Self>) {
-        let cands: Vec<Candidate> = self
-            .items
+            })
+            .collect();
+        let near = cands
             .iter()
-            .enumerate()
-            .map(|(i, it)| {
-                let (text, detail) = match it {
-                    Item::Text(e) => {
-                        let b = &e.read(cx).buffer;
-                        let name = format!("{}{}", if b.is_modified() { "• " } else { "" }, b.display_name());
-                        (name, b.path().map(sources::abbreviate).unwrap_or_default())
-                    }
-                    Item::Dir(b) => {
-                        let d = &b.read(cx).dir;
-                        (
-                            format!("{}/", d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                            sources::abbreviate(d),
-                        )
-                    }
-                };
-                Candidate { text, detail, group: 0, action: Action::SwitchBuffer(i) }
+            .position(|c| matches!(c.action, Action::JumpTo(p) if rope.char_to_line(p) >= current))
+            .or(cands.len().checked_sub(1));
+        Some((cands, near))
+    }
+
+    /// (name, detail, modified) of every open buffer.
+    fn buffer_entries(&self, cx: &App) -> Vec<(String, String, bool)> {
+        self.items
+            .iter()
+            .map(|it| match it {
+                Item::Text(e) => {
+                    let b = &e.read(cx).buffer;
+                    (b.display_name(), b.path().map(sources::abbreviate).unwrap_or_default(), b.is_modified())
+                }
+                Item::Dir(b) => {
+                    let d = &b.read(cx).dir;
+                    (
+                        format!("{}/", d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                        sources::abbreviate(d),
+                        false,
+                    )
+                }
             })
-            .collect();
-        let spec = Spec {
-            prompt: "Buffer".into(),
-            mode: Mode::Orderless,
-            scheme: Scheme::Default,
-            source: Source::List,
-            groups: Vec::new(),
-            live_preview: false,
-            initial: None,
-        };
-        let p = self.open_picker(spec, PickerPurpose::Search, window, cx);
-        p.update(cx, |p, cx| {
-            p.append(cands, cx);
-            p.set_loading(false, cx);
-        });
-    }
-
-    fn command_palette(&mut self, _: &CommandPalette, window: &mut Window, cx: &mut Context<Self>) {
-        let cands: Vec<Candidate> = palette()
-            .into_iter()
-            .enumerate()
-            .map(|(i, (label, keys, _))| Candidate {
-                text: label.into(),
-                detail: keys.into(),
-                group: 0,
-                action: Action::Command(i),
-            })
-            .collect();
-        let spec = Spec {
-            prompt: "Command".into(),
-            mode: Mode::Orderless,
-            scheme: Scheme::Default,
-            source: Source::List,
-            groups: Vec::new(),
-            live_preview: false,
-            initial: None,
-        };
-        let p = self.open_picker(spec, PickerPurpose::Search, window, cx);
-        p.update(cx, |p, cx| {
-            p.append(cands, cx);
-            p.set_loading(false, cx);
-        });
-    }
-
-    fn ask_create(&mut self, browser: Entity<FileBrowser>, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = Spec {
-            prompt: format!("New in {} (end with / for a folder)", sources::abbreviate(&dir)),
-            mode: Mode::Orderless,
-            scheme: Scheme::Default,
-            source: Source::Input,
-            groups: Vec::new(),
-            live_preview: false,
-            initial: None,
-        };
-        self.open_picker(spec, PickerPurpose::Create(browser), window, cx);
-    }
-
-    fn dired_jump(&mut self, _: &DiredJump, window: &mut Window, cx: &mut Context<Self>) {
-        let file = self.active_editor().and_then(|e| e.read(cx).buffer.path().map(Path::to_path_buf));
-        let dir = self.current_dir(cx);
-        self.open_dir(dir, file, window, cx);
+            .collect()
     }
 
     fn toggle_wrap(&mut self, _: &ToggleWrap, _: &mut Window, cx: &mut Context<Self>) {
@@ -968,15 +1084,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::close_buffer))
-            .on_action(cx.listener(Self::recent_files))
-            .on_action(cx.listener(Self::find_folder))
-            .on_action(cx.listener(Self::find_file))
-            .on_action(cx.listener(Self::search_project))
-            .on_action(cx.listener(Self::search_lines))
-            .on_action(cx.listener(Self::switch_buffer))
-            .on_action(cx.listener(Self::command_palette))
-            .on_action(cx.listener(Self::zoxide_jump))
-            .on_action(cx.listener(Self::dired_jump))
             .on_action(cx.listener(Self::toggle_wrap))
             .size_full()
             .flex()

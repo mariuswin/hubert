@@ -1,6 +1,6 @@
 [package]
 name = "hubert"
-description = "Hubert: a GUI text editor programmable in Guile Scheme"
+description = "Hubert: a GUI text editor programmable in Scheme"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,8 +8,11 @@ license.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
+# The patched copy in vendor/ (physical key codes).
+gpui_platform_linux = "=0.3.0"
 hubert-core.workspace = true
 hubert-render.workspace = true
+hubert-chez = { path = "../chez" }
 futures.workspace = true
 # Searches: fzf-compatible matching (the matcher helix uses), walking
 # directories and searching files with ripgrep's crates.

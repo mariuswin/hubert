@@ -61,6 +61,12 @@ actions!(
     ]
 );
 
+/// Inserts text at every cursor, as typing does. Used for keys that were
+/// queued behind a running Scheme command and for Scheme's `insert`.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = editor, no_json)]
+pub struct InsertText(pub String);
+
 /// Layout parameters of the editor. Colours and fonts come from the
 /// [`Theme`]'s faces.
 #[derive(Clone)]
@@ -758,6 +764,9 @@ impl Render for Editor {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(|e: &mut Editor, a: &InsertText, window, cx| {
+                gpui::EntityInputHandler::replace_text_in_range(e, None, &a.0, window, cx)
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(|e, ev, _, cx| e.mouse_drag(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|e, ev, _, cx| e.mouse_up(ev, cx)))
@@ -765,52 +774,4 @@ impl Render for Editor {
             .on_scroll(cx.listener(|e, ev, _, cx| e.scroll(ev, cx)))
             .child(EditorElement { editor: cx.entity() })
     }
-}
-
-/// The CUA key bindings of milestone 1, for the "Editor" key context.
-pub fn cua_bindings() -> Vec<gpui::KeyBinding> {
-    use gpui::KeyBinding as K;
-    let c = Some("Editor");
-    vec![
-        K::new("left", MoveLeft, c),
-        K::new("right", MoveRight, c),
-        K::new("up", MoveUp, c),
-        K::new("down", MoveDown, c),
-        K::new("shift-left", SelectLeft, c),
-        K::new("shift-right", SelectRight, c),
-        K::new("shift-up", SelectUp, c),
-        K::new("shift-down", SelectDown, c),
-        K::new("ctrl-left", MoveWordLeft, c),
-        K::new("ctrl-right", MoveWordRight, c),
-        K::new("ctrl-shift-left", SelectWordLeft, c),
-        K::new("ctrl-shift-right", SelectWordRight, c),
-        K::new("home", MoveLineStart, c),
-        K::new("end", MoveLineEnd, c),
-        K::new("shift-home", SelectLineStart, c),
-        K::new("shift-end", SelectLineEnd, c),
-        K::new("ctrl-home", MoveDocStart, c),
-        K::new("ctrl-end", MoveDocEnd, c),
-        K::new("ctrl-shift-home", SelectDocStart, c),
-        K::new("ctrl-shift-end", SelectDocEnd, c),
-        K::new("pageup", PageUp, c),
-        K::new("pagedown", PageDown, c),
-        K::new("shift-pageup", SelectPageUp, c),
-        K::new("shift-pagedown", SelectPageDown, c),
-        K::new("ctrl-a", SelectAll, c),
-        K::new("backspace", Backspace, c),
-        K::new("shift-backspace", Backspace, c),
-        K::new("delete", Delete, c),
-        K::new("enter", Newline, c),
-        K::new("shift-enter", Newline, c),
-        K::new("tab", Tab, c),
-        K::new("ctrl-c", Copy, c),
-        K::new("ctrl-insert", Copy, c),
-        K::new("ctrl-x", Cut, c),
-        K::new("shift-delete", Cut, c),
-        K::new("ctrl-v", Paste, c),
-        K::new("shift-insert", Paste, c),
-        K::new("ctrl-z", Undo, c),
-        K::new("ctrl-shift-z", Redo, c),
-        K::new("ctrl-y", Redo, c),
-    ]
 }

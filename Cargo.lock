@@ -1943,8 +1943,6 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2472,8 +2470,10 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "gpui_platform_linux",
  "grep-regex",
  "grep-searcher",
+ "hubert-chez",
  "hubert-core",
  "hubert-render",
  "ignore",
@@ -2483,19 +2483,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "hubert-chez"
+version = "0.1.0"
+dependencies = [
+ "hubert-chez-sys",
+]
+
+[[package]]
+name = "hubert-chez-sys"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "hubert-core"
 version = "0.1.0"
 dependencies = [
  "helix-core",
 ]
-
-[[package]]
-name = "hubert-guile"
-version = "0.1.0"
-
-[[package]]
-name = "hubert-guile-sys"
-version = "0.1.0"
 
 [[package]]
 name = "hubert-render"

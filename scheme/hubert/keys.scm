@@ -1,0 +1,114 @@
+;;; keys.scm: the built-in commands and the default keymaps (CUA).
+;;;
+;;; Built-in commands are carried out in Rust. A key bound to one runs
+;;; without waiting for the Scheme thread; rebinding the key to a Scheme
+;;; command sends it through Scheme instead.
+
+;;; ----- editing ------------------------------------------------------------
+
+(define-builtin move-left "Move every cursor one character left.")
+(define-builtin move-right "Move every cursor one character right.")
+(define-builtin move-up "Move every cursor one line up.")
+(define-builtin move-down "Move every cursor one line down.")
+(define-builtin select-left "Extend every selection one character left.")
+(define-builtin select-right "Extend every selection one character right.")
+(define-builtin select-up "Extend every selection one line up.")
+(define-builtin select-down "Extend every selection one line down.")
+(define-builtin move-word-left "Move every cursor to the previous word start.")
+(define-builtin move-word-right "Move every cursor to the next word end.")
+(define-builtin select-word-left "Extend every selection to the previous word start.")
+(define-builtin select-word-right "Extend every selection to the next word end.")
+(define-builtin move-line-start "Move every cursor to the start of its line.")
+(define-builtin move-line-end "Move every cursor to the end of its line.")
+(define-builtin select-line-start "Extend every selection to the start of its line.")
+(define-builtin select-line-end "Extend every selection to the end of its line.")
+(define-builtin move-doc-start "Move the cursor to the start of the buffer.")
+(define-builtin move-doc-end "Move the cursor to the end of the buffer.")
+(define-builtin select-doc-start "Extend the selection to the start of the buffer.")
+(define-builtin select-doc-end "Extend the selection to the end of the buffer.")
+(define-builtin page-up "Move one screen up.")
+(define-builtin page-down "Move one screen down.")
+(define-builtin select-page-up "Extend the selection one screen up.")
+(define-builtin select-page-down "Extend the selection one screen down.")
+(define-builtin select-all "Select the whole buffer.")
+(define-builtin delete-backward "Delete the character before every cursor, or the selections.")
+(define-builtin delete-forward "Delete the character after every cursor, or the selections.")
+(define-builtin newline "Insert a line break at every cursor.")
+(define-builtin indent "Insert a tab at every cursor.")
+(define-builtin copy "Copy the selections to the clipboard.")
+(define-builtin cut "Cut the selections to the clipboard.")
+(define-builtin paste "Paste the clipboard at every cursor.")
+(define-builtin undo "Undo the last change.")
+(define-builtin redo "Redo the last undone change.")
+
+;;; ----- files and windows --------------------------------------------------
+
+(define-builtin save "Save the current file (asks for a name if it has none).")
+(define-builtin save-as "Save the current file under a new name.")
+(define-builtin open-dialog "Open a file with the system file dialog.")
+(define-builtin close-buffer "Close the current buffer.")
+(define-builtin quit "Quit Hubert (asks about unsaved changes).")
+(define-builtin toggle-wrap "Turn soft wrap on or off.")
+
+;;; ----- pickers ------------------------------------------------------------
+
+(define-builtin picker-next "Select the next entry (wraps around).")
+(define-builtin picker-previous "Select the previous entry (wraps around).")
+(define-builtin picker-page-down "Move the selection one page down.")
+(define-builtin picker-page-up "Move the selection one page up.")
+(define-builtin picker-accept "Take the selected entry.")
+(define-builtin picker-cancel "Close the picker and go back to where you were.")
+(define-builtin picker-toggle-fuzzy "Switch between orderless and fzf matching.")
+(define-builtin picker-preview "Open the selected entry without closing the picker.")
+
+;;; ----- the CUA keymap -----------------------------------------------------
+
+(define-keymap cua-map)
+(bind-all! cua-map
+  "ArrowLeft" 'move-left           "ArrowRight" 'move-right
+  "ArrowUp" 'move-up               "ArrowDown" 'move-down
+  "Shift+ArrowLeft" 'select-left   "Shift+ArrowRight" 'select-right
+  "Shift+ArrowUp" 'select-up       "Shift+ArrowDown" 'select-down
+  "Ctrl+ArrowLeft" 'move-word-left "Ctrl+ArrowRight" 'move-word-right
+  "Ctrl+Shift+ArrowLeft" 'select-word-left
+  "Ctrl+Shift+ArrowRight" 'select-word-right
+  "Home" 'move-line-start          "End" 'move-line-end
+  "Shift+Home" 'select-line-start  "Shift+End" 'select-line-end
+  "Ctrl+Home" 'move-doc-start      "Ctrl+End" 'move-doc-end
+  "Ctrl+Shift+Home" 'select-doc-start
+  "Ctrl+Shift+End" 'select-doc-end
+  "PageUp" 'page-up                "PageDown" 'page-down
+  "Shift+PageUp" 'select-page-up   "Shift+PageDown" 'select-page-down
+  "Ctrl+KeyA" 'select-all
+  "Backspace" 'delete-backward     "Shift+Backspace" 'delete-backward
+  "Delete" 'delete-forward
+  "Enter" 'newline                 "Shift+Enter" 'newline
+  "Tab" 'indent
+  "Ctrl+KeyC" 'copy                "Ctrl+Insert" 'copy
+  "Ctrl+KeyX" 'cut                 "Shift+Delete" 'cut
+  "Ctrl+KeyV" 'paste               "Shift+Insert" 'paste
+  "Ctrl+KeyZ" 'undo
+  "Ctrl+Shift+KeyZ" 'redo          "Ctrl+KeyY" 'redo)
+
+;;; ----- the global keymap --------------------------------------------------
+
+;; Active everywhere, below the keymaps of the focused part.
+(define-keymap global-map)
+(bind-all! global-map
+  "Ctrl+KeyS" 'save
+  "Ctrl+Shift+KeyS" 'save-as
+  "Ctrl+KeyQ" 'quit
+  "Ctrl+KeyW" 'close-buffer)
+
+(define-keymap picker-map)
+(bind-all! picker-map
+  "ArrowDown" 'picker-next         "Ctrl+KeyN" 'picker-next
+  "ArrowUp" 'picker-previous       "Ctrl+KeyP" 'picker-previous
+  "PageDown" 'picker-page-down     "PageUp" 'picker-page-up
+  "Enter" 'picker-accept
+  "Escape" 'picker-cancel          "Ctrl+KeyG" 'picker-cancel
+  "Alt+KeyZ" 'picker-toggle-fuzzy
+  "Alt+Period" 'picker-preview)
+
+(set-keymap-stack! 'text '(cua-map global-map))
+(set-keymap-stack! 'picker '(picker-map cua-map global-map))
