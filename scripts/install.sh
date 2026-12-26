@@ -39,7 +39,8 @@ if [ ! -e "$build/.git" ]; then
   git -C "$repo" worktree prune
   git -C "$repo" worktree add --detach "$build" "$commit"
 else
-  git -C "$build" checkout --quiet --detach "$commit"
+  # The build tree is ours alone: drop whatever a build changed (Cargo.lock).
+  git -C "$build" checkout --quiet --force --detach "$commit"
 fi
 
 echo "$(date -Is) building $commit"
