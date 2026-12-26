@@ -1,0 +1,5 @@
+(define (make-table) (make-hash-table))
+(define (table-ref t k) (hash-ref t k #f))
+(define (table-set! t k v) (hash-set! t k v))
+(define (now-ms) (/ (get-internal-real-time) (/ internal-time-units-per-second 1000.0)))
+(define (sort-list l p) (sort l p))

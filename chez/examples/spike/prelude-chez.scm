@@ -1,0 +1,7 @@
+(define (make-table) (make-hashtable string-hash string=?))
+(define (table-ref t k) (hashtable-ref t k #f))
+(define (table-set! t k v) (hashtable-set! t k v))
+(define (now-ms)
+  (let ((t (current-time 'time-monotonic)))
+    (+ (* 1000.0 (time-second t)) (/ (time-nanosecond t) 1e6))))
+(define (sort-list l p) (sort p l))
