@@ -168,6 +168,13 @@ The pieces work alone too: `(set-option! 'measure 80)` (Ctrl+Shift+P
 `'none`), `(set-fonts! 'text '("Libertinus Serif") 'code '("Cascadia Code")
 'size 18)`, `(set-running-head! 'text '((name modified)))`.
 
+**Fonts.** Ctrl+Shift+P `choose-text-font`, `choose-code-font`,
+`choose-ui-font` list the installed families and show each as you move
+(Escape goes back). To keep a choice, put it in `init.scm`:
+`(set-fonts! 'text '("Libertinus Serif" "DejaVu Serif") 'code '("Cascadia Code") 'size 18)`
+(the first installed family in each list wins; families left out stay as
+they are). Ctrl+Plus, Ctrl+Minus and Ctrl+0 zoom.
+
 The serif faces must be installed (on NixOS: `newcomputermodern` and
 `libertinus` in `fonts.packages`); Hubert says which are missing.
 
