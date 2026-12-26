@@ -221,6 +221,7 @@ These are the bindings in `scheme/hubert/*.scm`.
 | Ctrl+A | Select all |
 | Ctrl+C, Ctrl+X, Ctrl+V (also Ctrl+Insert, Shift+Delete, Shift+Insert) | Copy, cut, paste |
 | Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y | Undo; redo (typing is grouped into one undo step) |
+| Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Zoom in, out, back (`zoom-in`, `zoom-out`, `zoom-reset`; any layout, numpad too) |
 | Alt+Q | Refill the paragraph at the fill column (`fill-paragraph`) |
 | Backspace, Delete, Enter, Tab | Edit |
 | Ctrl+S, Ctrl+Shift+S | Save, save as (portal file dialog) |
