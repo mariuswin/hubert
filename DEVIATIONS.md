@@ -49,10 +49,12 @@ Scheme, not Guile** (item 31).
 10. **Left-to-right text only.** Wrapping and hit-testing assume glyph x
     grows with the byte offset. Right-to-left and bidirectional text render,
     but cursor placement in them is wrong.
-11. **Fonts and faces are still defined in Rust.** The spec defines faces
-    in Scheme; a built-in light theme (`render/src/theme.rs`) does so far.
-    Milestone 3 moved commands and keymaps, as its description says; faces,
-    options and modes are not in Scheme yet. The default face uses `--font` or the first installed of a list of
+11. **Fonts and the set of faces are still defined in Rust.** The spec
+    defines faces in Scheme. The face names, sizes and families come from
+    a built-in theme (`render/src/theme.rs`); their colours, and the
+    colours of the window chrome, come from Scheme themes (item 45).
+    Scheme cannot add a face of its own that Rust code would use, nor
+    change sizes or families yet. The default face uses `--font` or the first installed of a list of
     sans-serif families, code spans the first installed monospace family.
     Row height is 1.45× the font size of the tallest piece in the row.
 12. **"Behind its own trait".** The risk table says to keep the editor
@@ -302,9 +304,24 @@ consult style), and the file browser's logic in Scheme, with commands.
     run what it listed; and the slow-command log counted the time a picker
     was open.
 
+45. **Colour schemes are Scheme data laid over the built-in theme**
+    (asked for on 2026-12-26: dark mode and a few colour schemes, in
+    Scheme). `themes.scm` defines `light`, `dark`, `solarized-light`,
+    `solarized-dark`, `gruvbox-dark` and `nord`, each from a palette of 13
+    colours that `palette->theme` expands into chrome colours and every
+    face; `define-theme` gives colours and faces directly and can inherit.
+    Loading sends one `theme` request; Rust rebuilds the built-in theme,
+    merges the faces over it by name (so face ids, and the highlights that
+    use them, stay valid), and hands the new theme to every editor, the
+    picker and the dialog. The pickers, status line and dialog had fixed
+    colours before; they now read the theme's chrome colours. The window
+    draws the built-in light theme until Scheme has loaded (about 100 ms),
+    so a dark theme set in `init.scm` follows a brief light first frame.
+    The theme does not follow the desktop's dark-mode setting yet.
+
 ## Scheduled for later milestones (not deviations)
 
-- Faces and modes in Scheme (item 39); the REPL server and the
+- Modes in Scheme (item 39), faces of its own (item 11); the REPL server and the
   describe commands (milestone 4).
 - Golden-image rendering tests and Scheme-side tests.
 - Commands for adding cursors (Ctrl+D, add cursor above or below, split
