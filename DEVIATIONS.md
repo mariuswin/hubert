@@ -319,6 +319,16 @@ consult style), and the file browser's logic in Scheme, with commands.
     so a dark theme set in `init.scm` follows a brief light first frame.
     The theme does not follow the desktop's dark-mode setting yet.
 
+46. **A paper flavour** (asked for on 2026-12-26; plan in PAPER.md).
+    Flavours are sets of options (`flavours.scm`). Built so far: the text
+    column (`measure`, centred, in units of the width of "0"), the running
+    head and passing messages (`status-style`), fonts chosen from Scheme at
+    run time (`set-fonts!`, which rebuilds the built-in theme and lays the
+    colour scheme over it again), and the paper themes. A theme face may
+    now set a size (`(scale 1.35)`), which replaces the built-in face's
+    size. Fonts set in `init.scm` follow the same brief first frame as
+    themes (item 45).
+
 ## Scheduled for later milestones (not deviations)
 
 - Modes in Scheme (item 39), faces of its own (item 11); the REPL server and the

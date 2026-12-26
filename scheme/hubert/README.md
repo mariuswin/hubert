@@ -7,8 +7,9 @@ them from disk instead):
 | File | Contents |
 |---|---|
 | `core.scm` | The boundary to Rust (`%request`, `%query`, `%next-event`, `%set-keymaps`, `%log`), commands, keymaps, options, hooks, status line segments, the event loop with suspendable commands, pickers, dialogs, file jobs |
-| `ui.scm` | The picker options (`picker-layout`, `picker-preview`) and their commands, `set-option`, the default status line |
+| `ui.scm` | The picker options (`picker-layout`, `picker-preview`) and their commands, `set-option`, the default status line, the page (`measure`, `status-style`, `set-running-head!`, `set-fonts!`) |
 | `themes.scm` | Colour schemes: `define-theme`, `define-palette-theme`, the built-in themes, the `theme` option, `load-theme`, `toggle-dark-mode` |
+| `flavours.scm` | Whole looks as sets of options: `define-flavour`, the `hubert` and `paper` flavours, the `flavour` option |
 | `keys.scm` | Built-in commands (carried out in Rust) and the CUA, global and picker keymaps |
 | `search.scm` | The searches: recent files, folders, files, project search, lines, buffers, command palette |
 | `files.scm` | The file browser: every command (open, history, marks, file clipboard, copy, move, trash, rename, create) over Rust's listing primitives, and its keymaps |
