@@ -178,6 +178,15 @@ they are). Ctrl+Plus, Ctrl+Minus and Ctrl+0 zoom.
 The serif faces must be installed (on NixOS: `newcomputermodern` and
 `libertinus` in `fonts.packages`); Hubert says which are missing.
 
+**Rendered markup.** `(set-option! 'render-markup '("md" "org"))` (on in
+the paper flavour; Ctrl+Shift+P `toggle-render-markup`) shows Markdown and
+Org as they read: emphasis, heading and link markup hidden, bullets as
+"•", task boxes as ☐ and ☑. The lines with a cursor show their source.
+The rules are Scheme data in `markup.scm`: a regular expression with an
+action per group (`hide`, a replacement string, `(face "markup.bold")`,
+`math`, `image`, ...); `(add-markup-rule! 'markdown (markup-rule
+"(==)([^=]+)(==)" '(hide (face "search.match") hide)))` adds one.
+
 **Themes.** `(set-option! 'theme 'nord)` picks a colour scheme: `light`
 (default), `dark`, `solarized-light`, `solarized-dark`, `gruvbox-dark`,
 `nord`, `paper-light`, `paper-dark`. Ctrl+Shift+P `load-theme` shows each as you move through the list

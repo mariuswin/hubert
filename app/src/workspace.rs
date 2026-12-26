@@ -26,6 +26,7 @@ use hubert_core::io::LoadedText;
 use hubert_core::{Buffer, Selection, io};
 use hubert_render::editor::{Editor, EditorStyle, InsertText};
 use hubert_render::gpui_shaper::hsla;
+use hubert_render::markup::{Action as MarkupAction, Rule, Rules};
 use hubert_render::theme::{Theme, parse_color};
 use hubert_render::view::ScrollAnchor;
 
@@ -147,6 +148,9 @@ pub struct Workspace {
     measure: Option<usize>,
     /// Auto-fill from Scheme: fill column and the file extensions it is on for.
     auto_fill: Option<(usize, Vec<String>)>,
+    /// Rendered markup: rules per syntax name, and the extensions it is on for.
+    markup_rules: HashMap<String, Arc<Rules>>,
+    render_markup: Vec<String>,
     /// The last `theme` request, laid over the base again when fonts change.
     last_theme: Option<Vec<Value>>,
     title: String,
@@ -191,6 +195,8 @@ impl Workspace {
             status_style: StatusStyle::Bar,
             measure: None,
             auto_fill: None,
+            markup_rules: HashMap::new(),
+            render_markup: Vec::new(),
             last_theme: None,
             title: String::new(),
             ui_font,
@@ -215,7 +221,11 @@ impl Workspace {
             e
         });
         let rule = self.auto_fill.clone();
-        e.update(cx, |e, _| apply_auto_fill(e, rule.as_ref()));
+        let markup = self.markup_for(&e, cx);
+        e.update(cx, |e, cx| {
+            apply_auto_fill(e, rule.as_ref());
+            e.set_markup(markup, cx);
+        });
         self._subs.push(cx.observe(&e, |_, _, cx| cx.notify()));
         e
     }
@@ -681,6 +691,25 @@ impl Workspace {
                             }
                         }
                     }
+                    "markup-rules" => {
+                        if let Some(syntax) = str_arg(1) {
+                            let (rules, bad) = parse_rules(arg(2));
+                            for b in bad {
+                                self.set_message(format!("Markup rule for {syntax}: {b}"), cx);
+                            }
+                            self.markup_rules.insert(syntax, Arc::new(rules));
+                            self.refresh_markup(cx);
+                        }
+                    }
+                    "render-markup" => {
+                        self.render_markup = match arg(1) {
+                            Some(Value::List(xs)) => {
+                                xs.iter().filter_map(Value::as_str).map(str::to_ascii_lowercase).collect()
+                            }
+                            _ => Vec::new(),
+                        };
+                        self.refresh_markup(cx);
+                    }
                     "status-style" => {
                         self.status_style = match str_arg(1).as_deref() {
                             Some("running-head") => StatusStyle::RunningHead,
@@ -831,6 +860,33 @@ impl Workspace {
     }
 
     /// Runs `f` on every editor: text buffers and the file browser's.
+    /// The markup rules for editor `e`'s file, if rendered markup is on
+    /// for its extension.
+    fn markup_for(&self, e: &Entity<Editor>, cx: &App) -> Option<(Arc<Rules>, Syntax)> {
+        let path = e.read(cx).buffer.path().map(Path::to_path_buf);
+        let ext = path.as_deref()?.extension()?.to_str()?.to_ascii_lowercase();
+        if !self.render_markup.contains(&ext) {
+            return None;
+        }
+        let (name, syntax) = syntax_name(path.as_deref())?;
+        Some((self.markup_rules.get(name)?.clone(), syntax))
+    }
+
+    fn refresh_markup(&mut self, cx: &mut Context<Self>) {
+        let editors: Vec<Entity<Editor>> = self
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Text(e) => Some(e.clone()),
+                Item::Dir(_) => None,
+            })
+            .collect();
+        for e in editors {
+            let markup = self.markup_for(&e, cx);
+            e.update(cx, |e, cx| e.set_markup(markup, cx));
+        }
+    }
+
     fn each_editor(&self, cx: &mut Context<Self>, mut f: impl FnMut(&mut Editor, &mut Context<Editor>)) {
         let editors: Vec<Entity<Editor>> = self
             .items
@@ -1672,6 +1728,60 @@ enum Target {
     Pos(usize),
     /// The buffer's own cursor (resolved before reaching the pane).
     Cursor,
+}
+
+/// Markup rules from Scheme: `((regex opaque (action ...)) ...)`, where an
+/// action is `hide`, a replacement string, `(face name)`, `math`,
+/// `display-math`, `latex`, `display-latex`, `image` or `#f`. Returns the
+/// rules and the errors of those that did not parse.
+pub(crate) fn parse_rules(v: Option<&Value>) -> (Rules, Vec<String>) {
+    let mut rules = Rules::default();
+    let mut bad = Vec::new();
+    for r in v.map(Value::items).unwrap_or_default() {
+        let items = r.items();
+        let Some(pattern) = items.first().and_then(Value::as_str) else {
+            bad.push(format!("{r:?}"));
+            continue;
+        };
+        let opaque = items.get(1).is_some_and(|v| *v != Value::Bool(false));
+        let actions = items
+            .get(2)
+            .map(Value::items)
+            .unwrap_or_default()
+            .iter()
+            .map(|a| match a {
+                Value::Str(t) => Some(MarkupAction::Replace(t.clone())),
+                Value::List(xs) if xs.first() == Some(&Value::sym("face")) => {
+                    xs.get(1).and_then(Value::as_str).map(|n| MarkupAction::Face(n.to_string()))
+                }
+                Value::Sym(s) => match s.as_str() {
+                    "hide" => Some(MarkupAction::Hide),
+                    "math" => Some(MarkupAction::Math { display: false, latex: false }),
+                    "display-math" => Some(MarkupAction::Math { display: true, latex: false }),
+                    "latex" => Some(MarkupAction::Math { display: false, latex: true }),
+                    "display-latex" => Some(MarkupAction::Math { display: true, latex: true }),
+                    "image" => Some(MarkupAction::Image),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        match Rule::new(pattern, actions, opaque) {
+            Ok(rule) => rules.rules.push(rule),
+            Err(e) => bad.push(format!("{pattern}: {e}")),
+        }
+    }
+    (rules, bad)
+}
+
+/// The syntax name of a file for rendered markup and filling.
+fn syntax_name(path: Option<&Path>) -> Option<(&'static str, Syntax)> {
+    let ext = path?.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "md" | "markdown" => Some(("markdown", Syntax::Markdown)),
+        "org" => Some(("org", Syntax::Org)),
+        _ => None,
+    }
 }
 
 /// Turns auto-fill on for `e` if its file's extension is in the rule.

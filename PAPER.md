@@ -53,10 +53,20 @@ so any flavour can use it.
    it is on and at which column. A line filled at 80 characters fits an
    80-character column in a proportional face, because prose is narrower
    on average than "0".
-5. **Hidden markup.** A layout primitive to hide or replace ranges
-   (zero-width or substituted runs, skipped by the cursor), and per-mode
-   rules in Scheme: emphasis markers, heading marks, link targets, list
-   bullets as "•". The cursor's line shows its source.
+5. **Hidden markup** — done. The layout can show a byte range as
+   nothing, as other text or as an object; such a range holds no cursor
+   position. Rules are Scheme data (`markup.scm`): a regular expression
+   with an action per capture group (hide, replace, lay a face, render as
+   formula or picture), tried in order, `'opaque` rules protecting their
+   content. Markdown and Org rules come built in: emphasis markers (the
+   rule also sets the face, so Org's multi-word emphasis is bold even
+   where the grammar does not say so), heading marks, link targets, code
+   backticks, bullets as "•", task boxes as ☐ and ☑, Org's `#+title:`.
+   Code blocks are left alone. The lines with a cursor show their source.
+   Option `render-markup` (file extensions; the paper flavour turns it on
+   for md, markdown and org). Rules run per visible line; what spans
+   lines (code blocks, multi-line formulas) is found by one scan per
+   buffer version.
 6. **Math.** `$…$` inline and `$$…$$` as a block, rendered by the Typst
    library on a background thread, cached by source and colour, ink in the
    theme's colour; LaTeX (`\(…\)`, `\[…\]`, or `$…$` with backslashes) goes
@@ -199,7 +209,7 @@ list or a marker), and whether tags follow symlinks.
 
 1. Page: column, running head, paper themes and fonts — done.
 2. Hard wrap (auto-fill) — done.
-3. Hidden markup.
+3. Hidden markup — done.
 4. Inline and block objects (spec milestone 5), then math with Typst.
 5. Virtual folders: the provider API and one browser for folders and
    pickers; `commands:/`, `folders:/`, `search:/`.

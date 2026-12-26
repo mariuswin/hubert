@@ -332,6 +332,16 @@ consult style), and the file browser's logic in Scheme, with commands.
     step); Scheme turns them on per file extension (`auto-fill`,
     `fill-column`).
 
+47. **Rendered markup comes from regex rules, not the parse tree.** The
+    spec gives modes "styling rules"; for hidden markup these are regular
+    expressions per syntax with an action per capture group, run on each
+    visible line (`render/src/markup.rs`, rules in `markup.scm`). The
+    tree-sitter grammars arrive late and incomplete for this purpose
+    (helix's Org query marks only single-word emphasis), and a rule list
+    is easy to change from Scheme. Multi-line constructs (code blocks,
+    formulas over several lines) come from one scan of the buffer per
+    version, only for files with rendered markup.
+
 ## Scheduled for later milestones (not deviations)
 
 - Modes in Scheme (item 39), faces of its own (item 11); the REPL server and the

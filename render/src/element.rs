@@ -5,18 +5,19 @@
 //! shaped pieces. Cursor blink and selection changes therefore repaint
 //! without reshaping.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, ContentMask, CursorStyle, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, ShapedLine, Style, TextAlign, Window, fill, point, px,
-    relative, size,
+    App, Bounds, ContentMask, Corners, CursorStyle, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
+    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, RenderImage, ShapedLine, Style, TextAlign,
+    Window, fill, point, px, relative, size,
 };
 
 use crate::editor::{Editor, FrameSample};
-use crate::gpui_shaper::{GpuiShaper, hsla};
-use crate::layout::LineLayout;
+use crate::gpui_shaper::{GpuiShaper, MarkupContext, hsla};
+use crate::layout::{LineLayout, PieceKind};
 
 pub const SCROLLBAR_WIDTH: f32 = 10.0;
 
@@ -35,6 +36,8 @@ pub struct Prepainted {
     cursor_color: Hsla,
     scrollbar_color: Hsla,
     show_cursor: bool,
+    /// Images of the objects on the visible lines.
+    images: HashMap<u64, Arc<RenderImage>>,
     layout_us: u32,
     shaped: u32,
     started: Instant,
@@ -103,9 +106,33 @@ impl Element for EditorElement {
             let rope = ed.buffer.text().clone();
             let tab = ed.style.tab_width();
             let misses = ed.view.cache.misses;
+            // Rendered markup: regions once per version, cursors this frame.
+            if let Some((_, syntax)) = &ed.markup {
+                let version = ed.buffer.version();
+                if ed.regions.as_ref().is_none_or(|(v, _)| *v != version) {
+                    ed.regions = Some((version, Arc::new(crate::markup::scan(&rope, *syntax))));
+                }
+            }
+            let mut cursors: Vec<usize> = ed.buffer.selection().iter().map(|r| r.head).collect();
+            cursors.sort_unstable();
+            let base_dir = ed.buffer.path().and_then(|p| p.parent()).map(|p| p.to_path_buf());
+            let math_color = ed.theme.faces.default_face().foreground.unwrap_or(hubert_core::style::Rgba(0x000000ff));
+            let scale = window.scale_factor();
             {
                 let mut shaper =
                     GpuiShaper::new(window.text_system(), &mut ed.table, &ed.buffer.styles, &ed.theme.faces, tab);
+                if let (Some((rules, _)), Some((_, regions))) = (&ed.markup, &ed.regions) {
+                    shaper.markup = Some(MarkupContext {
+                        rules,
+                        regions,
+                        cursors: &cursors,
+                        objects: ed.objects.as_ref(),
+                        base_dir: base_dir.as_deref(),
+                        math_size: f32::from(ed.style.font_size),
+                        math_color,
+                        scale,
+                    });
+                }
                 ed.view.configure(&rope, row_height, wrap, style_key, text_h);
                 if ed.autoscroll {
                     ed.autoscroll = false;
@@ -118,6 +145,24 @@ impl Element for EditorElement {
             let shaped = (ed.view.cache.misses - misses) as u32;
 
             let lines: Vec<_> = ed.view.visible().iter().map(|v| (v.y, v.layout.clone())).collect();
+            let mut images = HashMap::new();
+            if let Some(store) = &ed.objects {
+                for (_, l) in &lines {
+                    let ids = l
+                        .pieces
+                        .iter()
+                        .filter_map(|p| match p.kind {
+                            PieceKind::Object { id, .. } => Some(id),
+                            PieceKind::Text(_) => None,
+                        })
+                        .chain(l.blocks.iter().map(|b| b.id));
+                    for id in ids {
+                        if let Some(img) = store.image(id) {
+                            images.insert(id, img);
+                        }
+                    }
+                }
+            }
 
             // Selections (and the IME composition underline).
             let mut rects = Vec::new();
@@ -167,6 +212,7 @@ impl Element for EditorElement {
                 cursor_color: hsla(ed.theme.cursor),
                 scrollbar_color: hsla(ed.theme.scrollbar),
                 show_cursor: ed.cursor_visible && ed.focus_handle_ref().is_focused(window),
+                images,
                 layout_us: t0.elapsed().as_micros() as u32,
                 shaped,
                 started,
@@ -194,11 +240,11 @@ impl Element for EditorElement {
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for (y, layout) in &p.lines {
                 for piece in &layout.pieces {
+                    let Some(line) = piece.text() else { continue };
                     let row = layout.rows[piece.row];
                     let x = p.text_origin.x + px(piece.x);
                     let top = p.text_origin.y + px(*y + row.y);
-                    let _ =
-                        piece.line.paint_background(point(x, top), px(row.height), TextAlign::Left, None, window, cx);
+                    let _ = line.paint_background(point(x, top), px(row.height), TextAlign::Left, None, window, cx);
                 }
             }
             for (r, color) in &p.rects {
@@ -207,11 +253,29 @@ impl Element for EditorElement {
             for (y, layout) in &p.lines {
                 for piece in &layout.pieces {
                     let row = layout.rows[piece.row];
-                    // Every piece's baseline sits on the row's baseline.
-                    let (ascent, descent) = (piece.line.ascent, piece.line.descent);
-                    let origin =
-                        point(p.text_origin.x + px(piece.x), p.text_origin.y + px(*y + row.y + row.baseline) - ascent);
-                    let _ = piece.line.paint(origin, ascent + descent, TextAlign::Left, None, window, cx);
+                    let baseline = p.text_origin.y + px(*y + row.y + row.baseline);
+                    match &piece.kind {
+                        PieceKind::Text(line) => {
+                            // Every piece's baseline sits on the row's baseline.
+                            let (ascent, descent) = (line.ascent, line.descent);
+                            let origin = point(p.text_origin.x + px(piece.x), baseline - ascent);
+                            let _ = line.paint(origin, ascent + descent, TextAlign::Left, None, window, cx);
+                        }
+                        &PieceKind::Object { id, width, height } => {
+                            let origin = point(p.text_origin.x + px(piece.x), baseline - px(piece.ascent));
+                            paint_object(
+                                &p.images,
+                                id,
+                                Bounds::new(origin, size(px(width), px(height))),
+                                bounds,
+                                window,
+                            );
+                        }
+                    }
+                }
+                for b in &layout.blocks {
+                    let origin = point(p.text_origin.x + px(b.x), p.text_origin.y + px(*y + b.y));
+                    paint_object(&p.images, b.id, Bounds::new(origin, size(px(b.width), px(b.height))), bounds, window);
                 }
             }
             if p.show_cursor {
@@ -230,6 +294,20 @@ impl Element for EditorElement {
         self.editor.update(cx, |ed, _| {
             ed.last_sample = Some(FrameSample { layout_us, paint_us, lines, shaped });
         });
+    }
+}
+
+/// Paints object `id` into `at`, clipped to `clip`; nothing if its image
+/// is not ready.
+fn paint_object(
+    images: &HashMap<u64, Arc<RenderImage>>,
+    id: u64,
+    at: Bounds<Pixels>,
+    clip: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    if let Some(img) = images.get(&id) {
+        let _ = window.paint_image(clip, at, Corners::default(), img.clone(), 0, false);
     }
 }
 

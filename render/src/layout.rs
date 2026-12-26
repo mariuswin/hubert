@@ -35,13 +35,53 @@ pub struct Metrics {
     pub row_height: f32,
 }
 
+/// What a byte range of a line shows instead of its text (hidden markup,
+/// a bullet, a rendered formula). The range is one unit: no cursor
+/// position inside it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DisplayKind {
+    /// Nothing, zero width.
+    Hide,
+    /// Other text in a style.
+    Text { text: String, style: StyleId },
+    /// An inline object of a known size; `ascent` is its baseline from the
+    /// top. `centre` centres it in the text width (display math).
+    Object { id: u64, width: f32, height: f32, ascent: f32, centre: bool },
+}
+
+/// A display over bytes `start..end` of a line (char boundaries).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Display {
+    pub start: usize,
+    pub end: usize,
+    pub kind: DisplayKind,
+}
+
+/// A block object below a line (an image), at its natural size, scaled
+/// down to the text width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Block {
+    pub id: u64,
+    pub width: f32,
+    pub height: f32,
+}
+
 /// The styles of one line: runs of (byte length, style) covering the text,
-/// and a hash of them for the layout cache.
+/// displays and blocks, and a hash of all of them for the layout cache.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LineStyle {
     pub runs: Vec<(usize, StyleId)>,
     pub key: u64,
+    /// Sorted by start, not overlapping.
+    pub displays: Vec<Display>,
+    pub blocks: Vec<Block>,
+    /// The line's text takes no height (all of it is hidden, for example
+    /// inside a rendered multi-line formula); its blocks still show.
+    pub collapse: bool,
 }
+
+/// Space above and below a block object.
+pub const BLOCK_GAP: f32 = 8.0;
 
 /// Shapes text for the layout engine. Implemented over GPUI's text system
 /// for the app and by fake shapers in tests.
@@ -61,7 +101,7 @@ pub trait TextShaper {
     /// Style runs for a line starting at char `char_start`. The default is
     /// one run of style 0.
     fn style_line(&mut self, _char_start: usize, text: &str) -> LineStyle {
-        LineStyle { runs: vec![(text.len(), 0)], key: 0 }
+        LineStyle { runs: vec![(text.len(), 0)], ..Default::default() }
     }
 }
 
@@ -85,14 +125,45 @@ impl Row {
     }
 }
 
-/// A piece of shaped text to paint at `x` within row `row`.
+/// What a piece paints.
+#[derive(Debug, Clone)]
+pub enum PieceKind<L> {
+    Text(L),
+    /// An inline object, `height` tall, its top `ascent` above the baseline.
+    Object {
+        id: u64,
+        width: f32,
+        height: f32,
+    },
+}
+
+/// A piece of shaped text (or an object) to paint at `x` within row `row`.
 #[derive(Debug, Clone)]
 pub struct Piece<L> {
     pub row: usize,
     pub x: f32,
-    pub line: L,
+    pub kind: PieceKind<L>,
     pub ascent: f32,
     pub descent: f32,
+}
+
+impl<L> Piece<L> {
+    pub fn text(&self) -> Option<&L> {
+        match &self.kind {
+            PieceKind::Text(l) => Some(l),
+            PieceKind::Object { .. } => None,
+        }
+    }
+}
+
+/// A block object placed below a line's rows, relative to the line top.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlacedBlock {
+    pub id: u64,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 /// The layout of one logical line (without its line ending).
@@ -104,6 +175,7 @@ pub struct LineLayout<L> {
     /// (len, width).
     pub boundaries: Vec<(usize, f32)>,
     pub pieces: Vec<Piece<L>>,
+    pub blocks: Vec<PlacedBlock>,
     pub width: f32,
     height: f32,
 }
@@ -116,6 +188,15 @@ struct Segment<L> {
     x: f32,
     shaped: Shaped<L>,
     metrics: Metrics,
+}
+
+/// A display laid out at unwrapped x `x` (bytes `start..` of the line).
+struct Special<L> {
+    start: usize,
+    x: f32,
+    kind: PieceKind<L>,
+    metrics: Metrics,
+    centre: bool,
 }
 
 /// Style runs restricted to `from..to`, rebased to `from`.
@@ -170,15 +251,24 @@ impl<L: Clone> LineLayout<L> {
         }
         let mut boundaries: Vec<(usize, f32)> = Vec::with_capacity(text.len() + 1);
         let mut segments: Vec<Segment<L>> = Vec::new();
+        let mut specials: Vec<Special<L>> = Vec::new();
+        let mut displays = style.displays.iter().filter(|d| d.start < d.end && d.end <= text.len()).peekable();
         let mut x = 0.0f32;
         let mut seg_start = 0;
         let mut cut_iter = cuts.into_iter().peekable();
         let bytes = text.as_bytes();
         let mut i = 0;
         while i <= text.len() {
+            while cut_iter.peek().is_some_and(|&c| c < i) {
+                cut_iter.next(); // inside a display
+            }
+            while displays.peek().is_some_and(|d| d.start < seg_start) {
+                displays.next(); // overlaps the previous one
+            }
+            let display = displays.peek().filter(|d| d.start == i).copied();
             let at_tab = i < text.len() && bytes[i] == b'\t';
             let at_cut = cut_iter.peek() == Some(&i);
-            if i == text.len() || at_tab || at_cut {
+            if i == text.len() || at_tab || at_cut || display.is_some() {
                 if at_cut {
                     cut_iter.next();
                 }
@@ -190,6 +280,44 @@ impl<L: Clone> LineLayout<L> {
                     let w = shaped.width;
                     segments.push(Segment { start: seg_start, len: i - seg_start, x, shaped, metrics });
                     x += w;
+                }
+                if let Some(d) = display {
+                    displays.next();
+                    boundaries.push((i, x));
+                    let w = match &d.kind {
+                        DisplayKind::Hide => 0.0,
+                        DisplayKind::Text { text: t, style: st } => {
+                            let shaped = shaper.shape(t, &[(t.len(), *st)]);
+                            let metrics = shaper.metrics(*st);
+                            let w = shaped.width;
+                            if !t.is_empty() {
+                                specials.push(Special {
+                                    start: i,
+                                    x,
+                                    kind: PieceKind::Text(shaped.line),
+                                    metrics,
+                                    centre: false,
+                                });
+                            }
+                            w
+                        }
+                        &DisplayKind::Object { id, width, height, ascent, centre } => {
+                            let metrics = Metrics { ascent, descent: height - ascent, row_height: height };
+                            specials.push(Special {
+                                start: i,
+                                x,
+                                kind: PieceKind::Object { id, width, height },
+                                metrics,
+                                centre,
+                            });
+                            width
+                        }
+                    };
+                    x += w;
+                    boundaries.push((d.end, x));
+                    seg_start = d.end;
+                    i = d.end;
+                    continue;
                 }
                 if at_tab {
                     boundaries.push((i, x));
@@ -206,11 +334,26 @@ impl<L: Clone> LineLayout<L> {
             i += text[i..].chars().next().map_or(1, char::len_utf8);
         }
         boundaries.push((text.len(), x));
+        // A display's end and the next piece's start share a boundary.
+        boundaries.dedup_by_key(|b| b.0);
         let width = x;
 
         let mut rows = wrap_rows(text, &boundaries, wrap_width);
-        let mut layout =
-            LineLayout { len: text.len(), rows: Vec::new(), boundaries, pieces: Vec::new(), width, height: 0.0 };
+        let mut layout = LineLayout {
+            len: text.len(),
+            rows: Vec::new(),
+            boundaries,
+            pieces: Vec::new(),
+            blocks: Vec::new(),
+            width,
+            height: 0.0,
+        };
+        if style.collapse {
+            rows = vec![Row { start: 0, end: text.len(), x_start: 0.0, y: 0.0, height: 0.0, baseline: 0.0 }];
+            layout.rows = rows;
+            layout.place_blocks(&style.blocks, wrap_width);
+            return layout;
+        }
 
         // Cut segments into per-row pieces for painting.
         let mut pieces = Vec::new();
@@ -233,13 +376,24 @@ impl<L: Clone> LineLayout<L> {
                     Piece {
                         row: r,
                         x: seg.x + x_local - row.x_start,
-                        line,
+                        kind: PieceKind::Text(line),
                         ascent: seg.metrics.ascent,
                         descent: seg.metrics.descent,
                     },
                     seg.metrics.row_height,
                 ));
             }
+        }
+        for sp in specials {
+            let r = rows.partition_point(|row| row.start <= sp.start).saturating_sub(1);
+            let mut x = sp.x - rows[r].x_start;
+            if let (true, Some(w), PieceKind::Object { width, .. }) = (sp.centre, wrap_width, &sp.kind) {
+                x = ((w - width) / 2.0).max(0.0);
+            }
+            pieces.push((
+                Piece { row: r, x, kind: sp.kind, ascent: sp.metrics.ascent, descent: sp.metrics.descent },
+                sp.metrics.row_height,
+            ));
         }
 
         // Row metrics: the tallest piece sets the height, one baseline.
@@ -267,7 +421,26 @@ impl<L: Clone> LineLayout<L> {
         layout.height = y;
         layout.rows = rows;
         layout.pieces = pieces.into_iter().map(|(p, _)| p).collect();
+        layout.place_blocks(&style.blocks, wrap_width);
         layout
+    }
+
+    /// Puts block objects below the rows, centred in the text width and
+    /// scaled down to fit it.
+    fn place_blocks(&mut self, blocks: &[Block], wrap_width: Option<f32>) {
+        let mut y = self.height;
+        for b in blocks {
+            let scale = match wrap_width {
+                Some(w) if b.width > w && b.width > 0.0 => w / b.width,
+                _ => 1.0,
+            };
+            let (width, height) = (b.width * scale, b.height * scale);
+            let x = wrap_width.map_or(0.0, |w| ((w - width) / 2.0).max(0.0));
+            y += BLOCK_GAP;
+            self.blocks.push(PlacedBlock { id: b.id, x, y, width, height });
+            y += height + BLOCK_GAP;
+        }
+        self.height = y;
     }
 
     pub fn height(&self) -> f32 {
@@ -422,7 +595,7 @@ pub(crate) mod tests {
 
     /// Builds a line in style 0.
     pub fn plain(text: &str, wrap: Option<f32>) -> LineLayout<String> {
-        LineLayout::build(text, &LineStyle { runs: vec![(text.len(), 0)], key: 0 }, &mut FakeShaper, wrap)
+        LineLayout::build(text, &LineStyle { runs: vec![(text.len(), 0)], ..Default::default() }, &mut FakeShaper, wrap)
     }
 
     fn rows_text(text: &str, l: &LineLayout<String>) -> Vec<String> {
@@ -446,7 +619,7 @@ pub(crate) mod tests {
         assert_eq!(l.x_of_byte(5), 80.0);
         assert_eq!(l.x_of_byte(6), 120.0);
         assert_eq!(l.width, 130.0);
-        let xs: Vec<_> = l.pieces.iter().map(|p| (p.line.as_str(), p.x)).collect();
+        let xs: Vec<_> = l.pieces.iter().map(|p| (p.text().unwrap().as_str(), p.x)).collect();
         assert_eq!(xs, vec![("ab", 0.0), ("c", 40.0), ("d", 120.0)]);
     }
 
@@ -513,7 +686,7 @@ pub(crate) mod tests {
     #[test]
     fn mixed_sizes_share_a_baseline_and_set_the_row_height() {
         // "ab" in size 10, "CD" in size 20 (style 1), "ef" in size 10.
-        let style = LineStyle { runs: vec![(2, 0), (2, 1), (2, 0)], key: 1 };
+        let style = LineStyle { runs: vec![(2, 0), (2, 1), (2, 0)], key: 1, ..Default::default() };
         let l = LineLayout::build("abCDef", &style, &mut FakeShaper, None);
         assert_eq!(l.rows.len(), 1);
         // Row height from the big run: 2 * 20.
@@ -522,7 +695,7 @@ pub(crate) mod tests {
         // Baseline: centred ascent + descent of the big run (16 + 4) in 40.
         assert_eq!(l.rows[0].baseline, 26.0);
         // Three pieces, x continues across sizes.
-        let xs: Vec<_> = l.pieces.iter().map(|p| (p.line.as_str(), p.x, p.ascent)).collect();
+        let xs: Vec<_> = l.pieces.iter().map(|p| (p.text().unwrap().as_str(), p.x, p.ascent)).collect();
         assert_eq!(xs, vec![("ab", 0.0, 8.0), ("CD", 20.0, 16.0), ("ef", 60.0, 8.0)]);
         assert_eq!(l.width, 80.0);
     }
@@ -531,7 +704,7 @@ pub(crate) mod tests {
     fn wrapped_rows_get_their_own_heights() {
         // A big word, then small words that wrap onto a second row.
         let text = "BIG aa bb";
-        let style = LineStyle { runs: vec![(4, 1), (5, 0)], key: 2 };
+        let style = LineStyle { runs: vec![(4, 1), (5, 0)], key: 2, ..Default::default() };
         // "BIG " = 80px at size 20; "aa " 30, "bb" 20.
         let l = LineLayout::build(text, &style, &mut FakeShaper, Some(115.0));
         let rows: Vec<_> = l.rows.iter().map(|r| (&text[r.start..r.end], r.y, r.height)).collect();
@@ -540,6 +713,70 @@ pub(crate) mod tests {
         assert_eq!(l.row_at_y(39.0), 0);
         assert_eq!(l.row_at_y(41.0), 1);
         assert_eq!(l.byte_at_point(1.0, 45.0), 7);
+    }
+
+    fn with_displays(text: &str, displays: Vec<Display>, wrap: Option<f32>) -> LineLayout<String> {
+        let style = LineStyle { runs: vec![(text.len(), 0)], displays, ..Default::default() };
+        LineLayout::build(text, &style, &mut FakeShaper, wrap)
+    }
+
+    #[test]
+    fn hidden_ranges_take_no_space_and_hold_no_cursor_positions() {
+        // "**bold** x": both markers hidden.
+        let text = "**bold** x";
+        let hide = |start, end| Display { start, end, kind: DisplayKind::Hide };
+        let l = with_displays(text, vec![hide(0, 2), hide(6, 8)], None);
+        // b o l d = 10 + 10 + 4 + 10, space 10, x 10.
+        assert_eq!(l.width, 54.0);
+        let bytes: Vec<usize> = l.boundaries.iter().map(|b| b.0).collect();
+        assert_eq!(bytes, vec![0, 2, 3, 4, 5, 6, 8, 9, 10]);
+        assert_eq!(l.x_of_byte(1), 0.0, "inside a hidden range: its end");
+        assert_eq!(l.x_of_byte(8), 34.0);
+        let texts: Vec<_> = l.pieces.iter().filter_map(|p| p.text().cloned()).collect();
+        assert_eq!(texts, vec!["bold", " x"]);
+    }
+
+    #[test]
+    fn replacements_and_objects_are_laid_out_as_units() {
+        // "- item": the "-" shows as "*" in style 1 (20 px wide); then an
+        // object 30 x 50 replacing "$x$".
+        let text = "- item $x$";
+        let l = with_displays(
+            text,
+            vec![
+                Display { start: 0, end: 1, kind: DisplayKind::Text { text: "*".into(), style: 1 } },
+                Display {
+                    start: 7,
+                    end: 10,
+                    kind: DisplayKind::Object { id: 7, width: 30.0, height: 50.0, ascent: 40.0, centre: false },
+                },
+            ],
+            None,
+        );
+        // "*" 20, " item " = 10+4+10+10+16+10 = 60, object 30.
+        assert_eq!(l.width, 110.0);
+        let obj = l.pieces.iter().find(|p| matches!(p.kind, PieceKind::Object { .. })).unwrap();
+        assert_eq!(obj.x, 80.0);
+        // The object sets the row: ascent 40 + descent 10.
+        assert_eq!(l.rows[0].height, 50.0);
+        assert_eq!(l.rows[0].baseline, 40.0);
+    }
+
+    #[test]
+    fn collapsed_lines_and_blocks() {
+        let style = LineStyle {
+            runs: vec![(3, 0)],
+            collapse: true,
+            blocks: vec![Block { id: 1, width: 400.0, height: 100.0 }],
+            ..Default::default()
+        };
+        let l = LineLayout::build("abc", &style, &mut FakeShaper, Some(200.0));
+        assert_eq!(l.rows.len(), 1);
+        assert_eq!(l.rows[0].height, 0.0);
+        // Scaled to the text width, centred, with a gap above and below.
+        assert_eq!(l.blocks, vec![PlacedBlock { id: 1, x: 0.0, y: BLOCK_GAP, width: 200.0, height: 50.0 }]);
+        assert_eq!(l.height(), 50.0 + 2.0 * BLOCK_GAP);
+        assert_eq!(l.byte_at_point(10.0, 30.0), 1);
     }
 
     #[test]

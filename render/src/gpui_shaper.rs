@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::path::Path;
 
 use gpui::{
     Font, FontStyle, FontWeight, Hsla, Pixels, ShapedLine, SharedString, StrikethroughStyle, TextRun, UnderlineStyle,
@@ -13,7 +14,158 @@ use gpui::{
 };
 use hubert_core::style::{Face, FaceSize, Faces, Rgba, Slant, StyleLayer};
 
-use crate::layout::{LineStyle, Metrics, Shaped, StyleId, TextShaper};
+use crate::layout::{Block, Display, DisplayKind, LineStyle, Metrics, Shaped, StyleId, TextShaper};
+use crate::markup::{Action, Regions, Rules};
+use crate::objects::{ObjectKey, ObjectState, ObjectStore};
+
+/// What rendered markup needs to know while lines are styled.
+pub struct MarkupContext<'a> {
+    pub rules: &'a Rules,
+    pub regions: &'a Regions,
+    /// Cursor positions, sorted: their lines show the source.
+    pub cursors: &'a [usize],
+    pub objects: Option<&'a ObjectStore>,
+    /// Directory relative picture paths start from.
+    pub base_dir: Option<&'a Path>,
+    /// Formula size (px), ink colour and the window's scale factor.
+    pub math_size: f32,
+    pub math_color: Rgba,
+    pub scale: f32,
+}
+
+impl MarkupContext<'_> {
+    fn revealed(&self, start: usize, end: usize) -> bool {
+        let i = self.cursors.partition_point(|&c| c < start);
+        self.cursors.get(i).is_some_and(|&c| c <= end)
+    }
+
+    fn math(&self, source: &str, display: bool, latex: bool) -> Option<(u64, ObjectState)> {
+        let key = ObjectKey::Math {
+            source: source.trim().to_string(),
+            display,
+            latex,
+            size: (self.math_size * 100.0).round() as u32,
+            color: self.math_color.0,
+            scale: (self.scale * 100.0).round() as u32,
+        };
+        Some(self.objects?.get(&key))
+    }
+
+    fn image(&self, path: &str) -> Option<(u64, ObjectState)> {
+        let path = path.trim().strip_prefix("file:").unwrap_or(path.trim());
+        if path.contains("://") {
+            return None;
+        }
+        let path = Path::new(path);
+        let full = match self.base_dir {
+            Some(d) if path.is_relative() => d.join(path),
+            _ => path.to_path_buf(),
+        };
+        let key = ObjectKey::Image { path: full, scale: (self.scale * 100.0).round() as u32 };
+        Some(self.objects?.get(&key))
+    }
+
+    /// Displays, blocks and collapse for the line at `char_start`.
+    /// `style_at` gives the style of a byte (for replacement text).
+    fn line(&self, char_start: usize, text: &str, style_at: impl Fn(usize) -> StyleId) -> LineMarkup {
+        let chars = text.chars().count();
+        let end = char_start + chars;
+        let mut out = LineMarkup::default();
+        if self.regions.in_code(char_start, end) {
+            return out;
+        }
+        let revealed = self.revealed(char_start, end);
+        let found = self.rules.find(text);
+        out.faces = found
+            .iter()
+            .filter_map(|f| match &f.action {
+                Action::Face(name) => Some((f.start, f.end, name.clone())),
+                _ => None,
+            })
+            .collect();
+        if revealed {
+            return out;
+        }
+        let LineMarkup { displays, blocks, collapse, .. } = &mut out;
+        let byte_of = |c: usize| crate::view::char_to_byte_clamped(text, c.saturating_sub(char_start));
+        // A formula over several lines.
+        if let Some(m) = self.regions.math_at(char_start, end) {
+            if self.revealed(m.line_start, m.line_end) {
+                return out;
+            }
+            let Some((id, ObjectState::Ready { width, height, ascent })) = self.math(&m.source, true, m.latex) else {
+                return out;
+            };
+            if m.start >= char_start {
+                // Its first line: the formula, centred.
+                let at = byte_of(m.start);
+                displays.push(Display {
+                    start: at,
+                    end: text.len(),
+                    kind: DisplayKind::Object { id, width, height, ascent, centre: true },
+                });
+                return out;
+            }
+            if m.end >= end {
+                out.collapse = true; // inside it
+                return out;
+            }
+            // Its last line, with text after the closing delimiter.
+            displays.push(Display { start: 0, end: byte_of(m.end), kind: DisplayKind::Hide });
+        }
+        for f in found {
+            if displays.last().is_some_and(|d: &Display| f.start < d.end) {
+                continue;
+            }
+            let kind = match &f.action {
+                Action::Face(_) => continue,
+                Action::Hide => DisplayKind::Hide,
+                Action::Replace(t) => DisplayKind::Text { text: t.clone(), style: style_at(f.start) },
+                &Action::Math { display, latex } => {
+                    let latex = latex || f.text.contains('\\');
+                    match self.math(&f.text, display, latex) {
+                        Some((id, ObjectState::Ready { width, height, ascent })) => {
+                            let centre =
+                                display && text[..f.start].trim().is_empty() && text[f.end..].trim().is_empty();
+                            DisplayKind::Object { id, width, height, ascent, centre }
+                        }
+                        _ => continue, // not ready (or failed): the source shows
+                    }
+                }
+                Action::Image => match self.image(&f.text) {
+                    Some((id, ObjectState::Ready { width, height, .. })) => {
+                        blocks.push(Block { id, width, height });
+                        DisplayKind::Hide
+                    }
+                    _ => continue,
+                },
+            };
+            displays.push(Display { start: f.start, end: f.end, kind });
+        }
+        // A line that only held a picture link takes no height of its own.
+        let only_hidden = displays.iter().all(|d| matches!(d.kind, DisplayKind::Hide));
+        let mut rest = String::new();
+        let mut at = 0;
+        for d in displays.iter() {
+            rest.push_str(&text[at..d.start]);
+            at = d.end;
+        }
+        rest.push_str(&text[at..]);
+        let blank = only_hidden && rest.trim().is_empty();
+        *collapse = !blocks.is_empty() && blank;
+        out
+    }
+}
+
+/// Rendered markup of one line: displays, blocks, whether its text takes
+/// no height, and faces laid over byte ranges.
+#[derive(Default)]
+struct LineMarkup {
+    displays: Vec<Display>,
+    blocks: Vec<Block>,
+    collapse: bool,
+    faces: Vec<(usize, usize, String)>,
+}
 
 #[derive(Clone)]
 pub struct ResolvedStyle {
@@ -32,6 +184,8 @@ pub fn hsla(c: Rgba) -> Hsla {
 /// Interned resolved styles. Style 0 is the default face.
 pub struct StyleTable {
     styles: Vec<ResolvedStyle>,
+    /// The face each style was made from.
+    faces: Vec<Face>,
     by_face: HashMap<Face, StyleId>,
     metrics: Vec<Option<Metrics>>,
     /// Row height as a multiple of the font size.
@@ -41,13 +195,21 @@ pub struct StyleTable {
 
 impl StyleTable {
     pub fn new(line_height: f32) -> Self {
-        Self { styles: Vec::new(), by_face: HashMap::new(), metrics: Vec::new(), line_height, generation: u64::MAX }
+        Self {
+            styles: Vec::new(),
+            faces: Vec::new(),
+            by_face: HashMap::new(),
+            metrics: Vec::new(),
+            line_height,
+            generation: u64::MAX,
+        }
     }
 
     /// Drops everything when the faces changed.
     pub fn sync(&mut self, faces: &Faces) {
         if self.generation != faces.generation() {
             self.styles.clear();
+            self.faces.clear();
             self.by_face.clear();
             self.metrics.clear();
             self.generation = faces.generation();
@@ -58,6 +220,11 @@ impl StyleTable {
 
     pub fn get(&self, id: StyleId) -> &ResolvedStyle {
         &self.styles[(id as usize).min(self.styles.len() - 1)]
+    }
+
+    /// The face style `id` was made from.
+    pub fn face(&self, id: StyleId) -> &Face {
+        &self.faces[(id as usize).min(self.faces.len() - 1)]
     }
 
     pub fn intern(&mut self, face: &Face, faces: &Faces) -> StyleId {
@@ -88,6 +255,7 @@ impl StyleTable {
         };
         let id = self.styles.len() as StyleId;
         self.styles.push(style);
+        self.faces.push(face.clone());
         self.metrics.push(None);
         self.by_face.insert(face.clone(), id);
         id
@@ -100,6 +268,7 @@ pub struct GpuiShaper<'a> {
     pub styles: &'a StyleLayer,
     pub faces: &'a Faces,
     pub tab_width: f32,
+    pub markup: Option<MarkupContext<'a>>,
 }
 
 impl<'a> GpuiShaper<'a> {
@@ -111,7 +280,7 @@ impl<'a> GpuiShaper<'a> {
         tab_width: f32,
     ) -> Self {
         table.sync(faces);
-        Self { text_system, table, styles, faces, tab_width }
+        Self { text_system, table, styles, faces, tab_width, markup: None }
     }
 }
 
@@ -183,10 +352,105 @@ impl TextShaper for GpuiShaper<'_> {
     }
 
     fn style_line(&mut self, char_start: usize, text: &str) -> LineStyle {
+        let mut style = self.style_runs(char_start, text);
+        if let Some(m) = &self.markup {
+            let runs = style.runs.clone();
+            let style_at = |b: usize| {
+                let mut pos = 0;
+                for &(len, id) in &runs {
+                    if b < pos + len {
+                        return id;
+                    }
+                    pos += len;
+                }
+                runs.last().map_or(0, |r| r.1)
+            };
+            let LineMarkup { displays, blocks, collapse, faces } = m.line(char_start, text, style_at);
+            if !faces.is_empty() {
+                style.runs = self.lay_faces(&style.runs, &faces);
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                style.runs.hash(&mut h);
+                style.key = h.finish() | 1;
+            }
+            if !displays.is_empty() || !blocks.is_empty() {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                style.key.hash(&mut h);
+                for d in &displays {
+                    (d.start, d.end).hash(&mut h);
+                    match &d.kind {
+                        DisplayKind::Hide => 0u8.hash(&mut h),
+                        DisplayKind::Text { text, style } => (1u8, text, style).hash(&mut h),
+                        DisplayKind::Object { id, width, height, ascent, centre } => {
+                            (2u8, id, width.to_bits(), height.to_bits(), ascent.to_bits(), centre).hash(&mut h)
+                        }
+                    }
+                }
+                for b in &blocks {
+                    (b.id, b.width.to_bits(), b.height.to_bits()).hash(&mut h);
+                }
+                collapse.hash(&mut h);
+                style.key = h.finish() | 1;
+                style.displays = displays;
+                style.blocks = blocks;
+                style.collapse = collapse;
+            }
+        }
+        style
+    }
+}
+
+impl GpuiShaper<'_> {
+    /// Runs with named faces laid over byte ranges.
+    fn lay_faces(&mut self, runs: &[(usize, StyleId)], faces: &[(usize, usize, String)]) -> Vec<(usize, StyleId)> {
+        let mut cuts: Vec<usize> = vec![0];
+        let mut pos = 0;
+        for &(len, _) in runs {
+            pos += len;
+            cuts.push(pos);
+        }
+        let total = pos;
+        for &(a, b, _) in faces {
+            cuts.push(a.min(total));
+            cuts.push(b.min(total));
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut out: Vec<(usize, StyleId)> = Vec::new();
+        for w in cuts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let mut p = 0;
+            let mut id = runs.last().map_or(0, |r| r.1);
+            for &(len, rid) in runs {
+                if a < p + len {
+                    id = rid;
+                    break;
+                }
+                p += len;
+            }
+            let over: Vec<&str> = faces.iter().filter(|f| f.0 <= a && b <= f.1).map(|f| f.2.as_str()).collect();
+            if !over.is_empty() {
+                let mut face = self.table.face(id).clone();
+                for name in over {
+                    if let Some(fid) = self.faces.id(name) {
+                        face = face.merged(self.faces.get(fid));
+                    }
+                }
+                id = self.table.intern(&face, self.faces);
+            }
+            match out.last_mut() {
+                Some(last) if last.1 == id => last.0 += b - a,
+                _ => out.push((b - a, id)),
+            }
+        }
+        out
+    }
+
+    /// The style runs of a line from the styled ranges.
+    fn style_runs(&mut self, char_start: usize, text: &str) -> LineStyle {
         let chars = text.chars().count();
         let end = char_start + chars;
         if self.styles.overlapping(char_start, end.max(char_start + 1)).next().is_none() {
-            return LineStyle { runs: vec![(text.len(), 0)], key: 0 };
+            return LineStyle { runs: vec![(text.len(), 0)], ..Default::default() };
         }
         let resolved = self.styles.resolve(self.faces, char_start, end);
         let mut runs = Vec::with_capacity(resolved.len());
@@ -212,6 +476,6 @@ impl TextShaper for GpuiShaper<'_> {
         if byte_pos < text.len() {
             runs.push((text.len() - byte_pos, 0));
         }
-        LineStyle { runs, key: h.finish() | 1 }
+        LineStyle { runs, key: h.finish() | 1, ..Default::default() }
     }
 }

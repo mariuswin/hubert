@@ -9,3 +9,6 @@ license.workspace = true
 gpui.workspace = true
 hubert-core.workspace = true
 futures.workspace = true
+regex = "1"
+# The version GPUI uses; only the types, no codecs of its own.
+image = { version = "0.25", default-features = false }

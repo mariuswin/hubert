@@ -25,6 +25,7 @@ use crate::keys::Keymaps;
 const SOURCES: &[(&str, &str)] = &[
     ("core.scm", include_str!("../../scheme/hubert/core.scm")),
     ("ui.scm", include_str!("../../scheme/hubert/ui.scm")),
+    ("markup.scm", include_str!("../../scheme/hubert/markup.scm")),
     ("themes.scm", include_str!("../../scheme/hubert/themes.scm")),
     ("flavours.scm", include_str!("../../scheme/hubert/flavours.scm")),
     ("keys.scm", include_str!("../../scheme/hubert/keys.scm")),
@@ -233,6 +234,12 @@ mod tests {
                 match futures::executor::block_on(rx.next()).expect("Scheme thread gone") {
                     Request::Query(q, reply) => reply.send(answer(&q)).unwrap(),
                     Request::Do(v) if head(&v) == "status-line" => {}
+                    Request::Do(v) if head(&v) == "markup-rules" => {
+                        // The built-in rules must all compile.
+                        let (rules, bad) = crate::workspace::parse_rules(v.items().get(2));
+                        assert!(bad.is_empty(), "{bad:?}");
+                        assert!(rules.rules.len() > 10);
+                    }
                     Request::Do(v) => return v,
                 }
             }
@@ -405,6 +412,8 @@ mod tests {
         assert_eq!(next(&answer), Value::List(vec![Value::sym("auto-fill"), Value::Int(80), Value::Nil]));
         let prose = Value::List(["md", "markdown", "org", "txt"].into_iter().map(Value::str).collect());
         assert_eq!(next(&answer), Value::List(vec![Value::sym("auto-fill"), Value::Int(80), prose]));
+        let v = next(&answer);
+        assert_eq!(head(&v), "render-markup", "{v:?}");
         assert_eq!(next(&answer), Value::List(vec![Value::sym("status-style"), Value::sym("running-head")]));
         assert_eq!(head(&next(&answer)), "done");
 

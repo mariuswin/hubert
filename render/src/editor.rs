@@ -19,6 +19,8 @@ use hubert_core::{Buffer, EditKind, Rope, Selection};
 
 use crate::element::EditorElement;
 use crate::gpui_shaper::{GpuiShaper, StyleTable};
+use crate::markup::{Regions, Rules};
+use crate::objects::ObjectStore;
 use crate::theme::Theme;
 use crate::view::ViewLayout;
 
@@ -141,6 +143,13 @@ pub struct Editor {
     pub measure: Option<usize>,
     /// Hard wrap while typing: (fill column in characters, markup).
     pub auto_fill: Option<(usize, Syntax)>,
+    /// Rendered markup: the rules and the syntax they are for.
+    pub markup: Option<(Arc<Rules>, Syntax)>,
+    /// Code blocks and multi-line formulas, for a buffer version.
+    pub(crate) regions: Option<(u64, Arc<Regions>)>,
+    /// Rendered formulas and pictures (shared by the app).
+    pub objects: Option<ObjectStore>,
+    _objects_task: Option<Task<()>>,
     /// Width of "0" for the style key it was measured with.
     pub(crate) zero_width: Option<(u64, f32)>,
     /// Language of the buffer, once the syntax worker found one.
@@ -182,6 +191,10 @@ impl Editor {
             highlighting: true,
             measure: None,
             auto_fill: None,
+            markup: None,
+            regions: None,
+            objects: None,
+            _objects_task: None,
             zero_width: None,
             language: None,
             syntax: None,
@@ -216,6 +229,27 @@ impl Editor {
     }
 
     /// Switches the colour scheme (face ids stay the same).
+    /// Shows rendered markup with `rules` (None: the plain source).
+    pub fn set_markup(&mut self, markup: Option<(Arc<Rules>, Syntax)>, cx: &mut Context<Self>) {
+        self.markup = markup;
+        self.regions = None;
+        cx.notify();
+    }
+
+    /// The store rendered objects come from; the editor repaints whenever
+    /// one is ready.
+    pub fn set_objects(&mut self, store: ObjectStore, cx: &mut Context<Self>) {
+        let mut done = store.subscribe();
+        self.objects = Some(store);
+        self._objects_task = Some(cx.spawn(async move |this, cx| {
+            while done.next().await.is_some() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
     pub fn set_theme(&mut self, theme: Arc<Theme>, cx: &mut Context<Self>) {
         self.theme = theme;
         cx.notify();
