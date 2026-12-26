@@ -1,13 +1,16 @@
-//! Hubert: a GUI text editor programmable in Guile Scheme.
+//! Hubert: a GUI text editor programmable in Scheme (Chez Scheme).
 //!
-//! Milestone 1: helix-core buffers, a GPUI window with proportional text,
-//! hard-coded CUA keys, open and save.
+//! Rust owns the window, buffers, layout and the heavy work; Scheme, on its
+//! own thread, defines the commands and keymaps (`scheme/hubert/`).
 
 mod bench;
+mod builtins;
 mod dired;
 mod fsops;
+mod keys;
 mod picker;
 mod prompt;
+mod script;
 mod search;
 mod workspace;
 
@@ -15,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{App, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
-use hubert_render::editor::{EditorStyle, cua_bindings};
+use hubert_render::editor::EditorStyle;
 use hubert_render::theme::Theme;
 
 use workspace::Workspace;
@@ -53,9 +56,8 @@ const USAGE: &str = "usage: hubert [FILE] [--font FAMILY] [--font-size PX] [--no
               [--size WxH] [--fullscreen]
               [--bench-scroll [--bench-out FILE] [--bench-frames-scale F]]
 
-Keys: arrows, Shift+arrows, Ctrl+arrows, Home/End, Ctrl+Home/End, PageUp/Down,
-      Ctrl+A, Ctrl+C/X/V, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y, Ctrl+O, Ctrl+S,
-      Ctrl+Shift+S, Ctrl+Q";
+Keys and commands are defined in Scheme (scheme/hubert/*.scm, then
+~/.config/hubert/init.scm). Ctrl+Shift+P lists every command.";
 
 fn parse_args() -> Result<Args, String> {
     let mut a = Args {
@@ -114,6 +116,21 @@ fn pick_font(cx: &App, wanted: Option<&str>, candidates: &[&str]) -> String {
         .unwrap_or_else(|| ".SystemUIFont".to_string())
 }
 
+/// The physical key of the keystroke being dispatched (evdev scancode),
+/// from the patched GPUI Linux backend.
+pub fn physical_key() -> Option<u32> {
+    match gpui_platform_linux::last_key_code() {
+        0..=8 => None,
+        code => Some(code - 8),
+    }
+}
+
+/// `HUBERT_DEBUG` is set: log Scheme start-up times and every key.
+pub fn debug() -> bool {
+    static DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEBUG.get_or_init(|| std::env::var_os("HUBERT_DEBUG").is_some())
+}
+
 fn main() {
     let args = match parse_args() {
         Ok(a) => a,
@@ -128,12 +145,9 @@ fn main() {
 
     gpui_platform::application().run(move |cx: &mut App| {
         cx.set_prompt_builder(prompt::build);
-        cx.bind_keys(cua_bindings());
-        cx.bind_keys(workspace::bindings());
-        // Later bindings win at equal context depth: these override the
-        // editor's keys inside pickers and file browsers.
-        cx.bind_keys(picker::bindings());
-        cx.bind_keys(dired::bindings());
+        // Scheme starts loading while the window opens; keys typed before
+        // it is ready wait in the workspace's queue.
+        let scheme = script::start();
 
         let family = pick_font(cx, args.font.as_deref(), FONT_CANDIDATES);
         let mono = pick_font(cx, None, MONO_CANDIDATES);
@@ -173,7 +187,7 @@ fn main() {
             },
             move |window, cx| {
                 let ws = cx.new(|cx| {
-                    let mut ws = Workspace::new(theme, style, wrap, ui_font, window, cx);
+                    let mut ws = Workspace::new(theme, style, wrap, ui_font, scheme, window, cx);
                     if let Some(bench) = bench {
                         ws.on_loaded = Some(Box::new(move |ws, window, cx| {
                             if let Some(e) = ws.active_editor() {
@@ -187,6 +201,15 @@ fn main() {
                     }
                     ws
                 });
+                // Every key goes through Hubert's dispatcher first.
+                let keys_target = ws.downgrade();
+                cx.intercept_keystrokes(move |ev, window, cx| {
+                    let Some(ws) = keys_target.upgrade() else { return };
+                    if ws.update(cx, |ws, cx| ws.on_keystroke(ev, window, cx)) {
+                        cx.stop_propagation();
+                    }
+                })
+                .detach();
                 let quit_target = ws.downgrade();
                 window.on_window_should_close(cx, move |window, cx| {
                     let Some(ws) = quit_target.upgrade() else { return true };

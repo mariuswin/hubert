@@ -27,26 +27,6 @@ use crate::search::sources::{self, GrepHit};
 
 actions!(picker, [SelectNext, SelectPrev, PageNext, PagePrev, Accept, Cancel, ToggleFuzzy, Preview]);
 
-pub fn bindings() -> Vec<gpui::KeyBinding> {
-    use gpui::KeyBinding as K;
-    // Bound on the prompt editor inside a picker, so they win over the
-    // editor's own bindings for the same keys.
-    let c = Some("Picker > Editor");
-    vec![
-        K::new("down", SelectNext, c),
-        K::new("ctrl-n", SelectNext, c),
-        K::new("up", SelectPrev, c),
-        K::new("ctrl-p", SelectPrev, c),
-        K::new("pagedown", PageNext, c),
-        K::new("pageup", PagePrev, c),
-        K::new("enter", Accept, c),
-        K::new("escape", Cancel, c),
-        K::new("ctrl-g", Cancel, c),
-        K::new("alt-z", ToggleFuzzy, c),
-        K::new("alt-.", Preview, c),
-    ]
-}
-
 /// What accepting a candidate does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -58,8 +38,8 @@ pub enum Action {
     JumpTo(usize),
     /// Switch to an open buffer by index.
     SwitchBuffer(usize),
-    /// Run a palette command by index.
-    Command(usize),
+    /// Entry `i` of a list that came from Scheme.
+    Item(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -134,6 +114,8 @@ pub struct Picker {
     loading: bool,
     status: Option<String>,
     initial_done: bool,
+    /// The candidate last sent as a live preview.
+    previewed: Option<usize>,
     grep_term: String,
     grep_cancel: Option<Arc<AtomicBool>>,
     _grep_task: Option<Task<()>>,
@@ -190,6 +172,7 @@ impl Picker {
             loading: !loading,
             status: None,
             initial_done: false,
+            previewed: None,
             grep_term: String::new(),
             grep_cancel: None,
             _grep_task: None,
@@ -365,7 +348,6 @@ impl Picker {
             self.initial_done = true;
             self.selected = pos;
             self.top = pos.saturating_sub(ROWS / 2);
-            self.selection_changed(cx);
         } else if let Some(k) = keep
             && self.query.is_all()
             && let Some(pos) = self.filtered.iter().position(|&i| i as usize == k)
@@ -373,6 +355,9 @@ impl Picker {
             self.selected = pos;
         }
         self.clamp();
+        // The selected entry may be a different one now (consult previews
+        // whatever is selected, also after typing).
+        self.selection_changed(cx);
         cx.notify();
     }
 
@@ -418,9 +403,14 @@ impl Picker {
     }
 
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
+        let current = self.selected_candidate_index();
+        // Before the initial entry has arrived, nothing to preview yet.
         if self.spec.live_preview
+            && (self.spec.initial.is_none() || self.initial_done)
+            && current != self.previewed
             && let Some(a) = self.selected_action()
         {
+            self.previewed = current;
             cx.emit(PickerEvent::Preview(a));
         }
     }

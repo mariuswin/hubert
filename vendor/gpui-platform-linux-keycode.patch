@@ -1,0 +1,34 @@
+diff -ru a/src/gpui_platform_linux.rs b/src/gpui_platform_linux.rs
+--- a/src/gpui_platform_linux.rs	2026-12-26 11:04:04.057974416 +0100
++++ b/src/gpui_platform_linux.rs	2026-12-26 11:04:04.089776818 +0100
+@@ -2,3 +2,10 @@
+ mod linux;
+ 
+ pub use linux::{current_platform, linux_platform};
++
++/// Hubert patch: the xkb keycode of the key event being dispatched (0 if
++/// none yet). Keycodes name physical key positions; evdev scancode =
++/// keycode - 8. Read it while handling the key event.
++pub fn last_key_code() -> u32 {
++    linux::LAST_KEY_CODE.load(std::sync::atomic::Ordering::Relaxed)
++}
+diff -ru a/src/linux/platform.rs b/src/linux/platform.rs
+--- a/src/linux/platform.rs	2026-12-26 11:04:04.058791505 +0100
++++ b/src/linux/platform.rs	2026-12-26 11:04:04.090912487 +0100
+@@ -1465,12 +1465,16 @@
+     Some(c)
+ }
+ 
++/// Hubert patch: see `last_key_code` in the crate root.
++pub(crate) static LAST_KEY_CODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(super) fn keystroke_from_xkb(
+     state: &State,
+     mut modifiers: gpui::Modifiers,
+     keycode: Keycode,
+ ) -> gpui::Keystroke {
++    LAST_KEY_CODE.store(keycode.raw(), std::sync::atomic::Ordering::Relaxed);
+     let key_utf32 = state.key_get_utf32(keycode);
+     let key_utf8 = state.key_get_utf8(keycode);
+     let key_sym = state.key_get_one_sym(keycode);

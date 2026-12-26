@@ -64,55 +64,14 @@ actions!(
         RenameAbort,
         Refresh,
         CopyPath,
-        Create,
     ]
 );
-
-pub fn bindings() -> Vec<gpui::KeyBinding> {
-    use gpui::KeyBinding as K;
-    let c = Some("Dired > Editor");
-    let r = Some("DiredRename > Editor");
-    vec![
-        K::new("enter", Open, c),
-        K::new("right", Open, c),
-        K::new("shift-enter", OpenExternal, c),
-        K::new("left", Up, c),
-        K::new("backspace", Backspace, c),
-        K::new("alt-left", HistoryBack, c),
-        K::new("alt-right", HistoryForward, c),
-        K::new("alt-up", Parent, c),
-        K::new(".", Dot, c),
-        K::new("(", ToggleDetails, c),
-        K::new("shift-(", ToggleDetails, c),
-        K::new("tab", ToggleSubtree, c),
-        K::new("ctrl-shift-down", MarkDown, c),
-        K::new("ctrl-shift-up", MarkUp, c),
-        K::new("ctrl-space", ToggleMark, c),
-        K::new("ctrl-a", ToggleAllMarks, c),
-        K::new("escape", Escape, c),
-        K::new("space", Space, c),
-        K::new("ctrl-c", CopyFiles, c),
-        K::new("ctrl-x", CutFiles, c),
-        K::new("ctrl-v", PasteFiles, c),
-        K::new("delete", TrashFiles, c),
-        K::new("shift-delete", DeleteFiles, c),
-        K::new("f2", Rename, c),
-        K::new("f5", Refresh, c),
-        K::new("alt-shift-c", CopyPath, c),
-        K::new("ctrl-shift-n", Create, c),
-        K::new("ctrl-s", RenameApply, r),
-        K::new("ctrl-enter", RenameApply, r),
-        K::new("escape", RenameAbort, r),
-    ]
-}
 
 pub enum DiredEvent {
     /// Open this file in an editor.
     OpenFile(PathBuf),
     /// Show a message in the status line.
     Message(String),
-    /// Ask the workspace for a name to create (Ctrl+Shift+N).
-    AskCreate(PathBuf),
 }
 
 /// One line of the listing.
@@ -145,7 +104,7 @@ pub struct FileBrowser {
     hist_pos: usize,
     query: String,
     query_at: Instant,
-    renaming: bool,
+    pub renaming: bool,
     /// Entry to put the cursor on after the next listing.
     focus_after_load: Option<PathBuf>,
     clipboard: Arc<std::sync::Mutex<FileClipboard>>,
@@ -722,10 +681,6 @@ impl FileBrowser {
         }
     }
 
-    fn create(&mut self, _: &Create, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(DiredEvent::AskCreate(self.dir.clone()));
-    }
-
     /// Creates `name` (from the workspace's prompt) in this directory.
     pub fn create_named(&mut self, name: String, cx: &mut Context<Self>) {
         match fsops::create(&self.dir, &name) {
@@ -872,7 +827,7 @@ impl Render for FileBrowser {
             .on_action(cx.listener(Self::trash_files))
             .on_action(cx.listener(Self::delete_files))
             .on_action(cx.listener(Self::copy_path))
-            .on_action(cx.listener(Self::create))
+            .on_action(cx.listener(|b: &mut FileBrowser, _: &ToggleHidden, _, cx| b.toggle_hidden(cx)))
             .on_action(cx.listener(Self::rename))
             .on_action(cx.listener(Self::rename_apply))
             .on_action(cx.listener(Self::rename_abort))

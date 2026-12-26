@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["core", "render", "chez-sys", "chez", "app"]
+# A copy of a crates.io crate with a small patch (see vendor/README.md).
+exclude = ["vendor/gpui_platform_linux"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +17,11 @@ helix-core = { git = "https://github.com/helix-editor/helix", tag = "25.07.1" }
 futures = "0.3"
 hubert-core = { path = "core" }
 hubert-render = { path = "render" }
+
+# Physical key codes: GPUI's Linux backend, patched to expose the keycode of
+# each key event (vendor/README.md).
+[patch.crates-io]
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 
 [profile.dev.package."*"]
 opt-level = 2
