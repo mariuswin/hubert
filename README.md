@@ -153,9 +153,24 @@ The main procedures (docstrings in the sources):
 | `(add-hook! 'after-command proc)`, `'option-changed`, `'dired-visit` | Hooks |
 | `(run-command 'name)`, `(all-commands)`, `(keys-for-command 'name)` | The registry |
 
+**Flavours.** `(set-option! 'flavour 'paper)`, first thing in `init.scm`,
+makes Hubert look like a typeset article: New Computer Modern (or
+Libertinus) for text and Cascadia Code for code, a centred column of 80
+characters, warm paper colours (`paper-light`, `paper-dark`), a quiet
+running head instead of a status line, floating pickers with a preview
+pane. `hubert` is the default. A flavour only sets options, so settings
+after it win; the plan for the paper flavour is in [PAPER.md](PAPER.md).
+The pieces work alone too: `(set-option! 'measure 80)` (Ctrl+Shift+P
+`toggle-measure`), `(set-option! 'status-style 'running-head)` (or `'bar`,
+`'none`), `(set-fonts! 'text '("Libertinus Serif") 'code '("Cascadia Code")
+'size 18)`, `(set-running-head! 'text '((name modified)))`.
+
+The serif faces must be installed (on NixOS: `newcomputermodern` and
+`libertinus` in `fonts.packages`); Hubert says which are missing.
+
 **Themes.** `(set-option! 'theme 'nord)` picks a colour scheme: `light`
 (default), `dark`, `solarized-light`, `solarized-dark`, `gruvbox-dark`,
-`nord`. Ctrl+Shift+P `load-theme` shows each as you move through the list
+`nord`, `paper-light`, `paper-dark`. Ctrl+Shift+P `load-theme` shows each as you move through the list
 (Escape goes back); `toggle-dark-mode` switches between the `light-theme`
 and `dark-theme` options. A theme of your own is a palette:
 
