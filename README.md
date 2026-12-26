@@ -97,6 +97,16 @@ binding is Scheme: the built-in files in [`scheme/hubert/`](scheme/hubert)
 (bind! global-map "Alt+KeyP" 'open-project)
 
 (add-hook! 'after-command (lambda (name) (log-line "ran ~a" name)))
+
+;; Pickers floating near the top with a preview pane, like VS Code
+;; (the default is under the text, previewing in the editor, like consult).
+(set-option! 'picker-layout 'floating)
+(set-option! 'picker-preview 'window)
+
+;; The status line: built-in segments, strings, and segments of your own.
+(define-status-segment (clock)
+  (let ((d (current-date))) (format "~2,'0d:~2,'0d" (date-hour d) (date-minute d))))
+(set-status-line! 'text '((modified path) message) '(clock position language))
 ```
 
 Keys are named by **position**, as in the W3C `KeyboardEvent.code`
@@ -115,8 +125,7 @@ browser `(dired-map cua-map global-map)`; `set-keymap-stack!` changes them.
 
 **Speed.** Every key is looked up in Rust, in a copy of the keymaps Scheme
 publishes when they change. A key bound to a built-in command (motion,
-editing, clipboard, undo, the file browser's operations) runs at once on the
-UI thread, even while Scheme is busy; Scheme hears about it afterwards for
+editing, clipboard, undo, picker movement) runs at once on the UI thread, even while Scheme is busy; Scheme hears about it afterwards for
 its hooks. A key bound to a Scheme command is sent to the Scheme thread;
 keys typed while that command runs wait and then run in order. Rendering
 never waits for Scheme. Scheme code is compiled to machine code by Chez when
@@ -134,8 +143,24 @@ The main procedures (docstrings in the sources):
 | `(open-file path [line col])`, `(open-folder path [focus])`, `(goto-char pos)`, `(insert text)` | Act on the editor |
 | `(current-file)`, `(current-directory*)`, `(project-root dir)`, `(home-directory)`, `(buffer-list)` | Ask the editor |
 | `(message fmt arg ...)`, `(log-line fmt arg ...)` | Status line, stderr |
-| `(add-hook! 'after-command proc)` | Hooks |
+| `(confirm message [detail yes-label])`, `(ask message detail buttons)` | Dialogs over the window (wait for the answer) |
+| `(copy-files paths dir)`, `(move-files paths dir)`, `(trash-files paths)`, `(delete-files paths)`, `(rename-files pairs)`, `(create-path dir name)` | File operations on a background thread; the command waits for the result, nothing else does |
+| `(set-clipboard! text)`, `(run-detached program arg ...)` | Clipboard, start a program |
+| `(dired-state)`, `(dired-entries)`, `(dired-do op arg ...)` | The file browser's state and view (see `files.scm`) |
+| `(define-option name default "doc" [choices])`, `(option 'name)`, `(set-option! 'name value)` | Options (Ctrl+Shift+P `set-option` changes them too) |
+| `(set-status-line! context left right [separator])`, `(define-status-segment (name) body ...)` | The status line |
+| `(add-hook! 'after-command proc)`, `'option-changed`, `'dired-visit` | Hooks |
 | `(run-command 'name)`, `(all-commands)`, `(keys-for-command 'name)` | The registry |
+
+**Status line.** `set-status-line!` gives, per context (`text` or `dired`),
+the segments on the left and on the right. Built-in segments are filled in
+by Rust as it draws, so drawing never waits for Scheme: `modified`, `name`,
+`path`, `message`, `position`, `cursors`, `lines`, `language`,
+`line-ending`, `wrap`, `encoding`, `mode-name`, and in the file browser
+`marked`, `entries`, `hidden`. A string is shown as it is; a list of
+segments is joined by single spaces; empty segments are left out. A segment
+from `define-status-segment` is computed by Scheme after every event and
+sent when its text changes, so keep it quick.
 
 A failing command shows its error in the status line (and on stderr); the
 editor keeps running. Set `HUBERT_SCHEME_DIR=scheme/hubert` to load the
@@ -168,8 +193,21 @@ scroll, drag the scrollbar on the right.
 
 ### Searches
 
-Each search opens a picker under the text: Up/Down or Ctrl+N/Ctrl+P move,
-PageUp/PageDown page, Enter accepts, Escape cancels, Alt+. previews.
+Each search opens a picker: Up/Down or Ctrl+N/Ctrl+P move, PageUp/PageDown
+page, Enter accepts, Escape cancels, Alt+. previews in the editor.
+
+Two options set how pickers look (Ctrl+Shift+P runs the commands in
+brackets):
+
+| Option | Values |
+|---|---|
+| `picker-layout` (`picker-toggle-layout`) | `bottom`: under the text, like vertico (default). `floating`: a box near the top of the window, like VS Code's quick open |
+| `picker-preview` (`picker-cycle-preview`) | `editor`: previews go to the editor itself, like consult; the line search moves the cursor as you go (default). `window`: a pane next to the list always shows the selected file, folder, line or buffer, with syntax highlighting. `off` |
+
+`vscode-pickers` sets floating with a pane, `emacs-pickers` goes back to the
+defaults. The pane reads files on a background thread (files over 4 MB and
+binary files are not shown) and shows open buffers from memory, unsaved
+changes included.
 Matching is orderless (space-separated words in any order, each a literal
 or a regular expression, case-insensitive unless it has a capital) or fzf
 (`foo bar`, `'exact`, `^start`, `end$`, `!not`, `a | b`, ranked like fzf);
@@ -193,13 +231,16 @@ the file browser at the current file.
 ### File browser
 
 A folder opens as a read-only text buffer (one at a time; opening another
-folder reuses it). Every folder you visit is added to zoxide.
+folder reuses it). Every folder you visit is added to zoxide. The commands
+are Scheme (`scheme/hubert/files.scm`); Rust reads the folders, draws the
+listing and does type-to-select.
 
 | Keys | Action |
 |---|---|
 | Enter, Right | Open the file or folder |
 | Left, Backspace | Parent folder (with the cursor on the folder you came from) |
 | Alt+Left, Alt+Right, Alt+Up | History back, forward; parent |
+| Space | Next entry (extends a type-to-select query while one runs) |
 | Letters, digits, `-`, `_` | Jump to the best match (keys within 500 ms form one query; Space and `.` extend it, Backspace shortens it, Escape clears it) |
 | `.` | Show or hide dotfiles (hidden at first) |
 | `(` | Show or hide size and date |
@@ -214,6 +255,10 @@ folder reuses it). Every folder you visit is added to zoxide.
 | Alt+Shift+C | Copy the full path |
 | Ctrl+O, Ctrl+R | Find a file below this folder; jump to a zoxide folder |
 
+Without keys, from Ctrl+Shift+P: `dired-copy-to` and `dired-move-to` (pick
+the destination among zoxide's and recent folders), `dired-mark-matching`
+(mark names containing a text), `dired-unmark-all`.
+
 The trash follows the freedesktop.org specification. A file on another
 drive (or btrfs subvolume) goes to `.Trash-$UID` at the top of that drive,
 so trashing it is a rename rather than a copy to your home drive.
@@ -227,7 +272,7 @@ so trashing it is a rename rather than a copy to your home drive.
 | `chez-sys/` | `hubert-chez-sys`: Chez Scheme's static kernel, a C shim over `scheme.h`, the boot files embedded in the binary |
 | `chez/` | `hubert-chez`: the safe boundary (boot, guarded calls, plain data both ways) and the Chez-vs-Guile spike (`examples/spike.rs`) |
 | `app/` | The `hubert` binary (window, buffers, status line, key dispatcher, Scheme thread, file commands, pickers and search sources, file browser, scroll benchmark) and `hubert-gen-text` |
-| `scheme/hubert/` | The built-in Scheme: runtime and event loop, built-in commands and default keymaps, searches, file browser |
+| `scheme/hubert/` | The built-in Scheme: runtime and event loop, options and the status line, built-in commands and default keymaps, searches, file browser |
 | `vendor/gpui_platform_linux/` | GPUI's Linux backend 0.3.0 with a small patch that exposes physical key codes (`vendor/README.md`) |
 | `bench/` | Scroll benchmark script and recorded results |
 
