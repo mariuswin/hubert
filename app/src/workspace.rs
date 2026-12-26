@@ -18,13 +18,14 @@ use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, Keystroke, KeystrokeEvent, PathPromptOptions, PromptLevel,
-    SharedString, Subscription, Window, actions, div, prelude::*, px, rgb, rgba,
+    SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 use hubert_chez::Value;
 use hubert_core::io::LoadedText;
 use hubert_core::{Buffer, Selection, io};
 use hubert_render::editor::{Editor, EditorStyle, InsertText};
-use hubert_render::theme::Theme;
+use hubert_render::gpui_shaper::hsla;
+use hubert_render::theme::{Theme, parse_color};
 use hubert_render::view::ScrollAnchor;
 
 use crate::builtins;
@@ -107,6 +108,11 @@ fn action_value(a: &Action) -> Value {
     })
 }
 
+/// The colour scheme in use, for views without a workspace handle (the
+/// dialog).
+pub struct CurrentTheme(pub Arc<Theme>);
+impl gpui::Global for CurrentTheme {}
+
 pub struct Workspace {
     items: Vec<Item>,
     active: usize,
@@ -114,6 +120,8 @@ pub struct Workspace {
     recent: RecentFiles,
     status_line: StatusLine,
     theme: Arc<Theme>,
+    /// The built-in theme colour schemes are laid over.
+    base_theme: Arc<Theme>,
     style: EditorStyle,
     pub soft_wrap: bool,
     message: Option<SharedString>,
@@ -150,6 +158,7 @@ impl Workspace {
             picker: None,
             recent: RecentFiles::load(),
             status_line: StatusLine::default(),
+            base_theme: theme.clone(),
             theme,
             style,
             soft_wrap,
@@ -599,6 +608,7 @@ impl Workspace {
                             sources::zoxide_add(Path::new(&d));
                         }
                     }
+                    "theme" => self.load_theme(&items[1..], cx),
                     "status-line" => {
                         self.status_line.set_layout(&items[1..]);
                         cx.notify();
@@ -638,6 +648,7 @@ impl Workspace {
                     .map(|(name, detail, modified)| Value::List(vec![name.into(), detail.into(), modified.into()]))
                     .collect(),
             ),
+            Some("theme") => Value::Str(self.theme.name.clone()),
             Some("builtins") => Value::List(builtins::NAMES.iter().map(|n| Value::sym(*n)).collect()),
             Some("dired-state") => self.browser().map_or(Value::Bool(false), |b| b.read(cx).state(cx)),
             Some("dired-entries") => self.browser().map_or(Value::List(vec![]), |b| b.read(cx).entries()),
@@ -650,6 +661,84 @@ impl Workspace {
             },
             _ => Value::Bool(false),
         }
+    }
+
+    /// `(theme NAME ((COLOR "#rrggbb") ...) ((FACE "#rrggbb" bold ...) ...))`:
+    /// a colour scheme laid over the built-in theme, for every view.
+    fn load_theme(&mut self, args: &[Value], cx: &mut Context<Self>) {
+        let name = args.first().and_then(Value::as_str).unwrap_or("theme").to_string();
+        let mut bad = Vec::new();
+        let colors: Vec<(String, hubert_core::style::Rgba)> = args
+            .get(1)
+            .map(|v| v.items().to_vec())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|p| {
+                let f = p.items();
+                let k = f.first()?.as_str()?.to_string();
+                match f.get(1).and_then(Value::as_str).and_then(parse_color) {
+                    Some(c) => Some((k, c)),
+                    None => {
+                        bad.push(k);
+                        None
+                    }
+                }
+            })
+            .collect();
+        let faces: Vec<(String, hubert_core::style::Face)> = args
+            .get(2)
+            .map(|v| v.items().to_vec())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|p| {
+                let f = p.items();
+                let n = f.first()?.as_str()?.to_string();
+                let mut face = hubert_core::style::Face::default();
+                for a in &f[1..] {
+                    match a {
+                        Value::Str(c) => match parse_color(c) {
+                            Some(c) => face.foreground = Some(c),
+                            None => bad.push(format!("{n} {c}")),
+                        },
+                        Value::List(l) if l.first().and_then(Value::as_str) == Some("bg") => {
+                            face.background = l.get(1).and_then(Value::as_str).and_then(parse_color)
+                        }
+                        other => match other.as_str() {
+                            Some("bold") => face.weight = Some(700),
+                            Some("regular") => face.weight = Some(400),
+                            Some("italic") => face.slant = Some(hubert_core::style::Slant::Italic),
+                            Some("upright") => face.slant = Some(hubert_core::style::Slant::Normal),
+                            Some("underline") => face.underline = Some(true),
+                            Some("strike") => face.strikethrough = Some(true),
+                            _ => bad.push(format!("{n} {other:?}")),
+                        },
+                    }
+                }
+                Some((n, face))
+            })
+            .collect();
+        let mut theme = (*self.base_theme).clone();
+        bad.extend(theme.apply(&name, &colors, &faces));
+        if !bad.is_empty() {
+            self.set_message(format!("Theme {name}: not understood: {}", bad.join(", ")), cx);
+        }
+        self.set_theme(Arc::new(theme), cx);
+    }
+
+    fn set_theme(&mut self, theme: Arc<Theme>, cx: &mut Context<Self>) {
+        self.theme = theme.clone();
+        cx.set_global(CurrentTheme(theme.clone()));
+        for it in &self.items {
+            let e = match it {
+                Item::Text(e) => e.clone(),
+                Item::Dir(b) => b.read(cx).editor.clone(),
+            };
+            e.update(cx, |e, cx| e.set_theme(theme.clone(), cx));
+        }
+        if let Some(p) = &self.picker {
+            p.picker.update(cx, |p, cx| p.set_theme(theme.clone(), cx));
+        }
+        cx.notify();
     }
 
     /// `(dired OP ARGS...)`: changes to the file browser's view.
@@ -1464,6 +1553,7 @@ impl Render for Workspace {
             window.set_window_title(&title);
             self.title = title;
         }
+        let ui = self.theme.ui;
         let picker = self.picker.as_ref().map(|p| p.picker.clone());
         let is_floating = picker.as_ref().is_some_and(|p| p.read(cx).floating());
         let (docked, floating) = if is_floating { (None, picker) } else { (picker, None) };
@@ -1496,10 +1586,10 @@ impl Render for Workspace {
                     .px_3()
                     .py_1()
                     .text_size(px(12.5))
-                    .bg(rgb(0xeeeeeb))
-                    .text_color(rgb(0x444444))
+                    .bg(hsla(ui.status))
+                    .text_color(hsla(ui.status_text))
                     .border_t_1()
-                    .border_color(rgb(0xdddddd))
+                    .border_color(hsla(ui.status_border))
                     .child(div().truncate().child(left))
                     .child(div().flex_none().child(right)),
             )
@@ -1510,7 +1600,7 @@ impl Render for Workspace {
                         .top_0()
                         .left_0()
                         .size_full()
-                        .bg(rgba(0x00000018))
+                        .bg(hsla(ui.overlay))
                         .flex()
                         .flex_col()
                         .items_center()

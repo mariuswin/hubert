@@ -25,6 +25,7 @@ use crate::keys::Keymaps;
 const SOURCES: &[(&str, &str)] = &[
     ("core.scm", include_str!("../../scheme/hubert/core.scm")),
     ("ui.scm", include_str!("../../scheme/hubert/ui.scm")),
+    ("themes.scm", include_str!("../../scheme/hubert/themes.scm")),
     ("keys.scm", include_str!("../../scheme/hubert/keys.scm")),
     ("search.scm", include_str!("../../scheme/hubert/search.scm")),
     ("files.scm", include_str!("../../scheme/hubert/files.scm")),
@@ -242,7 +243,10 @@ mod tests {
             _ => Value::Bool(false),
         };
 
-        // Loading publishes the keymaps, then says it is ready.
+        // Loading shows the default theme, publishes the keymaps, then says
+        // it is ready.
+        let v = next(&answer);
+        assert_eq!(head(&v), "theme", "{v:?}");
         let v = next(&answer);
         assert_eq!(head(&v), "ready", "loading failed: {v:?}");
         let km = link.keymaps();
@@ -359,6 +363,33 @@ mod tests {
         let pick = Value::List(vec![Value::sym("item"), Value::Int(i as i64)]);
         assert!(link.send(Value::List(vec![Value::sym("resume"), id, pick])));
         assert_eq!(next(&answer), Value::List(vec![Value::sym("message"), Value::str("Pickers: bottom")]));
+        assert_eq!(head(&next(&answer)), "done");
+
+        // Themes: loading one sends its colours and faces.
+        assert!(link.send(Value::List(vec![Value::sym("eval"), Value::str("(set-option! 'theme 'nord)")])));
+        let v = next(&answer);
+        assert_eq!(head(&v), "theme", "{v:?}");
+        assert_eq!(v.items()[1], Value::str("nord"));
+        let colors = v.items()[2].items();
+        assert!(colors.contains(&Value::List(vec![Value::sym("background"), Value::str("#2e3440")])));
+        assert_eq!(head(&next(&answer)), "done");
+        assert!(link.send(Value::List(vec![
+            Value::sym("eval"),
+            Value::str(
+                "(begin (define-theme red-nord \"Nord, red comments.\" 'dark 'inherit 'nord                  'faces '((comment \"#ff0000\" italic))) (apply-theme 'red-nord))"
+            ),
+        ])));
+        let v = next(&answer);
+        assert_eq!(v.items()[1], Value::str("red-nord"), "{v:?}");
+        let faces = v.items()[3].items();
+        let last_comment = faces.iter().rev().find(|f| f.items().first() == Some(&Value::sym("comment"))).unwrap();
+        assert_eq!(last_comment.items()[1], Value::str("#ff0000"), "the child's face comes last and wins");
+        assert!(v.items()[2].items().contains(&Value::List(vec![Value::sym("background"), Value::str("#2e3440")])));
+        assert_eq!(head(&next(&answer)), "done");
+        assert!(link.send(Value::List(vec![Value::sym("command"), Value::sym("toggle-dark-mode")])));
+        let v = next(&answer);
+        assert_eq!(v.items()[1], Value::str("light"), "{v:?}");
+        assert_eq!(head(&next(&answer)), "message");
         assert_eq!(head(&next(&answer)), "done");
 
         // Scheme status segments are sent when their text changes.

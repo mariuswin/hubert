@@ -203,6 +203,12 @@ impl Editor {
         cx.notify();
     }
 
+    /// Switches the colour scheme (face ids stay the same).
+    pub fn set_theme(&mut self, theme: Arc<Theme>, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
     /// Call after replacing the text through [`Buffer::replace_all`] or
     /// changing styles directly: re-syncs layout state.
     pub fn text_replaced(&mut self, cx: &mut Context<Self>) {

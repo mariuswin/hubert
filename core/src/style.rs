@@ -101,7 +101,10 @@ impl Faces {
 
     /// Defines or redefines a named face.
     pub fn define(&mut self, name: &str, face: Face) -> FaceId {
-        self.generation += 1;
+        // Unique across registries, so a rebuilt theme never reuses a
+        // generation a cache has seen.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.generation = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(&id) = self.by_name.get(name) {
             self.faces[id as usize].1 = face;
             return id;

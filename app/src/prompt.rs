@@ -4,8 +4,12 @@
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, PromptButton, PromptHandle, PromptLevel,
-    PromptResponse, RenderablePromptHandle, Window, div, prelude::*, px, rgb, rgba,
+    PromptResponse, RenderablePromptHandle, Window, div, prelude::*, px,
 };
+
+use hubert_render::gpui_shaper::hsla;
+
+use crate::workspace::CurrentTheme;
 
 pub struct KeyboardPrompt {
     message: String,
@@ -59,6 +63,8 @@ impl KeyboardPrompt {
 
 impl Render for KeyboardPrompt {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.try_global::<CurrentTheme>().map(|t| t.0.clone());
+        let ui = theme.as_ref().map(|t| t.ui).unwrap_or_default();
         let buttons = self.buttons.iter().enumerate().map(|(ix, b)| {
             let selected = ix == self.selected;
             div()
@@ -67,13 +73,13 @@ impl Render for KeyboardPrompt {
                 .py_1()
                 .rounded_md()
                 .border_1()
-                .border_color(if selected { rgb(0x0b5cd5) } else { rgb(0xbbbbbb) })
-                .when(selected, |d| d.bg(rgba(0x0b5cd520)))
+                .border_color(if selected { hsla(ui.accent) } else { hsla(ui.border) })
+                .when(selected, |d| d.bg(hsla(ui.selected)))
                 .cursor_pointer()
                 .child(b.label().clone())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(ix))))
         });
-        div().absolute().size_full().flex().items_center().justify_center().bg(rgba(0x00000040)).child(
+        div().absolute().size_full().flex().items_center().justify_center().bg(hsla(ui.overlay)).child(
             div()
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(Self::key_down))
@@ -82,14 +88,16 @@ impl Render for KeyboardPrompt {
                 .gap_2()
                 .flex()
                 .flex_col()
-                .bg(rgb(0xffffff))
+                .bg(hsla(ui.panel))
+                .border_1()
+                .border_color(hsla(ui.border))
                 .rounded_lg()
                 .shadow_lg()
-                .child(div().text_color(rgb(0x1f2328)).child(self.message.clone()))
-                .children(self.detail.clone().map(|d| div().text_sm().text_color(rgb(0x555555)).child(d)))
+                .child(div().text_color(hsla(ui.panel_text)).child(self.message.clone()))
+                .children(self.detail.clone().map(|d| div().text_sm().text_color(hsla(ui.title)).child(d)))
                 .child(div().flex().flex_row().justify_end().gap_2().mt_2().children(buttons))
                 .child(
-                    div().text_xs().text_color(rgb(0x888888)).child("Enter: choose   Tab/arrows: move   Esc: cancel"),
+                    div().text_xs().text_color(hsla(ui.dimmed)).child("Enter: choose   Tab/arrows: move   Esc: cancel"),
                 ),
         )
     }
