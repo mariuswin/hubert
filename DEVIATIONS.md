@@ -128,8 +128,8 @@ consult-dir, zoxide, fzf). The spec lists project search under Services
 (milestone 6) and has no file browser. Since milestone 3 the searches are
 Scheme commands (`scheme/hubert/search.scm`) that open pickers over
 candidate sources in Rust (matching, directory walks, content search,
-zoxide), and the file browser's keys are a Scheme keymap over built-in
-commands in Rust (listing, marks, file operations; `files.scm`).
+zoxide), and the file browser's commands are Scheme over a Rust view
+(item 43; `files.scm`).
 
 25. **fzf matching runs in process** with nucleo (the matcher helix uses)
     instead of piping candidates through the `fzf` binary. It accepts
@@ -234,15 +234,20 @@ commands in Rust (listing, marks, file operations; `files.scm`).
     Scheme thread while the window opens. Keys typed before that wait in the
     queue. There is no cache of compiled files (`.so`) yet.
 39. **Only part of the extension layer exists.** Built: commands with
-    docstrings, built-in commands, keymaps, the `after-command` hook,
-    pickers and prompts, error reporting, slow-command logging (over 50 ms,
-    to stderr). Not yet: options (`define-option`), major and minor modes,
-    the other hooks (edit, open, save, mode change, focus, idle), packages
-    from a user directory beyond `init.scm`, SRFI-64 tests (the Scheme is
-    tested from Rust: `script::tests` drives the real Scheme thread). The
-    file browser's listing and file operations are still Rust built-ins
-    that Scheme binds; Scheme can be given its own listing primitives when
-    the browser moves.
+    docstrings, built-in commands, keymaps, options (item 40), the
+    `after-command`, `option-changed` and `dired-visit` hooks, pickers,
+    prompts and dialogs, file jobs, error reporting, slow-command logging
+    (over 50 ms, to stderr; a command that waited for a picker or a dialog
+    is not timed). Not yet: major and minor modes, the other hooks (edit,
+    open, save, mode change, focus, idle), packages from a user directory
+    beyond `init.scm`, SRFI-64 tests (the Scheme is tested from Rust:
+    `script::tests` drives the real Scheme thread).
+40. **Options are not typed and not buffer-local yet.** The spec asks for
+    typed variables with defaults, docstrings and change hooks, global or
+    buffer-local. `define-option` has a default, a docstring and an
+    optional list of allowed values (checked by `set-option!`); there is
+    one `option-changed` hook for all options instead of one per option,
+    and every option is global until buffers have modes.
 19. **Keys bound to built-in commands skip the Scheme thread.** Decided
     before milestone 3, now built (`app/src/keys.rs`,
     `Workspace::on_keystroke`). The spec sends every key event through the
@@ -259,9 +264,47 @@ commands in Rust (listing, marks, file operations; `files.scm`).
     1.5 s; a Scheme command busy for 1 s followed by a typed letter
     inserted its text first, then the letter.
 
+## Additions requested beyond the spec: status line, picker layouts, file browser in Scheme
+
+Asked for on 2026-12-26: a status line configured in Scheme, pickers that
+can float with a preview pane as in VS Code (configurable, next to the
+consult style), and the file browser's logic in Scheme, with commands.
+
+41. **The status line is a layout, drawn by Rust.** Scheme sends, per
+    context, lists of segment names, strings and groups
+    (`set-status-line!`); Rust fills the built-in segments from its own
+    state every frame, so drawing never waits for Scheme. Segments written
+    in Scheme (`define-status-segment`) are computed after every event and
+    sent only when their text changes, so they lag by at most one event.
+    Colours are still fixed in Rust (item 11).
+42. **Picker layout and preview are options** (`picker-layout`,
+    `picker-preview`, item 40). The floating layout is drawn inside the
+    window over a dimmed editor, not as a separate OS window. The preview
+    pane is filled in Rust without asking Scheme: open buffers from memory,
+    files and folders read on a background thread (files over 4 MB and
+    files with a NUL byte in their first 8 KiB are not shown; files read
+    stay cached while the picker is open). Entries from Scheme lists show
+    nothing in the pane. With the pane, a picker's `'live` editor preview
+    is dropped (the pane replaces it); Alt+. still previews in the editor.
+43. **The file browser is Scheme over a Rust view.** Rust keeps what must
+    be immediate or touches the disk: reading folders, drawing the listing,
+    the cursor, type-to-select, editing names during a rename, and file
+    operations on a background thread. Every command is Scheme: open, up,
+    history (kept in Scheme, fed by the `dired-visit` hook), marks, the file
+    clipboard, trash and delete with their dialog (`confirm`), rename,
+    create, copy path, open with the system app. A command asks for the
+    browser's state with one query (10–16 µs) and changes the view with
+    requests; file jobs suspend the command until they finish, so keys go
+    on working during a long copy. The browser's built-in commands were
+    removed; `dired-parent` was dropped (Alt+Up runs `dired-up`).
+44. **Fixed on the way:** picking from a list of Scheme items returned the
+    whole candidate instead of its value, so the command palette could not
+    run what it listed; and the slow-command log counted the time a picker
+    was open.
+
 ## Scheduled for later milestones (not deviations)
 
-- Faces, options and modes in Scheme (item 39); the REPL server and the
+- Faces and modes in Scheme (item 39); the REPL server and the
   describe commands (milestone 4).
 - Golden-image rendering tests and Scheme-side tests.
 - Commands for adding cursors (Ctrl+D, add cursor above or below, split

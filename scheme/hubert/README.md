@@ -6,10 +6,11 @@ them from disk instead):
 
 | File | Contents |
 |---|---|
-| `core.scm` | The boundary to Rust (`%request`, `%query`, `%next-event`, `%set-keymaps`), commands, keymaps, hooks, the event loop with suspendable commands, pickers |
+| `core.scm` | The boundary to Rust (`%request`, `%query`, `%next-event`, `%set-keymaps`, `%log`), commands, keymaps, options, hooks, status line segments, the event loop with suspendable commands, pickers, dialogs, file jobs |
+| `ui.scm` | The picker options (`picker-layout`, `picker-preview`) and their commands, `set-option`, the default status line |
 | `keys.scm` | Built-in commands (carried out in Rust) and the CUA, global and picker keymaps |
 | `search.scm` | The searches: recent files, folders, files, project search, lines, buffers, command palette |
-| `files.scm` | The file browser's commands and keymaps |
+| `files.scm` | The file browser: every command (open, history, marks, file clipboard, copy, move, trash, rename, create) over Rust's listing primitives, and its keymaps |
 
 Then `~/.config/hubert/init.scm`, if it exists. See the README's "Programming
 Hubert in Scheme".
