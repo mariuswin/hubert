@@ -515,7 +515,7 @@ OPTIONS is a property list:
   'preview PROC                    called with an entry on Alt+. (default for
                                    Rust entries: visit it)
   'live #t                         call the preview as the selection moves
-                                   (only with the 'editor preview style)
+                                   (with the 'window style only for 'items)
   'initial N                       entry selected first
   'input #t                        no entries: return (input TEXT)
   'layout 'bottom | 'floating      default: (option 'picker-layout)
@@ -540,8 +540,13 @@ A Rust entry comes back as (file path [line col]), (dir path),
                                     acc)))
                        ((eq? (car o) 'preview) (loop (cddr o) (cons '(preview . #t) acc)))
                        ((memq (car o) '(layout preview-style)) (loop (cddr o) acc))
+                       ;; The pane shows Rust entries; for those it replaces the
+                       ;; live preview. Scheme entries keep theirs (but not 'off).
                        ((eq? (car o) 'live)
-                        (loop (cddr o) (if (eq? pstyle 'editor) (cons (cons 'live (cadr o)) acc) acc)))
+                        (loop (cddr o) (if (or (eq? pstyle 'editor)
+                                               (and (memq 'items options) (not (eq? pstyle 'off))))
+                                           (cons (cons 'live (cadr o)) acc)
+                                           acc)))
                        (else (loop (cddr o) (cons (cons (car o) (cadr o)) acc))))))
          (spec (cons* (cons 'layout layout) (cons 'preview-style pstyle) spec))
          (id (next-id!)))

@@ -156,6 +156,7 @@ fn main() {
         let ui_font: SharedString = family.clone().into();
         let style = EditorStyle::new(px(args.font_size));
         let theme = Arc::new(Theme::light(&family, &mono, args.font_size));
+        cx.set_global(workspace::CurrentTheme(theme.clone()));
 
         let (w, h) = args.size.unwrap_or((1100.0, 800.0));
         let bounds = Bounds::centered(None, size(px(w), px(h)), cx);

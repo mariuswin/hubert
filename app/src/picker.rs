@@ -20,10 +20,11 @@ use std::time::Duration;
 use futures::StreamExt;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, SharedString, StyledText,
-    Task, Window, actions, div, prelude::*, px, relative, rgb,
+    Task, Window, actions, div, prelude::*, px, relative,
 };
 use hubert_core::Buffer;
 use hubert_render::editor::{Editor, EditorEvent, EditorStyle};
+use hubert_render::gpui_shaper::hsla;
 use hubert_render::theme::Theme;
 
 use crate::search::matcher::{Chunk, Haystack, Mode, Query, Ranker, Scheme};
@@ -219,6 +220,15 @@ impl Picker {
     /// Marks the source as finished (or still loading).
     pub fn set_loading(&mut self, loading: bool, cx: &mut Context<Self>) {
         self.loading = loading;
+        cx.notify();
+    }
+
+    pub fn set_theme(&mut self, theme: Arc<Theme>, cx: &mut Context<Self>) {
+        self.theme = theme.clone();
+        self.input.update(cx, |e, cx| e.set_theme(theme.clone(), cx));
+        if let Some(p) = &self.pane {
+            p.update(cx, |e, cx| e.set_theme(theme, cx));
+        }
         cx.notify();
     }
 
@@ -503,7 +513,7 @@ impl Picker {
             }
         }
         let hl = HighlightStyle {
-            color: Some(rgb(0x0969da).into()),
+            color: Some(hsla(self.theme.ui.accent)),
             font_weight: Some(FontWeight::BOLD),
             ..Default::default()
         };
@@ -520,6 +530,7 @@ impl Focusable for Picker {
 impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.filtered.len();
+        let ui = self.theme.ui;
         let fuzzy_hint = match self.mode {
             Mode::Fuzzy => "[fzf]",
             Mode::Orderless => "[Alt+Z: fzf]",
@@ -545,7 +556,7 @@ impl Render for Picker {
                             .pt_1()
                             .text_size(px(11.5))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x6e7781))
+                            .text_color(hsla(ui.dimmed))
                             .child(self.spec.groups.get(group).cloned().unwrap_or_default())
                             .into_any_element(),
                     );
@@ -562,9 +573,9 @@ impl Render for Picker {
                     .gap_4()
                     .px_3()
                     .py(px(1.5))
-                    .when(selected, |d| d.bg(rgb(0xdbe9ff)))
+                    .when(selected, |d| d.bg(hsla(ui.selected)))
                     .child(div().truncate().min_w_0().child(label))
-                    .when(!detail.is_empty(), |d| d.child(div().flex_none().text_color(rgb(0x6e7781)).child(detail)))
+                    .when(!detail.is_empty(), |d| d.child(div().flex_none().text_color(hsla(ui.dimmed)).child(detail)))
                     .into_any_element(),
             );
         }
@@ -577,10 +588,9 @@ impl Render for Picker {
             } else {
                 "no matches".to_string()
             };
-            rows.push(div().px_3().py_1().text_color(rgb(0x6e7781)).child(msg).into_any_element());
+            rows.push(div().px_3().py_1().text_color(hsla(ui.dimmed)).child(msg).into_any_element());
         }
-        let _ = &self.theme;
-        let border = rgb(0xd0d7de);
+        let border = hsla(ui.border);
         let floating = self.spec.floating;
         let list = div().flex().flex_col().py_1().min_w_0().children(rows);
         let body = match &self.pane {
@@ -596,7 +606,7 @@ impl Render for Picker {
                         .h_full()
                         .border_l_1()
                         .border_color(border)
-                        .bg(rgb(0xffffff))
+                        .bg(hsla(self.theme.background))
                         .child(pane.clone()),
                 ),
             None => div().child(list),
@@ -612,13 +622,15 @@ impl Render for Picker {
                 div()
                     .flex_none()
                     .pl_3()
-                    .text_color(rgb(0x57606a))
+                    .text_color(hsla(ui.title))
                     .font_weight(FontWeight::BOLD)
                     .child(format!("{} ({count})", self.spec.prompt)),
             )
             .child(div().flex_1().min_w_0().h(px(34.)).child(self.input.clone()))
-            .when_some(self.status.clone(), |d, s| d.child(div().flex_none().px_2().text_color(rgb(0xbc4c00)).child(s)))
-            .child(div().flex_none().px_3().text_color(rgb(0x8c959f)).child(fuzzy_hint));
+            .when_some(self.status.clone(), |d, s| {
+                d.child(div().flex_none().px_2().text_color(hsla(ui.warning)).child(s))
+            })
+            .child(div().flex_none().px_3().text_color(hsla(ui.dimmed)).child(fuzzy_hint));
         let root = div()
             .key_context("Picker")
             .on_action(cx.listener(Self::select_next))
@@ -633,7 +645,8 @@ impl Render for Picker {
             .flex_col()
             .font_family(self.ui_font.clone())
             .text_size(px(14.))
-            .bg(rgb(0xf6f8fa));
+            .text_color(hsla(ui.panel_text))
+            .bg(hsla(ui.panel));
         if floating {
             // VS Code's quick open: input on top, a box with a shadow.
             let w = f32::from(window.viewport_size().width);
