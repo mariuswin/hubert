@@ -10,28 +10,33 @@
 //! searches are Scheme commands (`scheme/hubert/search.scm`) that open
 //! pickers with candidate sources from [`crate::search`].
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, Keystroke, KeystrokeEvent, PathPromptOptions, PromptLevel,
-    SharedString, Subscription, Window, actions, div, prelude::*, px, rgb,
+    SharedString, Subscription, Window, actions, div, prelude::*, px, rgb, rgba,
 };
 use hubert_chez::Value;
+use hubert_core::io::LoadedText;
 use hubert_core::{Buffer, Selection, io};
 use hubert_render::editor::{Editor, EditorStyle, InsertText};
 use hubert_render::theme::Theme;
+use hubert_render::view::ScrollAnchor;
 
 use crate::builtins;
-use crate::dired::{DiredEvent, FileBrowser, FileClipboard};
+use crate::dired::{DiredEvent, FileBrowser};
+use crate::fsops;
 use crate::keys::{self, Binding, Focus, Lookup};
 use crate::picker::{Action, Candidate, Picker, PickerEvent, Source, Spec};
+use crate::preview::{self, Content};
 use crate::script::{Link, Request};
 use crate::search::matcher::{Mode, Scheme};
 use crate::search::sources::{self, Kind, RecentFiles};
+use crate::status::StatusLine;
 
 actions!(hubert, [OpenDialog, Save, SaveAs, Quit, CloseBuffer, ToggleWrap]);
 
@@ -48,7 +53,12 @@ struct OpenPicker {
     /// The Scheme `pick` call waiting for this picker's result.
     id: i64,
     /// What to restore on cancel: active item, its selection and scroll.
-    restore: (usize, Option<(Selection, hubert_render::view::ScrollAnchor)>),
+    restore: (usize, Option<(Selection, ScrollAnchor)>),
+    /// What the preview pane shows ("file:/path", "buffer:3"), and a
+    /// counter that drops reads finished after the selection moved on.
+    pane_key: Option<String>,
+    pane_gen: u64,
+    pane_cache: HashMap<PathBuf, LoadedText>,
     _sub: Subscription,
 }
 
@@ -102,7 +112,7 @@ pub struct Workspace {
     active: usize,
     picker: Option<OpenPicker>,
     recent: RecentFiles,
-    clipboard: Arc<Mutex<FileClipboard>>,
+    status_line: StatusLine,
     theme: Arc<Theme>,
     style: EditorStyle,
     pub soft_wrap: bool,
@@ -139,7 +149,7 @@ impl Workspace {
             active: 0,
             picker: None,
             recent: RecentFiles::load(),
-            clipboard: Arc::new(Mutex::new(FileClipboard::default())),
+            status_line: StatusLine::default(),
             theme,
             style,
             soft_wrap,
@@ -326,26 +336,23 @@ impl Workspace {
     pub fn open_dir(&mut self, dir: PathBuf, focus: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.items.iter().position(|it| matches!(it, Item::Dir(_))) {
             if let Item::Dir(b) = &self.items[i] {
-                b.update(cx, |b, cx| b.visit(dir, focus, true, cx));
+                b.update(cx, |b, cx| b.visit(dir, focus, cx));
             }
             self.activate(i, window, cx);
             return;
         }
-        let (theme, style, clip) = (self.theme.clone(), self.style.clone(), self.clipboard.clone());
-        let b = cx.new(|cx| {
-            let mut b = FileBrowser::new(dir, theme, style, clip, window, cx);
-            if focus.is_some() {
-                let d = b.dir.clone();
-                b.visit(d, focus, false, cx);
-            }
-            b
-        });
+        let (theme, style) = (self.theme.clone(), self.style.clone());
+        let b = cx.new(|cx| FileBrowser::new(dir.clone(), theme, style, window, cx));
         let editor = b.read(cx).editor.clone();
         self._subs.push(cx.observe(&editor, |_, _, cx| cx.notify()));
-        self._subs.push(cx.subscribe_in(&b, window, |ws, _, ev: &DiredEvent, window, cx| match ev {
-            DiredEvent::OpenFile(p) => ws.open_path(p.clone(), None, window, cx),
+        self._subs.push(cx.subscribe_in(&b, window, |ws, _, ev: &DiredEvent, _, cx| match ev {
             DiredEvent::Message(m) => ws.set_message(m.clone(), cx),
+            DiredEvent::Visited(d) => {
+                // Scheme's dired-visit hook (history, zoxide); nothing waits.
+                ws.link.send(Value::List(vec![Value::sym("hook"), Value::sym("dired-visit"), path_value(d)]));
+            }
         }));
+        b.update(cx, |b, cx| b.visit(dir, focus, cx));
         if self.is_scratch(self.active, cx) {
             self.items[self.active] = Item::Dir(b);
         } else {
@@ -354,6 +361,14 @@ impl Workspace {
         }
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    /// The file browser, if one is open.
+    fn browser(&self) -> Option<Entity<FileBrowser>> {
+        self.items.iter().find_map(|it| match it {
+            Item::Dir(b) => Some(b.clone()),
+            _ => None,
+        })
     }
 
     // ----- keys ------------------------------------------------------------------
@@ -545,13 +560,53 @@ impl Workspace {
                             self.scheme_picker(id, spec, window, cx);
                         }
                     }
-                    "dired-create" => {
-                        let browser = self.items.iter().find_map(|it| match it {
-                            Item::Dir(b) => Some(b.clone()),
-                            _ => None,
-                        });
-                        if let (Some(b), Some(name)) = (browser, str_arg(1)) {
-                            b.update(cx, |b, cx| b.create_named(name, cx));
+                    "dired" => self.dired_request(&items[1..], cx),
+                    "fs-job" => {
+                        if let Some(id) = int_arg(1) {
+                            self.fs_job(id, &items[2..], cx);
+                        }
+                    }
+                    "confirm" => {
+                        if let Some(id) = int_arg(1) {
+                            let buttons: Vec<String> = arg(4)
+                                .map(|b| b.items().iter().filter_map(Value::as_str).map(str::to_string).collect())
+                                .unwrap_or_default();
+                            self.confirm(id, str_arg(2).unwrap_or_default(), str_arg(3), buttons, window, cx);
+                        }
+                    }
+                    "set-clipboard" => {
+                        if let Some(t) = str_arg(1) {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(t));
+                        }
+                    }
+                    "spawn" => {
+                        let argv: Vec<String> =
+                            items[1..].iter().filter_map(Value::as_str).map(str::to_string).collect();
+                        if let Some((prog, rest)) = argv.split_first() {
+                            match std::process::Command::new(prog).args(rest).stdin(std::process::Stdio::null()).spawn()
+                            {
+                                Ok(mut child) => {
+                                    std::thread::spawn(move || {
+                                        let _ = child.wait();
+                                    });
+                                }
+                                Err(e) => self.set_message(format!("{prog}: {e}"), cx),
+                            }
+                        }
+                    }
+                    "zoxide-add" => {
+                        if let Some(d) = str_arg(1) {
+                            sources::zoxide_add(Path::new(&d));
+                        }
+                    }
+                    "status-line" => {
+                        self.status_line.set_layout(&items[1..]);
+                        cx.notify();
+                    }
+                    "status-segments" => {
+                        if let Some(v) = arg(1) {
+                            self.status_line.set_custom(v);
+                            cx.notify();
                         }
                     }
                     _ => self.set_message(format!("Unknown request {v:?}"), cx),
@@ -584,8 +639,163 @@ impl Workspace {
                     .collect(),
             ),
             Some("builtins") => Value::List(builtins::NAMES.iter().map(|n| Value::sym(*n)).collect()),
+            Some("dired-state") => self.browser().map_or(Value::Bool(false), |b| b.read(cx).state(cx)),
+            Some("dired-entries") => self.browser().map_or(Value::List(vec![]), |b| b.read(cx).entries()),
+            Some("dired-rename-plan") => match self.browser().map(|b| b.read(cx).rename_plan(cx)) {
+                Some(Ok(plan)) => Value::List(
+                    plan.iter().map(|(from, to)| Value::List(vec![path_value(from), path_value(to)])).collect(),
+                ),
+                Some(Err(e)) => Value::List(vec![Value::sym("error"), e.into()]),
+                None => Value::Bool(false),
+            },
             _ => Value::Bool(false),
         }
+    }
+
+    /// `(dired OP ARGS...)`: changes to the file browser's view.
+    fn dired_request(&mut self, args: &[Value], cx: &mut Context<Self>) {
+        let Some(b) = self.browser() else { return };
+        let op = args.first().and_then(Value::as_str).unwrap_or("");
+        let path = |i: usize| args.get(i).and_then(Value::as_str).map(PathBuf::from);
+        let flag = |i: usize| args.get(i).is_some_and(Value::truthy);
+        b.update(cx, |b, cx| match op {
+            "reload" => b.reload(path(1), cx),
+            "hidden" => b.set_hidden(flag(1), cx),
+            "details" => b.set_details(flag(1), cx),
+            "expand" => {
+                if let Some(p) = path(1) {
+                    b.set_expanded(p, flag(2), cx)
+                }
+            }
+            "mark" => {
+                let paths = match args.get(1) {
+                    Some(Value::Bool(true)) => None,
+                    Some(v) => Some(v.items().iter().filter_map(Value::as_str).map(PathBuf::from).collect()),
+                    None => Some(Vec::new()),
+                };
+                b.mark(paths, flag(2), cx)
+            }
+            "move" => b.move_cursor(args.get(1).and_then(Value::as_int).unwrap_or(0), cx),
+            "goto" => {
+                if let Some(p) = path(1) {
+                    b.goto(&p, cx)
+                }
+            }
+            "rename-start" => b.rename_start(cx),
+            "rename-end" => b.rename_end(cx),
+            "typeahead-push" => b.typeahead_push(args.get(1).and_then(Value::as_str).unwrap_or(""), cx),
+            "typeahead-pop" => b.typeahead_pop(cx),
+            "typeahead-clear" => b.typeahead_clear(cx),
+            _ => cx.emit(DiredEvent::Message(format!("Unknown dired request {op}"))),
+        });
+        cx.notify();
+    }
+
+    /// `(fs-job ID OP ARGS...)`: file operations on a background thread.
+    /// Resumes Scheme with ((done N) (errors (TEXT ...)) (paths (PATH ...))).
+    fn fs_job(&mut self, id: i64, args: &[Value], cx: &mut Context<Self>) {
+        let op = args.first().and_then(Value::as_str).unwrap_or("").to_string();
+        let paths = |i: usize| -> Vec<PathBuf> {
+            args.get(i)
+                .map(|v| v.items().iter().filter_map(Value::as_str).map(PathBuf::from).collect())
+                .unwrap_or_default()
+        };
+        let pairs: Vec<(PathBuf, PathBuf)> = args
+            .get(1)
+            .map(|v| {
+                v.items()
+                    .iter()
+                    .filter_map(|p| {
+                        let f = p.items();
+                        Some((PathBuf::from(f.first()?.as_str()?), PathBuf::from(f.get(1)?.as_str()?)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (files, dest) = (paths(1), args.get(2).and_then(Value::as_str).map(PathBuf::from));
+        let name = args.get(2).and_then(Value::as_str).unwrap_or("").to_string();
+        let dir = args.get(1).and_then(Value::as_str).map(PathBuf::from);
+        let job = cx.background_spawn(async move {
+            let mut done = Vec::new();
+            let mut errors = Vec::new();
+            let mut each = |what: &Path, r: std::io::Result<PathBuf>| match r {
+                Ok(p) => done.push(p),
+                Err(e) => errors.push(format!("{}: {e}", sources::abbreviate(what))),
+            };
+            match op.as_str() {
+                "copy" | "move" => {
+                    let Some(dest) = dest else { return (done, vec!["no destination".to_string()]) };
+                    for f in &files {
+                        let Some(n) = f.file_name() else { continue };
+                        let to = dest.join(n);
+                        let r = if op == "copy" { fsops::copy_tree(f, &to) } else { fsops::move_path(f, &to) };
+                        each(f, r.map(|_| to));
+                    }
+                }
+                "trash" => files.iter().for_each(|f| each(f, fsops::trash(f))),
+                "delete" => files.iter().for_each(|f| each(f, fsops::delete(f).map(|_| f.clone()))),
+                "rename" => {
+                    for (from, to) in &pairs {
+                        let r = if to.exists() {
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::AlreadyExists,
+                                format!("{} exists", to.display()),
+                            ))
+                        } else {
+                            to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::rename(from, to))
+                        };
+                        each(from, r.map(|_| to.clone()));
+                    }
+                }
+                "create" => match &dir {
+                    Some(d) => each(d, fsops::create(d, &name)),
+                    None => errors.push("no folder".into()),
+                },
+                other => errors.push(format!("unknown file operation {other}")),
+            }
+            (done, errors)
+        });
+        cx.spawn(async move |this, cx| {
+            let (done, errors) = job.await;
+            let _ = this.update(cx, |ws, cx| {
+                let pair = |k: &str, v: Value| Value::List(vec![Value::sym(k), v]);
+                let result = Value::List(vec![
+                    pair("done", Value::Int(done.len() as i64)),
+                    pair("errors", Value::List(errors.into_iter().map(Value::Str).collect())),
+                    pair("paths", Value::List(done.iter().map(|p| path_value(p)).collect())),
+                ]);
+                ws.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(id), result]), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// `(confirm ID MESSAGE DETAIL (BUTTON ...))`: a dialog over the window;
+    /// resumes Scheme with the index of the chosen button, #f for the last.
+    fn confirm(
+        &mut self,
+        id: i64,
+        msg: String,
+        detail: Option<String>,
+        mut buttons: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if buttons.is_empty() {
+            buttons = vec!["OK".into(), "Cancel".into()];
+        }
+        let labels: Vec<&str> = buttons.iter().map(String::as_str).collect();
+        let answer = window.prompt(PromptLevel::Warning, &msg, detail.as_deref(), &labels, cx);
+        let last = buttons.len() - 1;
+        cx.spawn_in(window, async move |this, cx| {
+            let v = match answer.await {
+                Ok(i) if i < last => Value::Int(i as i64),
+                _ => Value::Bool(false),
+            };
+            let _ = this
+                .update(cx, |ws, cx| ws.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(id), v]), cx));
+        })
+        .detach();
     }
 
     // ----- pickers -------------------------------------------------------------------
@@ -603,7 +813,15 @@ impl Workspace {
             let e = e.read(cx);
             (e.buffer.selection().clone(), e.view.scroll)
         });
-        self.picker = Some(OpenPicker { picker: picker.clone(), id, restore: (self.active, restore_view), _sub: sub });
+        self.picker = Some(OpenPicker {
+            picker: picker.clone(),
+            id,
+            restore: (self.active, restore_view),
+            pane_key: None,
+            pane_gen: 0,
+            pane_cache: HashMap::new(),
+            _sub: sub,
+        });
         self.focus_active(window, cx);
         cx.notify();
         picker
@@ -643,6 +861,10 @@ impl Workspace {
                 ("resume", action_value(a))
             }
             PickerEvent::Preview(a) => ("preview", action_value(a)),
+            PickerEvent::Pane(a) => {
+                self.show_in_pane(a.clone(), cx);
+                return;
+            }
         };
         self.send_waited(Value::List(vec![Value::sym(kind), Value::Int(id), value]), cx);
     }
@@ -742,6 +964,8 @@ impl Workspace {
                 .collect(),
             live_preview: spec.get("live").is_some_and(|v| v.truthy()),
             initial,
+            floating: spec.get_str("layout").as_deref() == Some("floating"),
+            pane: spec.get_str("preview-style").as_deref() == Some("window"),
         };
         let p = self.open_picker(spec, id, window, cx);
         if steps.iter().all(|s| matches!(s, Step::Ready(_))) {
@@ -794,6 +1018,94 @@ impl Workspace {
                 }
             }
         });
+    }
+
+    /// Fills the picker's preview pane with what `action` leads to. Open
+    /// buffers are shown from memory; files and folders are read on a
+    /// background thread (and kept while the picker is open).
+    fn show_in_pane(&mut self, action: Option<Action>, cx: &mut Context<Self>) {
+        let Some(op) = self.picker.as_mut() else { return };
+        let Some(pane) = op.picker.read(cx).pane.clone() else { return };
+        op.pane_gen += 1;
+        let generation = op.pane_gen;
+        let buffer_of = |e: &Entity<Editor>, cx: &App| {
+            let b = &e.read(cx).buffer;
+            (b.text().clone(), b.path().map(Path::to_path_buf), b.selection().primary().head)
+        };
+        let (key, line_or_pos): (String, Target) = match &action {
+            None | Some(Action::Item(_)) => {
+                op.pane_key = None;
+                set_pane(&pane, Buffer::default(), Target::Top, cx);
+                return;
+            }
+            Some(Action::JumpTo(pos)) => (format!("buffer:{}", op.restore.0), Target::Pos(*pos)),
+            Some(Action::SwitchBuffer(i)) => (format!("buffer:{i}"), Target::Cursor),
+            Some(Action::OpenFile(p)) => (format!("file:{}", p.display()), Target::Top),
+            Some(Action::OpenAt(p, l, _)) => (format!("file:{}", p.display()), Target::Line(*l)),
+            Some(Action::OpenDir(p)) => (format!("dir:{}", p.display()), Target::Top),
+        };
+        if op.pane_key.as_deref() == Some(key.as_str()) {
+            pane.update(cx, |e, cx| show_target(e, line_or_pos, cx));
+            return;
+        }
+        // An open buffer: from memory, unsaved edits included.
+        let open = match &action {
+            Some(Action::JumpTo(_)) => self.items.get(op.restore.0),
+            Some(Action::SwitchBuffer(i)) => self.items.get(*i),
+            Some(Action::OpenFile(p) | Action::OpenAt(p, ..)) => self.items.iter().find(|it| match it {
+                Item::Text(e) => e.read(cx).buffer.path() == Some(p.as_path()),
+                Item::Dir(_) => false,
+            }),
+            _ => None,
+        };
+        let op = self.picker.as_mut().expect("picker is open");
+        if let Some(it) = open {
+            let e = match it {
+                Item::Text(e) => e.clone(),
+                Item::Dir(b) => b.read(cx).editor.clone(),
+            };
+            let (rope, path, cursor) = buffer_of(&e, cx);
+            let target = if matches!(line_or_pos, Target::Cursor) { Target::Pos(cursor) } else { line_or_pos };
+            let mut buffer = Buffer::from_text(rope);
+            if let Some(p) = path {
+                buffer.set_path(p);
+            }
+            op.pane_key = Some(key);
+            set_pane(&pane, buffer, target, cx);
+            return;
+        }
+        let path = match &action {
+            Some(Action::OpenFile(p) | Action::OpenAt(p, ..) | Action::OpenDir(p)) => p.clone(),
+            _ => return,
+        };
+        if let Some(t) = op.pane_cache.get(&path) {
+            op.pane_key = Some(key);
+            set_pane(&pane, Buffer::from_loaded(t.clone(), Some(path)), line_or_pos, cx);
+            return;
+        }
+        let read = cx.background_spawn({
+            let path = path.clone();
+            async move { preview::load(&path) }
+        });
+        cx.spawn(async move |this, cx| {
+            let content = read.await;
+            let _ = this.update(cx, |ws, cx| {
+                let Some(op) = ws.picker.as_mut().filter(|op| op.pane_gen == generation) else { return };
+                let buffer = match content {
+                    Content::File(t) => {
+                        if op.pane_cache.len() >= 64 {
+                            op.pane_cache.clear();
+                        }
+                        op.pane_cache.insert(path.clone(), t.clone());
+                        Buffer::from_loaded(t, Some(path))
+                    }
+                    Content::Listing(s) | Content::Note(s) => Buffer::with_text(&s),
+                };
+                op.pane_key = Some(key);
+                set_pane(&pane, buffer, line_or_pos, cx);
+            });
+        })
+        .detach();
     }
 
     /// Streams candidates produced on a background thread into the picker.
@@ -1021,42 +1333,122 @@ impl Workspace {
         self.confirm_discard(editors, window, cx, |_, _, cx| cx.quit());
     }
 
-    fn status(&self, cx: &App) -> (String, String, String) {
-        match self.items.get(self.active) {
-            Some(Item::Text(e)) => {
+    /// A built-in status line segment (see `status.rs`); None for names
+    /// that are not built in.
+    fn segment(&self, name: &str, cx: &App) -> Option<String> {
+        let message = || self.message.as_ref().map(|m| m.to_string()).unwrap_or_default();
+        match self.items.get(self.active)? {
+            Item::Text(e) => {
                 let editor = e.read(cx);
                 let buffer = &editor.buffer;
-                let modified = buffer.is_modified();
-                let name = buffer.display_name();
-                let title = format!("{}{name} — Hubert", if modified { "• " } else { "" });
-                let (line, col) = buffer.cursor_line_col();
-                let sel = buffer.selection();
-                let right = format!(
-                    "Ln {}, Col {}{}   {} lines   {}{}{}   UTF-8{}",
-                    line + 1,
-                    col + 1,
-                    if sel.len() > 1 { format!("   {} cursors", sel.len()) } else { String::new() },
-                    buffer.text().len_lines(),
-                    editor.language.as_deref().map(|l| format!("{l}   ")).unwrap_or_default(),
-                    match buffer.line_ending() {
+                Some(match name {
+                    "modified" => if buffer.is_modified() { "•" } else { "" }.into(),
+                    "name" => buffer.display_name(),
+                    "path" => buffer.path().map_or_else(|| buffer.display_name(), sources::abbreviate),
+                    "message" => message(),
+                    "position" => {
+                        let (line, col) = buffer.cursor_line_col();
+                        format!("Ln {}, Col {}", line + 1, col + 1)
+                    }
+                    "cursors" => {
+                        let n = buffer.selection().len();
+                        if n > 1 { format!("{n} cursors") } else { String::new() }
+                    }
+                    "lines" => format!("{} lines", buffer.text().len_lines()),
+                    "language" => editor.language.clone().unwrap_or_default(),
+                    "line-ending" => match buffer.line_ending() {
                         hubert_core::helix_core::LineEnding::Crlf => "CRLF",
                         _ => "LF",
-                    },
-                    if editor.soft_wrap { "   Wrap" } else { "" },
-                    if buffer.has_bom() { " BOM" } else { "" },
-                );
-                let left =
-                    format!("{}{}", if modified { "• " } else { "" }, buffer.path().map_or(name, sources::abbreviate));
-                (title, left, right)
+                    }
+                    .into(),
+                    "wrap" => if editor.soft_wrap { "Wrap" } else { "" }.into(),
+                    "encoding" => if buffer.has_bom() { "UTF-8 BOM" } else { "UTF-8" }.into(),
+                    "mode-name" => "Text".into(),
+                    "marked" | "entries" | "hidden" => String::new(),
+                    _ => return None,
+                })
             }
-            Some(Item::Dir(b)) => {
+            Item::Dir(b) => {
                 let b = b.read(cx);
-                let t = b.title();
-                (format!("{t} — Hubert"), t, "Files".into())
+                Some(match name {
+                    "path" => b.title(),
+                    "name" => b.dir.file_name().map(|n| format!("{}/", n.to_string_lossy())).unwrap_or("/".into()),
+                    "message" => message(),
+                    "marked" => match b.marked_count() {
+                        0 => String::new(),
+                        n => format!("{n} marked"),
+                    },
+                    "entries" => format!("{} entries", b.entry_count()),
+                    "hidden" => if b.show_hidden { "dotfiles" } else { "" }.into(),
+                    "mode-name" => if b.renaming { "Rename" } else { "Files" }.into(),
+                    "modified" | "position" | "cursors" | "lines" | "language" | "line-ending" | "wrap"
+                    | "encoding" => String::new(),
+                    _ => return None,
+                })
             }
-            None => ("Hubert".into(), String::new(), String::new()),
         }
     }
+
+    /// The window title and the status line's left and right texts.
+    fn status(&self, cx: &App) -> (String, String, String) {
+        let (context, title) = match self.items.get(self.active) {
+            Some(Item::Text(e)) => {
+                let b = &e.read(cx).buffer;
+                ("text", format!("{}{} — Hubert", if b.is_modified() { "• " } else { "" }, b.display_name()))
+            }
+            Some(Item::Dir(b)) => ("dired", format!("{} — Hubert", b.read(cx).title())),
+            None => return ("Hubert".into(), String::new(), String::new()),
+        };
+        let (left, right) = self.status_line.render(context, &|n| self.segment(n, cx));
+        (title, left, right)
+    }
+}
+
+/// Where the preview pane puts its highlight.
+#[derive(Clone, Copy)]
+enum Target {
+    /// The start, nothing highlighted (a whole file or folder).
+    Top,
+    Line(usize),
+    Pos(usize),
+    /// The buffer's own cursor (resolved before reaching the pane).
+    Cursor,
+}
+
+fn path_value(p: &Path) -> Value {
+    Value::Str(p.display().to_string())
+}
+
+fn set_pane(pane: &Entity<Editor>, buffer: Buffer, target: Target, cx: &mut App) {
+    pane.update(cx, |e, cx| {
+        let mut buffer = buffer;
+        buffer.set_read_only(true);
+        e.set_buffer(buffer, cx);
+        show_target(e, target, cx);
+    });
+}
+
+/// Highlights the target's line and scrolls it into the upper third.
+fn show_target(e: &mut Editor, target: Target, cx: &mut Context<Editor>) {
+    let rope = e.buffer.text().clone();
+    let line = match target {
+        Target::Top => {
+            e.buffer.set_selection(Selection::point(0));
+            e.view.scroll = ScrollAnchor::default();
+            cx.notify();
+            return;
+        }
+        Target::Line(l) => l.min(rope.len_lines().saturating_sub(1)),
+        Target::Pos(p) => rope.char_to_line(p.min(rope.len_chars())),
+        Target::Cursor => 0,
+    };
+    let start = rope.line_to_char(line);
+    let end = hubert_core::helix_core::line_ending::line_end_char_index(&rope.slice(..), line);
+    e.buffer.set_selection(if end > start { Selection::single(start, end) } else { Selection::point(start) });
+    let rows = (e.view.viewport_height() / e.style.row_height()) as usize;
+    let back = if rows > 0 { rows / 3 } else { 5 };
+    e.view.scroll = ScrollAnchor { line: line.saturating_sub(back), offset: 0.0 };
+    cx.notify();
 }
 
 impl Focusable for Workspace {
@@ -1072,6 +1464,9 @@ impl Render for Workspace {
             window.set_window_title(&title);
             self.title = title;
         }
+        let picker = self.picker.as_ref().map(|p| p.picker.clone());
+        let is_floating = picker.as_ref().is_some_and(|p| p.read(cx).floating());
+        let (docked, floating) = if is_floating { (None, picker) } else { (picker, None) };
         let main = match self.items.get(self.active) {
             Some(Item::Text(e)) => e.clone().into_any_element(),
             Some(Item::Dir(b)) => b.clone().into_any_element(),
@@ -1086,11 +1481,12 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_buffer))
             .on_action(cx.listener(Self::toggle_wrap))
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .font_family(self.ui_font.clone())
             .child(div().flex_1().min_h_0().child(main))
-            .when_some(self.picker.as_ref().map(|p| p.picker.clone()), |d, p| d.child(p))
+            .when_some(docked, |d, p| d.child(p))
             .child(
                 div()
                     .flex()
@@ -1104,11 +1500,23 @@ impl Render for Workspace {
                     .text_color(rgb(0x444444))
                     .border_t_1()
                     .border_color(rgb(0xdddddd))
-                    .child(div().truncate().child(match &self.message {
-                        Some(m) => format!("{left}   —   {m}"),
-                        None => left,
-                    }))
+                    .child(div().truncate().child(left))
                     .child(div().flex_none().child(right)),
             )
+            .when_some(floating, |d, p| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .bg(rgba(0x00000018))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(px(56.))
+                        .child(p),
+                )
+            })
     }
 }

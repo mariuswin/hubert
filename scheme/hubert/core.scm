@@ -1,6 +1,6 @@
 ;;; core.scm: Hubert's Scheme runtime, loaded first.
 ;;;
-;;; The boundary to Rust is four foreign procedures; everything else here
+;;; The boundary to Rust is five foreign procedures; everything else here
 ;;; is plain Scheme:
 ;;;
 ;;;   (%next-event)       wait for the next event from the editor
@@ -9,6 +9,7 @@
 ;;;   (%query data)       ask the editor for information; waits for the
 ;;;                       answer, which reflects every earlier request
 ;;;   (%set-keymaps data) publish the keymaps to the Rust key dispatcher
+;;;   (%log string)       write a line to stderr
 ;;;
 ;;; Data is plain: numbers, strings, symbols, booleans, lists, vectors.
 ;;; Procedures never cross; Scheme keeps them and Rust refers to them by id.
@@ -207,12 +208,51 @@ dired-rename (the file browser while renaming)."
          (key-label (fold-left (lambda (best k) (if (< (string-length k) (string-length best)) k best))
                                (car keys) (cdr keys))))))
 
+;;; ----- options ------------------------------------------------------------
+
+;; An option is a named setting with a docstring and, optionally, the list
+;; of values it may take. Code reads it with (option 'name).
+(define-record-type opt
+  (fields name (mutable value) doc choices))
+
+(define *options* (make-eq-hashtable))
+
+(define-syntax define-option
+  (syntax-rules ()
+    ((_ name default doc) (register-option! 'name default doc #f))
+    ((_ name default doc choices) (register-option! 'name default doc choices))))
+
+(define (register-option! name default doc choices)
+  (hashtable-set! *options* name (make-opt name default doc choices)))
+
+(define (find-option name)
+  (or (hashtable-ref *options* name #f)
+      (error 'option "no such option" name)))
+
+(define (option name)
+  "The value of option NAME."
+  (opt-value (find-option name)))
+
+(define (set-option! name value)
+  "Set option NAME to VALUE; runs the option-changed hook."
+  (let ((o (find-option name)))
+    (when (and (opt-choices o) (not (member value (opt-choices o))))
+      (error 'set-option! (format "~a must be one of ~s" name (opt-choices o)) value))
+    (opt-value-set! o value)
+    (run-hook 'option-changed name value)))
+
+(define (all-options)
+  (let-values (((keys vals) (hashtable-entries *options*)))
+    (list-sort (lambda (a b) (string<? (symbol->string (opt-name a)) (symbol->string (opt-name b))))
+               (vector->list vals))))
+
 ;;; ----- hooks --------------------------------------------------------------
 
 (define *hooks* (make-eq-hashtable))
 
 (define (add-hook! hook proc)
-  "Run PROC when HOOK happens. Hooks: after-command (with the command name)."
+  "Run PROC when HOOK happens. Hooks: after-command (with the command
+name), option-changed (name, value), dired-visit (the folder shown)."
   (hashtable-update! *hooks* hook (lambda (l) (append l (list proc))) '()))
 
 (define (remove-hook! hook proc)
@@ -220,6 +260,54 @@ dired-rename (the file browser while renaming)."
 
 (define (run-hook hook . args)
   (for-each (lambda (p) (apply p args)) (hashtable-ref *hooks* hook '())))
+
+;;; ----- the status line ----------------------------------------------------
+
+(define (set-status-line! context left right . separator)
+  "Lay out the status line for CONTEXT (text or dired). LEFT and RIGHT are
+lists of segments: a built-in segment name, a string, a segment from
+define-status-segment, or a list of segments joined by single spaces.
+Empty segments are left out; the rest are joined by SEPARATOR (default
+three spaces). Built-in segments: modified name path message position
+cursors lines language line-ending wrap encoding mode-name marked entries
+hidden."
+  (%request (cons* 'status-line context left right separator)))
+
+;; Segments computed in Scheme: a procedure of no arguments returning a
+;; string, run after every event (so keep it quick, and it must not wait).
+;; Its text goes to the editor only when it changed.
+(define *status-segments* '())          ; ((name . proc) ...), in order
+(define *status-texts* '())
+
+(define-syntax define-status-segment
+  (syntax-rules ()
+    ((_ (name) body ...)
+     (register-status-segment! 'name (lambda () body ...)))))
+
+(define (register-status-segment! name proc)
+  (set! *status-segments*
+        (append (remp (lambda (e) (eq? (car e) name)) *status-segments*)
+                (list (cons name proc)))))
+
+(define (segment-text name proc)
+  (call/cc
+    (lambda (k)
+      (with-exception-handler
+        (lambda (c)
+          (log-line "error in status segment ~a: ~a" name (condition->string c))
+          (k "!"))
+        (lambda ()
+          (let ((v (proc)))
+            (cond ((string? v) v)
+                  ((not v) "")
+                  (else (format "~a" v)))))))))
+
+(define (update-status-segments!)
+  (unless (null? *status-segments*)
+    (let ((texts (map (lambda (e) (list (car e) (segment-text (car e) (cdr e)))) *status-segments*)))
+      (unless (equal? texts *status-texts*)
+        (set! *status-texts* texts)
+        (%request (list 'status-segments texts))))))
 
 ;;; ----- the event loop -----------------------------------------------------
 
@@ -231,12 +319,14 @@ dired-rename (the file browser while renaming)."
 (define *previews* (make-eqv-hashtable)); id -> procedure
 (define *next-id* 0)
 (define slow-command-ms 50)
+(define *waited* #f)                    ; the running command waited (not slow)
 
 (define (next-id!) (set! *next-id* (+ *next-id* 1)) *next-id*)
 
 (define (await kind . args)
   "Send request (KIND id ARGS ...) and wait for the editor's answer."
   (let ((id (next-id!)))
+    (set! *waited* #t)
     (call/cc
       (lambda (k)
         (hashtable-set! *waiting* id k)
@@ -263,9 +353,10 @@ dired-rename (the file browser while renaming)."
     (if (not c)
         (message "No command ~a" name)
         (let ((t0 (now-ms)))
+          (set! *waited* #f)
           (guarded name (command-proc c))
           (let ((ms (- (now-ms) t0)))
-            (when (> ms slow-command-ms)
+            (when (and (> ms slow-command-ms) (not *waited*))
               (log-line "slow command ~a: ~,1f ms" name ms)))
           (guarded 'after-command (lambda () (run-hook 'after-command name)))))))
 
@@ -285,6 +376,8 @@ dired-rename (the file browser while renaming)."
            (when p (guarded 'preview (lambda () (p (caddr ev)))))))
         ((builtin-ran)                    ; a key ran a built-in in Rust
          (guarded 'after-command (lambda () (run-hook 'after-command (cadr ev)))))
+        ((hook)                           ; something happened in the editor
+         (guarded (cadr ev) (lambda () (apply run-hook (cdr ev)))))
         ((eval)
          (guarded 'eval (lambda () (eval (read (open-string-input-port (cadr ev)))))))
         (else (log-line "unknown event ~s" ev))))))
@@ -297,9 +390,10 @@ dired-rename (the file browser while renaming)."
       (unless (eq? (car ev) 'quit)
         (handle-event ev)
         (publish-keymaps!)
+        (update-status-segments!)
         ;; Tell the dispatcher this event is finished (or suspended), so
-        ;; keys queued behind it run.
-        (unless (eq? (car ev) 'builtin-ran) (%request '(done)))
+        ;; keys queued behind it run. Nothing waits for the other two.
+        (unless (memq (car ev) '(builtin-ran hook)) (%request '(done)))
         (loop)))))
 
 ;;; ----- editor information -------------------------------------------------
@@ -338,6 +432,53 @@ dired-rename (the file browser while renaming)."
 (define (goto-char pos) "Move the cursor to character POS." (%request (list 'goto-char pos)))
 (define (switch-to-buffer i) (%request (list 'switch-buffer i)))
 (define (insert text) "Insert TEXT at every cursor." (%request (list 'insert text)))
+(define (set-clipboard! text) "Put TEXT on the system clipboard." (%request (list 'set-clipboard text)))
+(define (run-detached program . args)
+  "Start PROGRAM with ARGS (strings) and don't wait for it."
+  (%request (cons* 'spawn program args)))
+
+;;; ----- dialogs ------------------------------------------------------------
+
+(define (ask message detail buttons)
+  "Show a dialog over the window and wait. BUTTONS is a list of labels; the
+last one cancels (as does Escape). Returns the chosen index, #f for cancel."
+  (await 'confirm message detail buttons))
+
+(define (confirm message . opt)
+  "Ask a yes/no question in a dialog; #t if the answer was yes.
+Optional: a detail line, and the label of the yes button."
+  (let ((detail (if (pair? opt) (car opt) #f))
+        (yes (if (and (pair? opt) (pair? (cdr opt))) (cadr opt) "OK")))
+    (eqv? 0 (ask message detail (list yes "Cancel")))))
+
+;;; ----- file operations ----------------------------------------------------
+
+;; These run on a background thread in Rust; the calling command waits for
+;; the result (other events go on meanwhile). A result says how many
+;; succeeded, the errors, and the resulting paths.
+(define (file-job op . args) (apply await 'fs-job op args))
+(define (copy-files paths dir) "Copy PATHS into folder DIR." (file-job 'copy paths dir))
+(define (move-files paths dir) "Move PATHS into folder DIR." (file-job 'move paths dir))
+(define (trash-files paths) "Move PATHS to the trash." (file-job 'trash paths))
+(define (delete-files paths) "Delete PATHS permanently." (file-job 'delete paths))
+(define (rename-files pairs) "Rename each (from to) in PAIRS." (file-job 'rename pairs))
+(define (create-path dir name)
+  "Create NAME in DIR: a folder if it ends with /, else an empty file."
+  (file-job 'create dir name))
+(define (job-done r) (cadr (assq 'done r)))
+(define (job-errors r) (cadr (assq 'errors r)))
+(define (job-paths r) (cadr (assq 'paths r)))
+
+(define (join-strings strings sep)
+  (if (null? strings) ""
+      (fold-left (lambda (acc s) (string-append acc sep s)) (car strings) (cdr strings))))
+
+(define (report-job verb r)
+  "Show \"VERB N item(s)\" and the errors of file job result R."
+  (let ((errors (job-errors r)))
+    (if (null? errors)
+        (message "~a ~a item(s)" verb (job-done r))
+        (message "~a ~a item(s); failed: ~a" verb (job-done r) (join-strings errors "; ")))))
 
 (define (visit target)
   "Go to what a picker returned: (file path [line col]), (dir path),
@@ -374,11 +515,17 @@ OPTIONS is a property list:
   'preview PROC                    called with an entry on Alt+. (default for
                                    Rust entries: visit it)
   'live #t                         call the preview as the selection moves
+                                   (only with the 'editor preview style)
   'initial N                       entry selected first
   'input #t                        no entries: return (input TEXT)
+  'layout 'bottom | 'floating      default: (option 'picker-layout)
+  'preview-style 'editor | 'window | 'off
+                                   default: (option 'picker-preview)
 A Rust entry comes back as (file path [line col]), (dir path),
 (char pos) or (buffer index); a Scheme entry as its value."
   (let* ((items (let ((i (memq 'items options))) (if i (list->vector (cadr i)) '#())))
+         (layout (let ((l (memq 'layout options))) (if l (cadr l) (option 'picker-layout))))
+         (pstyle (let ((p (memq 'preview-style options))) (if p (cadr p) (option 'picker-preview))))
          (preview (let ((p (memq 'preview options)))
                     (cond (p (cadr p))
                           ((memq 'items options) #f)
@@ -392,8 +539,13 @@ A Rust entry comes back as (file path [line col]), (dir path),
                                                (vector->list items)))
                                     acc)))
                        ((eq? (car o) 'preview) (loop (cddr o) (cons '(preview . #t) acc)))
+                       ((memq (car o) '(layout preview-style)) (loop (cddr o) acc))
+                       ((eq? (car o) 'live)
+                        (loop (cddr o) (if (eq? pstyle 'editor) (cons (cons 'live (cadr o)) acc) acc)))
                        (else (loop (cddr o) (cons (cons (car o) (cadr o)) acc))))))
+         (spec (cons* (cons 'layout layout) (cons 'preview-style pstyle) spec))
          (id (next-id!)))
+    (set! *waited* #t)
     (when preview (hashtable-set! *previews* id
                                   (lambda (r) (preview (resolve-pick r items)))))
     (let ((r (call/cc
@@ -405,7 +557,7 @@ A Rust entry comes back as (file path [line col]), (dir path),
 
 (define (resolve-pick r items)
   (cond ((not r) #f)
-        ((and (pair? r) (eq? (car r) 'item)) (vector-ref items (cadr r)))
+        ((and (pair? r) (eq? (car r) 'item)) (vector-ref (vector-ref items (cadr r)) 1))
         (else r)))
 
 (define (read-string prompt)

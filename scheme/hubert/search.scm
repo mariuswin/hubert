@@ -72,12 +72,6 @@ Escape goes back, like consult-line."
     select-down picker-next picker-previous picker-page-down picker-page-up
     picker-accept picker-cancel picker-toggle-fuzzy picker-preview))
 
-(define (first-line s)
-  (let loop ((i 0))
-    (cond ((= i (string-length s)) s)
-          ((char=? (string-ref s i) #\newline) (substring s 0 i))
-          (else (loop (+ i 1))))))
-
 (bind-all! global-map
   "Ctrl+KeyP" 'recent-files
   "Ctrl+Shift+KeyO" 'find-folder
