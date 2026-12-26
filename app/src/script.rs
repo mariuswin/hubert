@@ -54,6 +54,11 @@ impl Link {
         self.events.send(event).is_ok()
     }
 
+    /// A sender for events from other threads (child process output).
+    pub fn sender(&self) -> mpsc::Sender<Value> {
+        self.events.clone()
+    }
+
     pub fn keymaps(&self) -> Arc<Keymaps> {
         self.keymaps.lock().unwrap().clone()
     }

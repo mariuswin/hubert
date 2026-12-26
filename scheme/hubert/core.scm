@@ -284,7 +284,9 @@ dired-rename (the file browser while renaming)."
 
 (define (add-hook! hook proc)
   "Run PROC when HOOK happens. Hooks: after-command (with the command
-name), option-changed (name, value), dired-visit (the folder shown)."
+name), option-changed (name, value), dired-visit (the folder shown),
+process-output (process id, a line it wrote), process-exit (process id,
+exit code or #f)."
   (hashtable-update! *hooks* hook (lambda (l) (append l (list proc))) '()))
 
 (define (remove-hook! hook proc)
@@ -473,6 +475,36 @@ hidden."
 (define (run-detached program . args)
   "Start PROGRAM with ARGS (strings) and don't wait for it."
   (%request (cons* 'spawn program args)))
+
+;;; ----- child processes and output buffers ---------------------------------
+
+;; A child process talks in lines: each line it writes to stdout runs the
+;; process-output hook with its id and the line; process-exit follows when
+;; it ends. Nothing waits for it.
+(define (process-start id program . args)
+  "Start PROGRAM with ARGS (strings) under ID (a number)."
+  (%request (cons* 'process-start id program args)))
+(define (process-send id text)
+  "Write TEXT to the stdin of process ID (add the newline yourself)."
+  (%request (list 'process-send id text)))
+(define (process-stop id)
+  "Close the stdin of process ID and end it."
+  (%request (list 'process-stop id)))
+
+(define (output-buffer name . show)
+  "Create the read-only output buffer NAME if needed; show it if SHOW is #t."
+  (%request (list 'output-buffer name (and (pair? show) (car show)))))
+(define (output-append name text)
+  "Append TEXT to output buffer NAME (created if needed). A cursor at the
+end moves along."
+  (%request (list 'output-append name text)))
+
+(define (editor-context)
+  "What you are looking at: an alist with (file path-or-#f), (name n),
+(cursor line col), (selection text), (lines first last), (modified bool),
+(buffers path-or-name ...); a file browser gives (folder path). Lines and
+columns are 0-based."
+  (%query '(editor-context)))
 
 ;;; ----- dialogs ------------------------------------------------------------
 

@@ -11,6 +11,7 @@ mod keys;
 mod media;
 mod picker;
 mod preview;
+mod process;
 mod prompt;
 mod script;
 mod search;

@@ -162,6 +162,8 @@ pub struct Workspace {
     pub on_loaded: Option<OnLoaded>,
     link: Link,
     keys: Keys,
+    /// Child processes Scheme talks to (the agent's harness).
+    processes: crate::process::Processes,
     _subs: Vec<Subscription>,
 }
 
@@ -207,6 +209,7 @@ impl Workspace {
             on_loaded: None,
             link,
             keys: Keys::default(),
+            processes: Default::default(),
             _subs: Vec::new(),
         };
         let e = ws.new_editor(Buffer::default(), cx);
@@ -434,6 +437,72 @@ impl Workspace {
         }
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    /// The index of the output buffer called `name` (a read-only buffer
+    /// without a file that Scheme appends to), created if needed.
+    fn output_buffer(&mut self, name: &str, cx: &mut Context<Self>) -> usize {
+        let existing = self.items.iter().position(|it| match it {
+            Item::Text(e) => {
+                let b = &e.read(cx).buffer;
+                b.path().is_none() && b.name() == Some(name)
+            }
+            Item::Dir(_) => false,
+        });
+        existing.unwrap_or_else(|| {
+            let mut buffer = Buffer::default();
+            buffer.set_name(Some(name.to_string()));
+            buffer.set_read_only(true);
+            let e = self.new_editor(buffer, cx);
+            self.items.push(Item::Text(e));
+            cx.notify();
+            self.items.len() - 1
+        })
+    }
+
+    /// What the user is looking at, for the agent: the active buffer's file
+    /// (or name), the cursor (0-based line and column), the selected text
+    /// and its lines (0-based, inclusive), and the open buffers.
+    fn editor_context(&self, cx: &App) -> Value {
+        let entry = |k: &str, v: Vec<Value>| {
+            let mut l = vec![Value::sym(k)];
+            l.extend(v);
+            Value::List(l)
+        };
+        let mut out = Vec::new();
+        if let Some(e) = self.active_editor() {
+            let b = &e.read(cx).buffer;
+            out.push(entry("file", vec![b.path().map_or(Value::Bool(false), path_value)]));
+            out.push(entry("name", vec![b.display_name().into()]));
+            let (line, col) = b.cursor_line_col();
+            out.push(entry("cursor", vec![line.into(), col.into()]));
+            let sel = b.selected_text();
+            if !sel.is_empty() {
+                let r = b.selection().primary();
+                let text = b.text();
+                let first = text.char_to_line(r.from());
+                let last = text.char_to_line(r.to().saturating_sub(1).max(r.from()));
+                out.push(entry("selection", vec![sel.into()]));
+                out.push(entry("lines", vec![first.into(), last.into()]));
+            }
+            out.push(entry("modified", vec![b.is_modified().into()]));
+        } else if let Some(Item::Dir(b)) = self.items.get(self.active) {
+            out.push(entry("folder", vec![path_value(&b.read(cx).dir)]));
+        }
+        out.push(entry(
+            "buffers",
+            self.items
+                .iter()
+                .map(|it| match it {
+                    Item::Text(e) => {
+                        let b = &e.read(cx).buffer;
+                        b.path().map_or_else(|| b.display_name().into(), path_value)
+                    }
+                    Item::Dir(b) => path_value(&b.read(cx).dir),
+                })
+                .collect(),
+        ));
+        Value::List(out)
     }
 
     /// The file browser, if one is open.
@@ -667,6 +736,52 @@ impl Workspace {
                             }
                         }
                     }
+                    "process-start" => {
+                        let argv: Vec<String> =
+                            items[2..].iter().filter_map(Value::as_str).map(str::to_string).collect();
+                        if let Some(id) = int_arg(1)
+                            && let Err(e) = self.processes.start(id, &argv, self.link.sender())
+                        {
+                            self.set_message(e, cx);
+                            self.link.send(Value::List(vec![
+                                Value::sym("hook"),
+                                Value::sym("process-exit"),
+                                Value::Int(id),
+                                Value::Bool(false),
+                            ]));
+                        }
+                    }
+                    "process-send" => {
+                        if let (Some(id), Some(t)) = (int_arg(1), str_arg(2))
+                            && let Err(e) = self.processes.send(id, &t)
+                        {
+                            self.set_message(format!("Process {id}: {e}"), cx);
+                        }
+                    }
+                    "process-stop" => {
+                        if let Some(id) = int_arg(1) {
+                            self.processes.stop(id);
+                        }
+                    }
+                    "output-buffer" => {
+                        if let Some(name) = str_arg(1) {
+                            let i = self.output_buffer(&name, cx);
+                            if arg(2).is_some_and(|v| *v != Value::Bool(false)) {
+                                self.activate(i, window, cx);
+                            }
+                        }
+                    }
+                    "output-append" => {
+                        if let (Some(name), Some(t)) = (str_arg(1), str_arg(2)) {
+                            let i = self.output_buffer(&name, cx);
+                            if let Some(Item::Text(e)) = self.items.get(i) {
+                                e.update(cx, |e, cx| {
+                                    e.buffer.append_generated(&t);
+                                    e.text_replaced(cx);
+                                });
+                            }
+                        }
+                    }
                     "zoxide-add" => {
                         if let Some(d) = str_arg(1) {
                             sources::zoxide_add(Path::new(&d));
@@ -768,6 +883,7 @@ impl Workspace {
                     .map(|(name, detail, modified)| Value::List(vec![name.into(), detail.into(), modified.into()]))
                     .collect(),
             ),
+            Some("editor-context") => self.editor_context(cx),
             Some("theme") => Value::Str(self.theme.name.clone()),
             // The families in use: (text code ui size).
             Some("fonts") => {

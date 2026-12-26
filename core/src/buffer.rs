@@ -77,6 +77,9 @@ pub struct Buffer {
     /// update incrementally (the syntax worker).
     changes: Vec<(Rope, ChangeSet)>,
     read_only: bool,
+    /// The name of a buffer without a file (an output buffer such as the
+    /// agent's chat).
+    name: Option<String>,
 }
 
 impl Default for Buffer {
@@ -103,6 +106,7 @@ impl Buffer {
             styles: StyleLayer::default(),
             changes: Vec::new(),
             read_only: false,
+            name: None,
         }
     }
 
@@ -154,8 +158,17 @@ impl Buffer {
             Some(p) => {
                 p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
             }
-            None => "untitled".into(),
+            None => self.name.clone().unwrap_or_else(|| "untitled".into()),
         }
+    }
+
+    /// The name of a buffer without a file, if it has one.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub fn set_name(&mut self, name: Option<String>) {
+        self.name = name;
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -197,6 +210,28 @@ impl Buffer {
         self.version += 1;
         self.line_edits.push(LineEdit { start: 0, old_count: old_lines, new_count: self.text.len_lines() });
         self.selection = Selection::point(cursor.min(self.text.len_chars()));
+    }
+
+    /// Appends `s` at the end, outside the undo history (generated output
+    /// that grows, such as a streamed answer). A cursor at the end moves
+    /// along; other cursors and selections stay where they are.
+    pub fn append_generated(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        self.commit_pending();
+        let end = self.text.len_chars();
+        let last_line = self.text.len_lines() - 1;
+        let at_end = self.selection.primary().head == end && self.selection.primary().is_empty();
+        self.text.insert(end, s);
+        self.history = History::default();
+        self.saved_revision = Some(0);
+        self.changes.clear();
+        self.version += 1;
+        self.line_edits.push(LineEdit { start: last_line, old_count: 1, new_count: self.text.len_lines() - last_line });
+        if at_end {
+            self.selection = Selection::point(self.text.len_chars());
+        }
     }
 
     /// The primary cursor as (line, column in chars), both 0-based.
@@ -559,6 +594,22 @@ mod tests {
         }
         assert_eq!(lines, b.text().len_lines());
         lines
+    }
+
+    #[test]
+    fn append_generated_follows_a_cursor_at_the_end_only() {
+        let mut b = buf("");
+        b.set_read_only(true);
+        b.append_generated("one\ntw");
+        b.append_generated("o\nthree");
+        assert_eq!(b.text().to_string(), "one\ntwo\nthree");
+        assert_eq!(heads(&b), vec![b.text().len_chars()]);
+        assert_eq!(check_line_edits(&mut b, 1), 3);
+        assert!(!b.is_modified());
+        b.set_selection(Selection::point(2));
+        b.append_generated("\nfour");
+        assert_eq!(heads(&b), vec![2]);
+        assert!(!b.can_undo());
     }
 
     #[test]
