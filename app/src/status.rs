@@ -67,6 +67,9 @@ impl Default for StatusLine {
             ),
         );
         layouts.insert("dired".into(), (names(&["path", "message"]), names(&["marked", "mode-name"])));
+        // Running heads (`set-running-head!`): only the left list is used.
+        layouts.insert("head:text".into(), (vec![Segment::Group(names(&["name", "modified"]))], vec![]));
+        layouts.insert("head:dired".into(), (names(&["path"]), vec![]));
         StatusLine { layouts, separator: "   ".into(), custom: HashMap::new() }
     }
 }

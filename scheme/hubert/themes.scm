@@ -130,11 +130,14 @@
       (diff.minus ,(c 'red))
       (diff.delta ,(c 'orange)))))
 
+;; (define-palette-theme name "doc" 'light|'dark PALETTE ['faces EXTRA])
+;; EXTRA faces are laid over the ones the palette gives.
 (define-syntax define-palette-theme
   (syntax-rules ()
-    ((_ name doc kind palette)
+    ((_ name doc kind palette option ...)
      (let-values (((colors faces) (palette->theme kind palette)))
-       (register-theme! 'name doc kind 'colors colors 'faces faces)))))
+       (let ((extra (let ((p (memq 'faces (list option ...)))) (if p (cadr p) '()))))
+         (register-theme! 'name doc kind 'colors colors 'faces (append faces extra)))))))
 
 ;;; ----- the themes ---------------------------------------------------------
 
@@ -173,6 +176,37 @@
     (fg . "#d8dee9") (dim . "#7b88a1") (accent . "#88c0d0")
     (red . "#bf616a") (orange . "#d08770") (yellow . "#ebcb8b") (green . "#a3be8c")
     (blue . "#81a1c1") (magenta . "#b48ead") (cyan . "#8fbcbb")))
+
+;; Paper: ink on warm paper, quiet syntax colours, headings in the text's
+;; own colour and only a little larger, as in a printed article.
+(define (paper-faces ink dim accent)
+  `((markup.heading.1 ,ink bold (scale 1.35))
+    (markup.heading.2 ,ink bold (scale 1.18))
+    (markup.heading.3 ,ink bold (scale 1.06))
+    (markup.heading.4 ,ink bold (scale 1.0))
+    (markup.heading.5 ,ink bold italic (scale 1.0))
+    (markup.heading.6 ,ink italic (scale 1.0))
+    (markup.heading ,ink bold)
+    (markup.heading.marker ,dim)
+    (markup.link.url ,accent)
+    (markup.quote ,dim italic)
+    (markup.list ,dim)
+    (directory ,ink bold)
+    (header ,dim italic)))
+
+(define-palette-theme paper-light "Ink on warm paper." 'light
+  '((bg . "#fffff8") (bg-alt . "#f6f5ec") (border . "#e3e1d5")
+    (fg . "#151515") (dim . "#77756c") (accent . "#2b4f7e")
+    (red . "#9b2c2c") (orange . "#8a5a1e") (yellow . "#76651c") (green . "#3d6b35")
+    (blue . "#2b4f7e") (magenta . "#6b3f7a") (cyan . "#2f5f63"))
+  'faces (paper-faces "#151515" "#77756c" "#2b4f7e"))
+
+(define-palette-theme paper-dark "Light ink on dark, warm paper." 'dark
+  '((bg . "#1c1b19") (bg-alt . "#242320") (border . "#3a3833")
+    (fg . "#e8e4da") (dim . "#8f8a7e") (accent . "#8fb0d8")
+    (red . "#d88c82") (orange . "#d9a66b") (yellow . "#d6c27a") (green . "#a5c48f")
+    (blue . "#8fb0d8") (magenta . "#c3a1cf") (cyan . "#8fc2bf"))
+  'faces (paper-faces "#e8e4da" "#8f8a7e" "#8fb0d8"))
 
 ;;; ----- loading ------------------------------------------------------------
 

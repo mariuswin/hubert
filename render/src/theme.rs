@@ -219,7 +219,11 @@ impl Theme {
         }
         for (n, over) in faces {
             let base = self.faces.id(n).map(|id| self.faces.get(id).clone()).unwrap_or_default();
-            self.faces.define(n, base.merged(over));
+            let mut face = base.merged(over);
+            if over.size.is_some() {
+                face.size = over.size; // a scheme's size replaces, not scales, the base's
+            }
+            self.faces.define(n, face);
         }
         unknown
     }

@@ -113,6 +113,21 @@ fn action_value(a: &Action) -> Value {
 pub struct CurrentTheme(pub Arc<Theme>);
 impl gpui::Global for CurrentTheme {}
 
+/// What sits around the text (`status-style` in Scheme).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatusStyle {
+    /// A status bar at the bottom; messages stay in it.
+    Bar,
+    /// A quiet running head above the text, like a paper's page header;
+    /// messages appear in the bottom margin for a few seconds.
+    RunningHead,
+    /// Nothing but the passing messages.
+    None,
+}
+
+/// How long a message stays without a status bar.
+const MESSAGE_TIME: std::time::Duration = std::time::Duration::from_secs(4);
+
 pub struct Workspace {
     items: Vec<Item>,
     active: usize,
@@ -125,6 +140,12 @@ pub struct Workspace {
     style: EditorStyle,
     pub soft_wrap: bool,
     message: Option<SharedString>,
+    message_gen: u64,
+    status_style: StatusStyle,
+    /// Text column width in characters for every editor (None: full width).
+    measure: Option<usize>,
+    /// The last `theme` request, laid over the base again when fonts change.
+    last_theme: Option<Vec<Value>>,
     title: String,
     ui_font: SharedString,
     /// Called once after the first file finished loading (benchmark hook).
@@ -163,6 +184,10 @@ impl Workspace {
             style,
             soft_wrap,
             message: None,
+            message_gen: 0,
+            status_style: StatusStyle::Bar,
+            measure: None,
+            last_theme: None,
             title: String::new(),
             ui_font,
             on_loaded: None,
@@ -177,10 +202,11 @@ impl Workspace {
     }
 
     fn new_editor(&mut self, buffer: Buffer, cx: &mut Context<Self>) -> Entity<Editor> {
-        let (style, theme, wrap) = (self.style.clone(), self.theme.clone(), self.soft_wrap);
+        let (style, theme, wrap, measure) = (self.style.clone(), self.theme.clone(), self.soft_wrap, self.measure);
         let e = cx.new(|cx| {
             let mut e = Editor::new(Buffer::default(), style, theme, cx);
             e.soft_wrap = wrap;
+            e.measure = measure;
             e.set_buffer(buffer, cx);
             e
         });
@@ -232,6 +258,20 @@ impl Workspace {
 
     pub fn set_message(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.message = Some(msg.into());
+        self.message_gen += 1;
+        if self.status_style != StatusStyle::Bar {
+            let generation = self.message_gen;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(MESSAGE_TIME).await;
+                let _ = this.update(cx, |ws, cx| {
+                    if ws.message_gen == generation && ws.status_style != StatusStyle::Bar {
+                        ws.message = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -353,6 +393,8 @@ impl Workspace {
         let (theme, style) = (self.theme.clone(), self.style.clone());
         let b = cx.new(|cx| FileBrowser::new(dir.clone(), theme, style, window, cx));
         let editor = b.read(cx).editor.clone();
+        let measure = self.measure;
+        editor.update(cx, |e, _| e.measure = measure);
         self._subs.push(cx.observe(&editor, |_, _, cx| cx.notify()));
         self._subs.push(cx.subscribe_in(&b, window, |ws, _, ev: &DiredEvent, _, cx| match ev {
             DiredEvent::Message(m) => ws.set_message(m.clone(), cx),
@@ -608,7 +650,27 @@ impl Workspace {
                             sources::zoxide_add(Path::new(&d));
                         }
                     }
-                    "theme" => self.load_theme(&items[1..], cx),
+                    "theme" => {
+                        self.last_theme = Some(items[1..].to_vec());
+                        self.load_theme(&items[1..], cx)
+                    }
+                    "measure" => {
+                        self.measure = int_arg(1).filter(|&n| n > 0).map(|n| n as usize);
+                        let m = self.measure;
+                        self.each_editor(cx, |e, cx| {
+                            e.measure = m;
+                            cx.notify();
+                        });
+                    }
+                    "status-style" => {
+                        self.status_style = match str_arg(1).as_deref() {
+                            Some("running-head") => StatusStyle::RunningHead,
+                            Some("none") => StatusStyle::None,
+                            _ => StatusStyle::Bar,
+                        };
+                        cx.notify();
+                    }
+                    "fonts" => self.set_fonts(&items[1..], cx),
                     "status-line" => {
                         self.status_line.set_layout(&items[1..]);
                         cx.notify();
@@ -703,6 +765,13 @@ impl Workspace {
                         Value::List(l) if l.first().and_then(Value::as_str) == Some("bg") => {
                             face.background = l.get(1).and_then(Value::as_str).and_then(parse_color)
                         }
+                        Value::List(l) if l.first().and_then(Value::as_str) == Some("scale") => {
+                            face.size = match l.get(1) {
+                                Some(Value::Float(f)) => Some(hubert_core::style::FaceSize::Scale(*f as f32)),
+                                Some(Value::Int(i)) => Some(hubert_core::style::FaceSize::Scale(*i as f32)),
+                                _ => None,
+                            }
+                        }
                         other => match other.as_str() {
                             Some("bold") => face.weight = Some(700),
                             Some("regular") => face.weight = Some(400),
@@ -723,6 +792,68 @@ impl Workspace {
             self.set_message(format!("Theme {name}: not understood: {}", bad.join(", ")), cx);
         }
         self.set_theme(Arc::new(theme), cx);
+    }
+
+    /// Runs `f` on every editor: text buffers and the file browser's.
+    fn each_editor(&self, cx: &mut Context<Self>, mut f: impl FnMut(&mut Editor, &mut Context<Editor>)) {
+        let editors: Vec<Entity<Editor>> = self
+            .items
+            .iter()
+            .map(|it| match it {
+                Item::Text(e) => e.clone(),
+                Item::Dir(b) => b.read(cx).editor.clone(),
+            })
+            .collect();
+        for e in editors {
+            e.update(cx, &mut f);
+        }
+    }
+
+    /// `(fonts TEXT CODE UI SIZE)`: each a list of families (the first
+    /// installed one wins) or `default`; SIZE in pixels or #f. Rebuilds the
+    /// built-in theme and lays the current colour scheme over it again.
+    fn set_fonts(&mut self, args: &[Value], cx: &mut Context<Self>) {
+        let names = cx.text_system().all_font_names();
+        let mut missing = Vec::new();
+        let mut choose = |i: usize, fallback: &[&str]| -> String {
+            let wanted: Vec<String> = args
+                .get(i)
+                .map(|v| v.items().iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            let wanted: Vec<&str> = if wanted.is_empty() || wanted == ["default"] {
+                fallback.to_vec()
+            } else {
+                wanted.iter().map(String::as_str).collect()
+            };
+            match wanted.iter().find(|w| names.iter().any(|n| n == *w)) {
+                Some(w) => w.to_string(),
+                None => {
+                    missing.push(wanted.join(" / "));
+                    crate::pick_font(cx, None, fallback)
+                }
+            }
+        };
+        let text = choose(0, crate::FONT_CANDIDATES);
+        let code = choose(1, crate::MONO_CANDIDATES);
+        let ui = choose(2, &[text.as_str()]);
+        let size = args.get(3).and_then(|v| match v {
+            Value::Int(i) => Some(*i as f32),
+            Value::Float(f) => Some(*f as f32),
+            _ => None,
+        });
+        let size = size.unwrap_or(f32::from(self.style.font_size)).clamp(6.0, 72.0);
+        if !missing.is_empty() {
+            self.set_message(format!("Fonts not installed: {}", missing.join(", ")), cx);
+        }
+        self.style.font_size = px(size);
+        self.ui_font = ui.into();
+        self.base_theme = Arc::new(Theme::light(&text, &code, size));
+        let font_size = self.style.font_size;
+        self.each_editor(cx, |e, _| e.style.font_size = font_size);
+        match self.last_theme.clone() {
+            Some(t) => self.load_theme(&t, cx),
+            None => self.set_theme(self.base_theme.clone(), cx),
+        }
     }
 
     fn set_theme(&mut self, theme: Arc<Theme>, cx: &mut Context<Self>) {
@@ -1478,18 +1609,21 @@ impl Workspace {
         }
     }
 
-    /// The window title and the status line's left and right texts.
-    fn status(&self, cx: &App) -> (String, String, String) {
+    /// The window title, the status line's left and right texts, and the
+    /// running head.
+    fn status(&self, cx: &App) -> (String, String, String, String) {
         let (context, title) = match self.items.get(self.active) {
             Some(Item::Text(e)) => {
                 let b = &e.read(cx).buffer;
                 ("text", format!("{}{} — Hubert", if b.is_modified() { "• " } else { "" }, b.display_name()))
             }
             Some(Item::Dir(b)) => ("dired", format!("{} — Hubert", b.read(cx).title())),
-            None => return ("Hubert".into(), String::new(), String::new()),
+            None => return ("Hubert".into(), String::new(), String::new(), String::new()),
         };
-        let (left, right) = self.status_line.render(context, &|n| self.segment(n, cx));
-        (title, left, right)
+        let named = |n: &str| self.segment(n, cx);
+        let (left, right) = self.status_line.render(context, &named);
+        let (head, _) = self.status_line.render(&format!("head:{context}"), &named);
+        (title, left, right, head)
     }
 }
 
@@ -1548,7 +1682,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (title, left, right) = self.status(cx);
+        let (title, left, right, head) = self.status(cx);
         if title != self.title {
             window.set_window_title(&title);
             self.title = title;
@@ -1575,24 +1709,52 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .font_family(self.ui_font.clone())
+            .bg(hsla(self.theme.background))
+            .when(self.status_style == StatusStyle::RunningHead, |d| {
+                // Like a paper's page header: small, quiet, centred.
+                d.child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .pt_2()
+                        .h(px(30.))
+                        .text_size(px(12.5))
+                        .text_color(hsla(ui.dimmed))
+                        .child(div().truncate().child(head)),
+                )
+            })
             .child(div().flex_1().min_h_0().child(main))
             .when_some(docked, |d, p| d.child(p))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .gap_4()
-                    .px_3()
-                    .py_1()
-                    .text_size(px(12.5))
-                    .bg(hsla(ui.status))
-                    .text_color(hsla(ui.status_text))
-                    .border_t_1()
-                    .border_color(hsla(ui.status_border))
-                    .child(div().truncate().child(left))
-                    .child(div().flex_none().child(right)),
-            )
+            .when(self.status_style != StatusStyle::Bar, |d| {
+                // Messages pass through the bottom margin.
+                d.child(
+                    div()
+                        .flex()
+                        .justify_center()
+                        .h(px(28.))
+                        .text_size(px(12.5))
+                        .text_color(hsla(ui.dimmed))
+                        .child(div().truncate().child(self.message.clone().unwrap_or_default())),
+                )
+            })
+            .when(self.status_style == StatusStyle::Bar, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .gap_4()
+                        .px_3()
+                        .py_1()
+                        .text_size(px(12.5))
+                        .bg(hsla(ui.status))
+                        .text_color(hsla(ui.status_text))
+                        .border_t_1()
+                        .border_color(hsla(ui.status_border))
+                        .child(div().truncate().child(left))
+                        .child(div().flex_none().child(right)),
+                )
+            })
             .when_some(floating, |d, p| {
                 d.child(
                     div()

@@ -134,6 +134,11 @@ pub struct Editor {
     pub paint_background: bool,
     /// Tree-sitter highlighting for this editor's buffers.
     pub highlighting: bool,
+    /// Text column width in characters (the width of "0" in the default
+    /// face), centred in the element; None uses the full width.
+    pub measure: Option<usize>,
+    /// Width of "0" for the style key it was measured with.
+    pub(crate) zero_width: Option<(u64, f32)>,
     /// Language of the buffer, once the syntax worker found one.
     pub language: Option<String>,
     syntax: Option<SyntaxWorker>,
@@ -171,6 +176,8 @@ impl Editor {
             show_scrollbar: true,
             paint_background: true,
             highlighting: true,
+            measure: None,
+            zero_width: None,
             language: None,
             syntax: None,
             _syntax_task: None,

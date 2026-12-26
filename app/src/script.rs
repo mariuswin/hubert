@@ -26,6 +26,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("core.scm", include_str!("../../scheme/hubert/core.scm")),
     ("ui.scm", include_str!("../../scheme/hubert/ui.scm")),
     ("themes.scm", include_str!("../../scheme/hubert/themes.scm")),
+    ("flavours.scm", include_str!("../../scheme/hubert/flavours.scm")),
     ("keys.scm", include_str!("../../scheme/hubert/keys.scm")),
     ("search.scm", include_str!("../../scheme/hubert/search.scm")),
     ("files.scm", include_str!("../../scheme/hubert/files.scm")),
@@ -390,6 +391,18 @@ mod tests {
         let v = next(&answer);
         assert_eq!(v.items()[1], Value::str("light"), "{v:?}");
         assert_eq!(head(&next(&answer)), "message");
+        assert_eq!(head(&next(&answer)), "done");
+
+        // The paper flavour: fonts, theme, a measure and a running head.
+        assert!(link.send(Value::List(vec![Value::sym("eval"), Value::str("(set-option! 'flavour 'paper)")])));
+        let v = next(&answer);
+        assert_eq!(head(&v), "fonts", "{v:?}");
+        assert_eq!(v.items()[1].items()[0], Value::str("NewComputerModern"));
+        assert_eq!(v.items()[4], Value::Int(19));
+        let v = next(&answer);
+        assert_eq!((head(&v), &v.items()[1]), ("theme", &Value::str("paper-light")));
+        assert_eq!(next(&answer), Value::List(vec![Value::sym("measure"), Value::Int(80)]));
+        assert_eq!(next(&answer), Value::List(vec![Value::sym("status-style"), Value::sym("running-head")]));
         assert_eq!(head(&next(&answer)), "done");
 
         // Scheme status segments are sent when their text changes.

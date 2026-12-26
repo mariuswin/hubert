@@ -85,3 +85,42 @@ like consult: Alt+. previews, line search follows the selection), 'window
 (set-status-line! 'dired
   '(path message)
   '(marked mode-name))
+
+;;; ----- the page -----------------------------------------------------------
+
+(define-option measure #f
+  "Width of the text column in characters (the width of \"0\"), centred in
+the window; #f uses the full width.")
+
+(define-option status-style 'bar
+  "What sits around the text: 'bar (a status line at the bottom),
+'running-head (a quiet header above the text, like a paper's page header;
+messages pass through the bottom margin) or 'none (only the messages)."
+  '(bar running-head none))
+
+(add-hook! 'option-changed
+  (lambda (name value)
+    (case name
+      ((measure)
+       (unless (or (not value) (and (integer? value) (> value 0)))
+         (error 'measure "expected a positive integer or #f" value))
+       (%request (list 'measure value)))
+      ((status-style) (%request (list 'status-style value))))))
+
+(define (set-running-head! context segments)
+  "The running head for CONTEXT (text or dired) with status-style
+'running-head: a list of segments, as for set-status-line!."
+  (set-status-line! (string->symbol (string-append "head:" (symbol->string context))) segments '()))
+
+;; Choose fonts: 'text, 'code and 'ui each take a list of families (the
+;; first installed one is used) or 'default; 'size takes pixels.
+;;   (set-fonts! 'text '("Libertinus Serif") 'code '("Cascadia Code") 'size 18)
+(define (set-fonts! . options)
+  (define (get key default) (let ((p (memq key options))) (if p (cadr p) default)))
+  (define (families key) (let ((v (get key 'default))) (if (eq? v 'default) '(default) v)))
+  (%request (list 'fonts (families 'text) (families 'code) (families 'ui) (get 'size #f))))
+
+(define-command (toggle-measure)
+  "Switch between a centred column of 80 characters and the full width."
+  (set-option! 'measure (if (option 'measure) #f 80))
+  (message "Measure: ~a" (or (option 'measure) "full width")))

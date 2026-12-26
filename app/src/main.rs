@@ -26,7 +26,7 @@ use hubert_render::theme::Theme;
 use workspace::Workspace;
 
 /// Proportional families tried in order when --font is not given.
-const FONT_CANDIDATES: &[&str] = &[
+pub(crate) const FONT_CANDIDATES: &[&str] = &[
     "Inter",
     "Noto Sans",
     "IBM Plex Sans",
@@ -39,7 +39,7 @@ const FONT_CANDIDATES: &[&str] = &[
 ];
 
 /// Monospace families for code spans, tried in order.
-const MONO_CANDIDATES: &[&str] =
+pub(crate) const MONO_CANDIDATES: &[&str] =
     &["JetBrains Mono", "Fira Code", "Source Code Pro", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono"];
 
 struct Args {
@@ -103,7 +103,7 @@ fn parse_args() -> Result<Args, String> {
     Ok(a)
 }
 
-fn pick_font(cx: &App, wanted: Option<&str>, candidates: &[&str]) -> String {
+pub(crate) fn pick_font(cx: &App, wanted: Option<&str>, candidates: &[&str]) -> String {
     let names = cx.text_system().all_font_names();
     if let Some(w) = wanted {
         if !names.iter().any(|n| n == w) {
