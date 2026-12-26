@@ -1,22 +1,25 @@
 # Hubert
 
 A native GUI text editor in Rust with [GPUI](https://crates.io/crates/gpui),
-programmable in Guile Scheme. Proportional fonts, soft wrap by pixels, smooth
-at 4K and high refresh rates. The design is in [ARCHITECTURE.md](ARCHITECTURE.md).
+programmable in Scheme ([Chez Scheme](https://cisco.github.io/ChezScheme/)).
+Proportional fonts, soft wrap by pixels, smooth at 4K and high refresh rates.
+The design is in [ARCHITECTURE.md](ARCHITECTURE.md); the spec names Guile,
+see [DEVIATIONS.md](DEVIATIONS.md) for the switch to Chez.
 
-**Status: milestones 1 and 2 of 8** (core and view; styling). Hubert opens,
-edits and saves plain-text files with hard-coded CUA keys, highlights them
-with tree-sitter (mixed font sizes, variable line heights), browses folders
-in a text buffer like dired, and has the search commands of an Emacs
-vertico/consult setup. Guile, media, LSP and large-file mode come in later
+**Status: milestones 1 to 3 of 8** (core and view; styling; Scheme). Hubert
+opens, edits and saves plain-text files, highlights them with tree-sitter
+(mixed font sizes, variable line heights), browses folders in a text buffer
+like dired, and has the search commands of an Emacs vertico/consult setup.
+Commands and keymaps are defined in Scheme and keys match physical key
+positions. Self-documentation, media, LSP and large-file mode come in later
 milestones. Linux only (Wayland and X11).
 
 ## Build and run
 
 Everything comes from the Nix dev shell (`flake.nix`): the pinned Rust
-toolchain (`rust-toolchain.toml`), Guile 3, GStreamer, tree-sitter,
-pkg-config and the Wayland, X11 and Vulkan libraries. Nothing is installed
-globally.
+toolchain (`rust-toolchain.toml`), Chez Scheme 10 (embedded as a static
+library, `CHEZ_DIR`), GStreamer, tree-sitter, pkg-config and the Wayland, X11
+and Vulkan libraries. Nothing is installed globally.
 
 ```sh
 nix develop                      # enter the dev shell
@@ -66,7 +69,83 @@ Without `--font`, Hubert uses the first installed family of Inter, Noto Sans,
 IBM Plex Sans, Cantarell, Source Sans 3, Ubuntu, DejaVu Sans, Liberation Sans,
 FreeSans.
 
-## Keys (hard-coded until milestone 3)
+## Programming Hubert in Scheme
+
+Hubert embeds Chez Scheme on its own thread. Every command and every key
+binding is Scheme: the built-in files in [`scheme/hubert/`](scheme/hubert)
+(compiled into the binary), then `~/.config/hubert/init.scm` if it exists.
+
+```scheme
+;; ~/.config/hubert/init.scm
+(bind! global-map "Ctrl+KeyE" 'find-folder)        ; rebind a key
+(bind! global-map "Alt+KeyM KeyF KeyF" #f)          ; unbind one
+
+(define-command (open-notes)
+  "Open my notes."
+  (open-file (string-append (home-directory) "/notes.md")))
+(bind! global-map "Alt+KeyN" 'open-notes)
+
+;; A picker of your own. `pick` waits for the choice without blocking
+;; anything: the command is suspended and resumed when you press Enter.
+(define-command (open-project)
+  "Show one of my projects in the file browser."
+  (let ((dir (pick "Project"
+                   'items (map (lambda (name)
+                                 (candidate name (string-append (home-directory) "/projects/" name)))
+                               '("hubert" "website" "notes")))))
+    (when dir (open-folder dir))))
+(bind! global-map "Alt+KeyP" 'open-project)
+
+(add-hook! 'after-command (lambda (name) (log-line "ran ~a" name)))
+```
+
+Keys are named by **position**, as in the W3C `KeyboardEvent.code`
+standard: `"Ctrl+KeyZ"` is the key in the Z position of a US keyboard,
+whatever the active layout prints on it (on German QWERTZ it is labelled
+Y), so shortcuts stay in the same place on every layout. Modifiers are
+`Ctrl`, `Alt`, `Shift`, `Super`; a sequence is space-separated
+(`"Alt+KeyO KeyB"`). A key written as a single character (`"."`, `"("`,
+`"Ctrl+z"`) matches the character the key produces on the current layout
+instead. `(set-key-positions! 'layout)` makes every code name follow the
+layout's labels.
+
+Keymaps are searched in order for the focused part: text
+`(cua-map global-map)`, picker `(picker-map cua-map global-map)`, file
+browser `(dired-map cua-map global-map)`; `set-keymap-stack!` changes them.
+
+**Speed.** Every key is looked up in Rust, in a copy of the keymaps Scheme
+publishes when they change. A key bound to a built-in command (motion,
+editing, clipboard, undo, the file browser's operations) runs at once on the
+UI thread, even while Scheme is busy; Scheme hears about it afterwards for
+its hooks. A key bound to a Scheme command is sent to the Scheme thread;
+keys typed while that command runs wait and then run in order. Rendering
+never waits for Scheme. Scheme code is compiled to machine code by Chez when
+it loads (about 40 ms for the built-in files); commands over 50 ms are
+logged as slow.
+
+The main procedures (docstrings in the sources):
+
+| Procedure | Does |
+|---|---|
+| `(define-command (name) "doc" body ...)` | A command, listed in Ctrl+Shift+P |
+| `(define-keymap name)`, `(bind! km keys command)`, `(bind-all! km keys command ...)` | Keymaps |
+| `(set-keymap-stack! context keymaps)`, `(set-key-positions! 'physical/'layout)` | Lookup |
+| `(pick prompt 'items ... 'sources ... 'mode 'fuzzy ...)`, `(candidate text value [detail])`, `(read-string prompt)` | Pickers and prompts (wait for the answer) |
+| `(open-file path [line col])`, `(open-folder path [focus])`, `(goto-char pos)`, `(insert text)` | Act on the editor |
+| `(current-file)`, `(current-directory*)`, `(project-root dir)`, `(home-directory)`, `(buffer-list)` | Ask the editor |
+| `(message fmt arg ...)`, `(log-line fmt arg ...)` | Status line, stderr |
+| `(add-hook! 'after-command proc)` | Hooks |
+| `(run-command 'name)`, `(all-commands)`, `(keys-for-command 'name)` | The registry |
+
+A failing command shows its error in the status line (and on stderr); the
+editor keeps running. Set `HUBERT_SCHEME_DIR=scheme/hubert` to load the
+built-in files from disk instead of the binary, to change them without
+rebuilding, and `HUBERT_DEBUG=1` to log Scheme's start-up time and every key
+with its physical code.
+
+## Default keys
+
+These are the bindings in `scheme/hubert/*.scm`.
 
 ### Editing (CUA)
 
@@ -105,7 +184,7 @@ or a regular expression, case-insensitive unless it has a capital) or fzf
 | Ctrl+Shift+F | File contents in the project (nearest folder with `.git`), like ripgrep; every word must match. `#term#filter` searches for `term` and filters the results by `filter` | orderless |
 | Ctrl+R (file browser), Alt+M F Z | zoxide's folders, then all others | orderless |
 | Alt+O B | Open buffers | orderless |
-| Ctrl+Shift+P | Command palette (also has the portal Open dialog) | orderless |
+| Ctrl+Shift+P | Command palette: every command with its docstring and key | orderless |
 
 The Emacs `M-m f` leader works too: Alt+M F R (recent), F G (project
 search), F L (lines), F D (folders), F F (Open dialog). Alt+O Alt+J opens
@@ -145,12 +224,15 @@ so trashing it is a rename rather than a copy to your home drive.
 |---|---|
 | `core/` | `hubert-core`: buffers on helix-core (rope, selection set, transactions, undo history), line-edit tracking, atomic file IO, faces and styled ranges, the tree-sitter worker |
 | `render/` | `hubert-render`: the layout engine (styled runs, mixed font sizes, pixel tab stops, pixel soft wrap, hit-testing by x, height index, line cache, viewport-only layout), the theme and the GPUI editor element |
-| `guile-sys/`, `guile/` | Placeholders for the libguile bindings and the Rust–Guile boundary (milestone 3) |
-| `app/` | The `hubert` binary (window, buffers, status line, file commands, pickers and search sources, file browser, scroll benchmark) and `hubert-gen-text` |
-| `scheme/` | Guile modules (empty until milestone 3) |
+| `chez-sys/` | `hubert-chez-sys`: Chez Scheme's static kernel, a C shim over `scheme.h`, the boot files embedded in the binary |
+| `chez/` | `hubert-chez`: the safe boundary (boot, guarded calls, plain data both ways) and the Chez-vs-Guile spike (`examples/spike.rs`) |
+| `app/` | The `hubert` binary (window, buffers, status line, key dispatcher, Scheme thread, file commands, pickers and search sources, file browser, scroll benchmark) and `hubert-gen-text` |
+| `scheme/hubert/` | The built-in Scheme: runtime and event loop, built-in commands and default keymaps, searches, file browser |
+| `vendor/gpui_platform_linux/` | GPUI's Linux backend 0.3.0 with a small patch that exposes physical key codes (`vendor/README.md`) |
 | `bench/` | Scroll benchmark script and recorded results |
 
-Pinned dependencies: `gpui = "=0.3.0"` and `gpui_platform = "=0.3.0"`,
+Pinned dependencies: `gpui = "=0.3.0"`, `gpui_platform = "=0.3.0"` and the
+patched `gpui_platform_linux` 0.3.0, Chez Scheme 10.4.1 from nixpkgs,
 `helix-core` from git tag `25.07.1`, Rust 1.100.1, nixpkgs via `flake.lock`.
 
 ## How the view works

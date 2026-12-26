@@ -1,14 +1,15 @@
 # Deviations from ARCHITECTURE.md
 
-Where milestones 1 and 2 differ from the spec, and why, plus the additions
+Where milestones 1 to 3 differ from the spec, and why, plus the additions
 requested beyond it. Items that are simply scheduled for later milestones
-are listed at the end.
+are listed at the end. The largest one: **the extension language is Chez
+Scheme, not Guile** (item 31).
 
 ## Build and tooling
 
 1. **Dev shell is a Nix flake, not `guix shell -m manifest.scm`.** The
    development machine runs NixOS without Guix. `flake.nix` provides Rust,
-   Guile 3, GStreamer, tree-sitter, pkg-config and the Wayland, X11 and
+   Chez Scheme, GStreamer, tree-sitter, pkg-config and the Wayland, X11 and
    Vulkan libraries. `manifest.scm` exists with the equivalent package list
    but has not been tested.
 2. **CI runs in the Nix dev shell, not inside `guix shell`**
@@ -20,17 +21,18 @@ are listed at the end.
    `gpui_platform`, pinned to `=0.3.0` like `gpui`. Rendering goes through
    wgpu (Vulkan).
 5. **No Guix package yet.** The spec's Guix package (binary, compiled
-   Scheme modules, grammars) has nothing to package until there are Scheme
-   modules and grammars.
+   Scheme modules, grammars) is not written. The Scheme files are compiled
+   into the binary (item 38), so a package would only need the binary and
+   the grammars.
 
 ## Text core
 
 6. **Only UTF-8 files (with or without BOM).** Other encodings are refused
    with an error instead of being guessed, so saving can never corrupt a
    file. Encoding detection is in the spec's Services section.
-7. **The core runs on the main thread.** The spec's separate core thread,
-   Guile thread and queues arrive with the Guile embedding (milestone 3).
-   What already holds: buffers publish immutable snapshots
+7. **The core runs on the main thread.** There is no separate core thread:
+   buffers live in the UI thread's GPUI entities, and the Scheme thread's
+   requests are applied there (item 33). What holds: buffers publish immutable snapshots
    (`Buffer::snapshot`), file reads and writes run on background threads,
    tree-sitter parses on its own worker thread, and the UI never waits on
    disk or the parser.
@@ -47,9 +49,10 @@ are listed at the end.
 10. **Left-to-right text only.** Wrapping and hit-testing assume glyph x
     grows with the byte offset. Right-to-left and bidirectional text render,
     but cursor placement in them is wrong.
-11. **Fonts and faces are defined in Rust.** The spec defines faces in
-    Guile; until milestone 3 a built-in light theme (`render/src/theme.rs`)
-    does. The default face uses `--font` or the first installed of a list of
+11. **Fonts and faces are still defined in Rust.** The spec defines faces
+    in Scheme; a built-in light theme (`render/src/theme.rs`) does so far.
+    Milestone 3 moved commands and keymaps, as its description says; faces,
+    options and modes are not in Scheme yet. The default face uses `--font` or the first installed of a list of
     sans-serif families, code spans the first installed monospace family.
     Row height is 1.45× the font size of the tallest piece in the row.
 12. **"Behind its own trait".** The risk table says to keep the editor
@@ -59,10 +62,14 @@ are listed at the end.
 
 ## Input
 
-13. **Keys are matched through GPUI's layout-dependent keystrokes.**
-    Physical key positions need the GPUI patch planned for milestone 3, so
-    Ctrl+Z is currently the key labelled Z on the active layout.
-14. **CUA keys beyond the spec's list.** The spec names Ctrl+C/V/X/Z and
+13. **The physical key travels beside GPUI's key event, not in it.** The
+    spec patches GPUI's Linux backend to pass the xkb keycode with every key
+    event. GPUI's `Keystroke` has no field for it and adding one means
+    patching `gpui` itself, so the vendored `gpui_platform_linux`
+    (`vendor/`) stores the keycode of the event being built and Hubert reads
+    it while dispatching that event. The patch is ten lines.
+14. **CUA keys beyond the spec's list** (now bindings in
+    `scheme/hubert/keys.scm`). The spec names Ctrl+C/V/X/Z and
     Shift+arrows. Hubert also binds the other usual CUA keys: Ctrl+Y and
     Ctrl+Shift+Z (redo), Ctrl+A, Ctrl+Left/Right, Ctrl+Home/End,
     Ctrl+Insert, Shift+Insert, Shift+Delete, Tab, Ctrl+S, Ctrl+Shift+S,
@@ -118,11 +125,11 @@ are listed at the end.
 The user asked for a file browser as a text buffer (like dired) and the
 search commands of their Emacs setup (vertico, orderless, consult,
 consult-dir, zoxide, fzf). The spec lists project search under Services
-(milestone 6) and has no file browser. Like the CUA keys, all of it is
-hard-coded in Rust until milestone 3 moves commands and keymaps into
-Scheme; the parts that stay in Rust (matching, directory walks, content
-search, file operations) are the primitives those Scheme commands will
-call.
+(milestone 6) and has no file browser. Since milestone 3 the searches are
+Scheme commands (`scheme/hubert/search.scm`) that open pickers over
+candidate sources in Rust (matching, directory walks, content search,
+zoxide), and the file browser's keys are a Scheme keymap over built-in
+commands in Rust (listing, marks, file operations; `files.scm`).
 
 25. **fzf matching runs in process** with nucleo (the matcher helix uses)
     instead of piping candidates through the `fzf` binary. It accepts
@@ -157,39 +164,106 @@ call.
     (no split windows yet), and the dispatch menu on `?` (the command
     palette lists the commands instead).
 
-## Planned deviations (decided, not yet built)
+## Scheme (milestone 3)
 
-19. **Keys bound to built-in commands skip the Guile thread (milestone 3).**
-    The spec sends every key event through the Guile dispatcher. Then a
-    package that keeps the Guile thread busy (a hook, a timer, an LSP
-    handler, a slow fiber) delays typing even though rendering keeps
-    going. Instead:
-    - Guile still owns keymaps. Whenever the keymap stack or the editor
-      state layer changes, it publishes a read-only copy to Rust.
-    - Rust looks every key up in that copy, including prefix sequences.
-      Typed text from the input method goes the same way.
-    - When the key resolves to a built-in Rust primitive (insert text,
-      cursor motion, selection, delete, undo, clipboard), the core thread
-      runs it directly. Guile is told afterwards, so its after-edit and
-      after-command hooks still run, asynchronously.
-    - When the key resolves to a Scheme command, or the copy is stale, the
-      event goes into the Guile queue as the spec describes.
-    - Keys keep their order. While an earlier key event is still waiting
-      in the Guile queue or its command is running, later keys queue
-      behind it rather than overtaking it. A key can therefore only be
-      delayed by a command the user invoked, never by background Scheme
-      work.
-    - Rebinding a key to a Scheme command, or attaching a synchronous hook
-      to it, sends that key through Guile again. Nothing is lost in
-      programmability.
-    - Test: typing stays within one frame while Scheme runs a busy loop in
-      a fiber or a timer.
+31. **Chez Scheme instead of Guile.** The user chose Chez on 2026-12-26
+    because they plan to write much of Hubert's logic in Scheme (the file
+    browser, the keymaps) and want it to stay fast. A spike measured the
+    same Scheme code in both (`bench/results/2026-12-26-chez-vs-guile.txt`):
+    logic written in Scheme (loops, comparisons, calls) ran 3–5 times
+    faster in Chez (natural sort of 10,000 names 19 ms against 82–93 ms;
+    fib 27 1.9 ms against 5.4 ms); string building ran the same. Chez is
+    embedded from nixpkgs as a static library with its boot files compiled
+    into the binary. What changes with it:
+    - `guile-sys/` and `guile/` became `chez-sys/` and `chez/`.
+    - Chez's collector moves objects, so Rust never holds a Scheme object
+      across a call: data crosses as copies (item 32), and the two Scheme
+      procedures Rust calls are locked.
+    - Guile Fibers and Guile's delimited continuations are replaced by
+      Chez's continuations (item 37).
+    - The spec's Geiser-compatible REPL server (milestone 4) will need its
+      own implementation; Geiser supports Chez.
+    - `manifest.scm` lists Chez instead of Guile (still untested).
+32. **A generic boundary of plain data.** The spec registers one Guile
+    primitive per operation (`scm_c_define_gsubr`). Hubert's Scheme talks to
+    Rust through five foreign procedures: `%request` (do something; returns
+    at once, applied in order), `%query` (answer something), `%next-event`,
+    `%set-keymaps` and `%log`. Requests, queries and events are plain data
+    (lists, strings, numbers, symbols), copied both ways, e.g.
+    `(open "/path" 12 0)` or `(picker 7 ((prompt . "File") ...))`. Adding a
+    primitive means a new request name, not a new C function. Procedures
+    never cross: a picker's preview procedure stays in a Scheme table and
+    Rust refers to it by id. Bindings are a hand-written C shim over
+    `scheme.h`'s macros (60 lines) rather than bindgen output.
+33. **Scheme asks the UI thread; there are no snapshots for it yet.** The
+    spec answers snapshot reads directly. Hubert's queries go to the UI
+    thread, which answers between frames: 10–16 µs per query while idle
+    (measured with 1,000 queries), up to the length of a frame while it
+    paints. The answer always reflects every request sent before, so a
+    command that edits and then reads sees its edit. Bulk queries (a whole
+    listing, every buffer) keep the count low.
+34. **Requests are applied by the UI thread** (follows from item 7). The
+    UI thread never waits for Scheme; a Scheme query waits for the UI
+    thread.
+35. **Key names, layout-aware keys and virtual keyboards.**
+    - A binding written as one character (`"."`, `"Ctrl+z"`) matches the
+      produced character; when a key matches both a character binding and
+      a position binding in the same keymap, the character binding wins,
+      as it is the explicit opt-in.
+    - Named keys (Enter, Escape, arrows, F-keys, Tab, Backspace) are taken
+      from the key's name, not its keycode, and a keycode is used only if
+      it is a character position on a character key. Virtual keyboards such
+      as wtype (used for dictation) make up their own keycodes; without this
+      rule a dictated "a" could arrive as Enter.
+    - Addition: `(set-key-positions! 'layout)` makes code names follow the
+      layout's labels (Ctrl+KeyZ = the key labelled Z), for anyone who
+      prefers that over the spec's positions.
+36. **Keymap contexts.** The spec stacks minor-mode, major-mode,
+    editor-state and global keymaps. Hubert has no modes yet, so each part
+    of the window has a stack: text `(cua-map global-map)`, picker
+    `(picker-map cua-map global-map)`, file browser
+    `(dired-map cua-map global-map)`, renaming
+    `(dired-rename-map cua-map global-map)`. Prefix sequences have no
+    timeout (as in Emacs); an unbound sequence says so in the status line.
+37. **Waiting commands suspend with continuations, not Fibers.** A command
+    that waits (`pick`, `read-string`) stores the rest of itself as a
+    continuation and returns to the event loop; the editor's answer resumes
+    it. Fibers for background work (timers, LSP) do not exist yet.
+38. **The built-in Scheme files are compiled into the binary** and compiled
+    by Chez when they load (about 40 ms, plus 50–60 ms to boot Chez), on the
+    Scheme thread while the window opens. Keys typed before that wait in the
+    queue. There is no cache of compiled files (`.so`) yet.
+39. **Only part of the extension layer exists.** Built: commands with
+    docstrings, built-in commands, keymaps, the `after-command` hook,
+    pickers and prompts, error reporting, slow-command logging (over 50 ms,
+    to stderr). Not yet: options (`define-option`), major and minor modes,
+    the other hooks (edit, open, save, mode change, focus, idle), packages
+    from a user directory beyond `init.scm`, SRFI-64 tests (the Scheme is
+    tested from Rust: `script::tests` drives the real Scheme thread). The
+    file browser's listing and file operations are still Rust built-ins
+    that Scheme binds; Scheme can be given its own listing primitives when
+    the browser moves.
+19. **Keys bound to built-in commands skip the Scheme thread.** Decided
+    before milestone 3, now built (`app/src/keys.rs`,
+    `Workspace::on_keystroke`). The spec sends every key event through the
+    Scheme dispatcher; then anything that keeps the Scheme thread busy
+    delays typing. Instead Scheme publishes its keymaps to Rust whenever
+    they change, Rust looks every key up there, and a key bound to a
+    built-in runs at once; Scheme is told afterwards (`builtin-ran`) so its
+    hooks run. A key bound to a Scheme command goes to the Scheme thread,
+    and keys typed meanwhile queue behind it, so they keep their order:
+    a key can only be delayed by a command the user invoked. Rebinding a
+    key to a Scheme command sends it through Scheme. Checked by hand in the
+    headless session: with an after-command hook busy for 300 ms per key,
+    five Down presses moved the cursor within 150 ms while Scheme needed
+    1.5 s; a Scheme command busy for 1 s followed by a typed letter
+    inserted its text first, then the letter.
 
 ## Scheduled for later milestones (not deviations)
 
-- Guile embedding, the C interface, keymaps in Scheme, physical keys
-  (milestone 3); `guile-sys/`, `guile/` and `scheme/` are placeholders.
-- Golden-image rendering tests and SRFI-64 Scheme tests.
+- Faces, options and modes in Scheme (item 39); the REPL server and the
+  describe commands (milestone 4).
+- Golden-image rendering tests and Scheme-side tests.
 - Commands for adding cursors (Ctrl+D, add cursor above or below, split
   selection into lines). Every command already acts on every selection
   range.
