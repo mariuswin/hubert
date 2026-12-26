@@ -98,9 +98,28 @@ the window; #f uses the full width.")
 messages pass through the bottom margin) or 'none (only the messages)."
   '(bar running-head none))
 
+(define-option fill-column 80
+  "Where hard wrap breaks lines, in characters: auto-fill while typing and
+fill-paragraph.")
+
+(define-option auto-fill '()
+  "File extensions whose lines break at fill-column while you type, e.g.
+'(\"md\" \"org\" \"txt\"). Headings, tables and code blocks are left alone.")
+
+(define (send-auto-fill!)
+  (%request (list 'auto-fill (option 'fill-column) (option 'auto-fill))))
+
 (add-hook! 'option-changed
   (lambda (name value)
     (case name
+      ((fill-column)
+       (unless (and (integer? value) (> value 0))
+         (error 'fill-column "expected a positive integer" value))
+       (send-auto-fill!))
+      ((auto-fill)
+       (unless (and (list? value) (for-all string? value))
+         (error 'auto-fill "expected a list of file extensions" value))
+       (send-auto-fill!))
       ((measure)
        (unless (or (not value) (and (integer? value) (> value 0)))
          (error 'measure "expected a positive integer or #f" value))
@@ -119,6 +138,11 @@ messages pass through the bottom margin) or 'none (only the messages)."
   (define (get key default) (let ((p (memq key options))) (if p (cadr p) default)))
   (define (families key) (let ((v (get key 'default))) (if (eq? v 'default) '(default) v)))
   (%request (list 'fonts (families 'text) (families 'code) (families 'ui) (get 'size #f))))
+
+(define-command (toggle-auto-fill)
+  "Turn hard wrap while typing on or off for Markdown, Org and text files."
+  (set-option! 'auto-fill (if (null? (option 'auto-fill)) '("md" "markdown" "org" "txt") '()))
+  (message "Auto-fill: ~a" (if (null? (option 'auto-fill)) "off" "on")))
 
 (define-command (toggle-measure)
   "Switch between a centred column of 80 characters and the full width."

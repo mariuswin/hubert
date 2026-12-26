@@ -27,13 +27,14 @@
   (set-option! 'dark-theme 'dark)
   (set-option! 'theme 'light)
   (set-option! 'measure #f)
+  (set-option! 'auto-fill '())
   (set-option! 'status-style 'bar)
   (set-option! 'picker-layout 'bottom)
   (set-option! 'picker-preview 'editor))
 
 (define-flavour (paper)
   "Like a typeset article: a serif face, a centred column of 80
-characters, a quiet running head instead of a status line, floating
+characters with hard wrap in prose files, a quiet running head instead of a status line, floating
 pickers."
   (set-fonts! 'text '("NewComputerModern" "Libertinus Serif")
               'code '("Cascadia Code" "Cascadia Mono")
@@ -43,6 +44,8 @@ pickers."
   (set-option! 'dark-theme 'paper-dark)
   (set-option! 'theme 'paper-light)
   (set-option! 'measure 80)
+  (set-option! 'fill-column 80)
+  (set-option! 'auto-fill '("md" "markdown" "org" "txt"))
   (set-option! 'status-style 'running-head)
   (set-option! 'picker-layout 'floating)
   (set-option! 'picker-preview 'window))

@@ -156,12 +156,15 @@ The main procedures (docstrings in the sources):
 **Flavours.** `(set-option! 'flavour 'paper)`, first thing in `init.scm`,
 makes Hubert look like a typeset article: New Computer Modern (or
 Libertinus) for text and Cascadia Code for code, a centred column of 80
-characters, warm paper colours (`paper-light`, `paper-dark`), a quiet
+characters with hard wrap while you type in Markdown, Org and text files,
+warm paper colours (`paper-light`, `paper-dark`), a quiet
 running head instead of a status line, floating pickers with a preview
 pane. `hubert` is the default. A flavour only sets options, so settings
 after it win; the plan for the paper flavour is in [PAPER.md](PAPER.md).
 The pieces work alone too: `(set-option! 'measure 80)` (Ctrl+Shift+P
-`toggle-measure`), `(set-option! 'status-style 'running-head)` (or `'bar`,
+`toggle-measure`), `(set-option! 'auto-fill '("md" "org" "txt"))` with
+`(set-option! 'fill-column 72)` (Ctrl+Shift+P `toggle-auto-fill`; Alt+Q
+`fill-paragraph` refills a paragraph anywhere), `(set-option! 'status-style 'running-head)` (or `'bar`,
 `'none`), `(set-fonts! 'text '("Libertinus Serif") 'code '("Cascadia Code")
 'size 18)`, `(set-running-head! 'text '((name modified)))`.
 
@@ -218,6 +221,7 @@ These are the bindings in `scheme/hubert/*.scm`.
 | Ctrl+A | Select all |
 | Ctrl+C, Ctrl+X, Ctrl+V (also Ctrl+Insert, Shift+Delete, Shift+Insert) | Copy, cut, paste |
 | Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y | Undo; redo (typing is grouped into one undo step) |
+| Alt+Q | Refill the paragraph at the fill column (`fill-paragraph`) |
 | Backspace, Delete, Enter, Tab | Edit |
 | Ctrl+S, Ctrl+Shift+S | Save, save as (portal file dialog) |
 | Ctrl+W | Close the buffer (asks before discarding unsaved changes) |

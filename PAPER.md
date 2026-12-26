@@ -38,12 +38,21 @@ so any flavour can use it.
    (warm paper, near-black ink, quiet syntax colours, headings in the ink
    colour at 1.35, 1.18, 1.06× size); `set-fonts!` chooses text, code and
    UI families at run time.
-4. **Hard wrap.** `fill-paragraph` and auto-fill at `measure` characters
-   in prose modes (Markdown, Org, plain text): Rust primitive that refills
-   a range (by character count, keeping list and quote prefixes), Scheme
-   decides when (after a space typed past the measure). A line filled at
-   80 characters fits an 80-character column in a proportional face,
-   because prose is narrower on average than "0".
+4. **Hard wrap** — done. Auto-fill breaks lines at `fill-column` (80) as
+   you type, in the file types listed in the `auto-fill` option (the paper
+   flavour lists md, markdown, org, txt); Alt+Q `fill-paragraph` refills
+   the paragraph around the cursor. By character count; a list item
+   continues with a hanging indent, a quote repeats its `>`. Headings,
+   tables, Org keywords and code blocks are never filled. An edit inside
+   a paragraph reflows it downwards like a word processor: the words that
+   no longer fit move to the start of the next line of the paragraph.
+   Lines are never joined by deleting, so deliberate line breaks stay
+   (Alt+Q joins). The break runs in Rust on every keystroke, as part of
+   the typing undo step, rather than in Scheme as first planned: a round
+   trip per key would let typed keys queue behind it. Scheme decides where
+   it is on and at which column. A line filled at 80 characters fits an
+   80-character column in a proportional face, because prose is narrower
+   on average than "0".
 5. **Hidden markup.** A layout primitive to hide or replace ranges
    (zero-width or substituted runs, skipped by the cursor), and per-mode
    rules in Scheme: emphasis markers, heading marks, link targets, list
@@ -189,7 +198,7 @@ list or a marker), and whether tags follow symlinks.
 ## Order
 
 1. Page: column, running head, paper themes and fonts — done.
-2. Hard wrap (auto-fill).
+2. Hard wrap (auto-fill) — done.
 3. Hidden markup.
 4. Inline and block objects (spec milestone 5), then math with Typst.
 5. Virtual folders: the provider API and one browser for folders and

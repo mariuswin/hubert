@@ -9,6 +9,7 @@
 //! character positions through [`Buffer::set_heads`].
 
 mod buffer;
+pub mod fill;
 pub mod io;
 pub mod style;
 pub mod syntax;

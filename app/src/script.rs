@@ -402,6 +402,9 @@ mod tests {
         let v = next(&answer);
         assert_eq!((head(&v), &v.items()[1]), ("theme", &Value::str("paper-light")));
         assert_eq!(next(&answer), Value::List(vec![Value::sym("measure"), Value::Int(80)]));
+        assert_eq!(next(&answer), Value::List(vec![Value::sym("auto-fill"), Value::Int(80), Value::Nil]));
+        let prose = Value::List(["md", "markdown", "org", "txt"].into_iter().map(Value::str).collect());
+        assert_eq!(next(&answer), Value::List(vec![Value::sym("auto-fill"), Value::Int(80), prose]));
         assert_eq!(next(&answer), Value::List(vec![Value::sym("status-style"), Value::sym("running-head")]));
         assert_eq!(head(&next(&answer)), "done");
 

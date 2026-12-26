@@ -12,9 +12,10 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent, ShapedLine, Task, UTF16Selection, Window, actions, div, point,
     prelude::*, px, size,
 };
+use hubert_core::fill::{self, Syntax};
 use hubert_core::style::{OWNER_SYNTAX, StyledRange};
 use hubert_core::syntax::{SyntaxEvent, SyntaxWorker};
-use hubert_core::{Buffer, EditKind, Rope};
+use hubert_core::{Buffer, EditKind, Rope, Selection};
 
 use crate::element::EditorElement;
 use crate::gpui_shaper::{GpuiShaper, StyleTable};
@@ -58,6 +59,7 @@ actions!(
         Paste,
         Undo,
         Redo,
+        FillParagraph,
     ]
 );
 
@@ -137,6 +139,8 @@ pub struct Editor {
     /// Text column width in characters (the width of "0" in the default
     /// face), centred in the element; None uses the full width.
     pub measure: Option<usize>,
+    /// Hard wrap while typing: (fill column in characters, markup).
+    pub auto_fill: Option<(usize, Syntax)>,
     /// Width of "0" for the style key it was measured with.
     pub(crate) zero_width: Option<(u64, f32)>,
     /// Language of the buffer, once the syntax worker found one.
@@ -177,6 +181,7 @@ impl Editor {
             paint_background: true,
             highlighting: true,
             measure: None,
+            auto_fill: None,
             zero_width: None,
             language: None,
             syntax: None,
@@ -335,6 +340,98 @@ impl Editor {
         self.marked = None;
         self.moved(cx);
         cx.emit(EditorEvent::Edited);
+    }
+
+    // ----- hard wrap -------------------------------------------------------
+
+    /// Hard wrap while typing, as part of the typing undo step (single
+    /// cursor only). A line longer than the fill column breaks at its last
+    /// space that fits; if the break is after the cursor (an edit inside a
+    /// paragraph), the overflow joins the next line of the paragraph, and
+    /// that line is checked in turn. Lines are never joined otherwise, so
+    /// deliberate line breaks stay.
+    fn auto_fill_line(&mut self) {
+        let Some((width, syntax)) = self.auto_fill else { return };
+        if self.buffer.selection().len() != 1 {
+            return;
+        }
+        let line_of =
+            |text: &Rope, n: usize| -> String { text.line(n).chars().filter(|c| *c != '\n' && *c != '\r').collect() };
+        let mut n = self.buffer.text().char_to_line(self.buffer.selection().primary().head);
+        let lines: Vec<String> = self.buffer.text().lines().take(n).map(|l| l.to_string()).collect();
+        if fill::in_code_block(lines.iter().map(String::as_str), n, syntax) {
+            return;
+        }
+        for _ in 0..256 {
+            let text = self.buffer.text();
+            let cursor = self.buffer.selection().primary().head;
+            let start = text.line_to_char(n);
+            let line = line_of(text, n);
+            let Some((from, to, cont)) = fill::break_line(&line, width, syntax) else { return };
+            let ins = format!("\n{cont}");
+            self.buffer.replace_range(start + from, start + to, &ins, EditKind::Insert);
+            if start + to <= cursor {
+                let cursor = cursor + ins.chars().count() - (to - from);
+                self.buffer.set_selection(Selection::point(cursor));
+                n += 1;
+                continue;
+            }
+            let cursor = cursor.min(start + from); // it may sit in the replaced spaces
+            self.buffer.set_selection(Selection::point(cursor));
+            // The overflow (now line n + 1) runs on into the next line if
+            // that continues the paragraph.
+            let text = self.buffer.text();
+            if n + 2 < text.len_lines() {
+                let next = line_of(text, n + 2);
+                if let fill::LineKind::Text { first, item: false, .. } = fill::classify(&next, syntax) {
+                    let end = text.line_to_char(n + 1) + line_of(text, n + 1).chars().count();
+                    let resume = text.line_to_char(n + 2) + first;
+                    self.buffer.replace_range(end, resume, " ", EditKind::Insert);
+                    self.buffer.set_selection(Selection::point(cursor));
+                }
+            }
+            n += 1;
+        }
+    }
+
+    /// Refills the paragraph around the cursor at the fill column (80 when
+    /// auto-fill is off). Returns false if the cursor is not in fillable
+    /// text.
+    pub fn fill_paragraph(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.buffer.is_read_only() {
+            return false;
+        }
+        let (width, syntax) = self.auto_fill.unwrap_or((80, Syntax::Text));
+        let text = self.buffer.text();
+        let cursor = self.buffer.selection().primary().head;
+        let n = text.char_to_line(cursor);
+        let owned: Vec<String> =
+            text.lines().map(|l| l.chars().filter(|c| *c != '\n' && *c != '\r').collect()).collect();
+        let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let Some((first, last)) = fill::paragraph_at(&lines, n, syntax) else { return false };
+        let from = text.line_to_char(first);
+        let to = from + lines[first..=last].iter().map(|l| l.chars().count()).sum::<usize>() + (last - first);
+        // The cursor stays after the same number of non-blank chars.
+        let solid = text.slice(from..cursor.max(from)).chars().filter(|c| !c.is_whitespace()).count();
+        let filled = fill::fill_lines(&lines[first..=last], width, syntax).join("\n");
+        if text.slice(from..to) == filled.as_str() {
+            return true;
+        }
+        let mut seen = 0;
+        let mut offset = filled.chars().count();
+        for (i, c) in filled.chars().enumerate() {
+            if seen == solid {
+                offset = i;
+                break;
+            }
+            if !c.is_whitespace() {
+                seen += 1;
+            }
+        }
+        self.buffer.replace_range(from, to, &filled, EditKind::Other);
+        self.buffer.set_selection(Selection::point(from + offset));
+        self.edited(cx);
+        true
     }
 
     fn restart_blink(&mut self, cx: &mut Context<Self>) {
@@ -682,6 +779,9 @@ impl gpui::EntityInputHandler for Editor {
             Some(r) => self.buffer.replace_range(r.start, r.end, text, EditKind::Insert),
             None => self.buffer.insert_text(text),
         }
+        if !text.contains('\n') {
+            self.auto_fill_line();
+        }
         self.edited(cx);
     }
 
@@ -777,6 +877,9 @@ impl Render for Editor {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(|e: &mut Editor, _: &FillParagraph, _, cx| {
+                e.fill_paragraph(cx);
+            }))
             .on_action(cx.listener(|e: &mut Editor, a: &InsertText, window, cx| {
                 gpui::EntityInputHandler::replace_text_in_range(e, None, &a.0, window, cx)
             }))
