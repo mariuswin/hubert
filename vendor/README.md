@@ -18,3 +18,9 @@ code belongs to the event being handled.
 To update: copy the new release from `~/.cargo/registry/src/*/`, apply the
 patch (`patch -p1` from inside the crate, adjusting paths), bump the pinned
 versions.
+
+## mitex specs (Typst files)
+
+`vendor/mitex/`: the Typst definitions LaTeX formulas need after the
+`mitex` crate converts them, from `@preview/mitex:0.2.4` (Apache-2.0), with
+its GPL-3.0 `xarrow` import replaced. See `vendor/mitex/README.md`.

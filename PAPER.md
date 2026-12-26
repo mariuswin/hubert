@@ -74,12 +74,15 @@ so any flavour can use it.
    GIF, WebP, BMP, SVG), decoded on worker threads; until then the link
    shows. A line holding only a picture link takes no height; under the
    cursor its source shows above the picture.
-6. **Math.** `$…$` inline and `$$…$$` as a block, rendered by the Typst
-   library on a background thread, cached by source and colour, ink in the
-   theme's colour; LaTeX (`\(…\)`, `\[…\]`, or `$…$` with backslashes) goes
-   through mitex first. The cursor on a formula shows its source. Needs the
-   inline and block objects of the spec's milestone 5, which come first.
-   Cost: binary size and build time, and Typst's math fonts.
+6. **Math** — done. `$…$` sits in the line on the text's baseline;
+   `$$…$$` and `\[…\]` on a line of their own (also over several lines)
+   are displayed, centred. Typst math by default; LaTeX (`\(…\)`, `\[…\]`,
+   or any formula with a backslash) is converted by mitex first. Rendered
+   by the Typst library on the object workers (a few milliseconds each),
+   cached by source, size, colour and scale, in the theme's ink colour,
+   with Typst's bundled New Computer Modern Math. A formula that does not
+   compile shows its source. The lines of a formula with the cursor show
+   their source, and nothing is compiled while you type in it.
 
 Smaller points to settle on the way: code files in the paper flavour
 (probably set in the code face as a whole), the picker's sizes with serif
@@ -218,7 +221,7 @@ list or a marker), and whether tags follow symlinks.
 2. Hard wrap (auto-fill) — done.
 3. Hidden markup — done.
 4. Inline and block objects (spec milestone 5) — done, with pictures;
-   then math with Typst.
+   math with Typst — done.
 5. Virtual folders: the provider API and one browser for folders and
    pickers; `commands:/`, `folders:/`, `search:/`.
 6. Names, tags and attributes: the index, the search syntax, `tags:/`,

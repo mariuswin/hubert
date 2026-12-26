@@ -3,8 +3,10 @@
 //! Everything here runs on a worker thread and returns straight-alpha
 //! RGBA pixels; nothing knows about GPUI.
 
+mod math;
 mod picture;
 
+pub use math::formula;
 pub use picture::picture;
 
 /// Pixels: `width` x `height`, straight-alpha RGBA, and for objects that

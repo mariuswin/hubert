@@ -379,7 +379,7 @@ impl TextShaper for GpuiShaper<'_> {
                 style.runs.hash(&mut h);
                 style.key = h.finish() | 1;
             }
-            if !displays.is_empty() || !blocks.is_empty() {
+            if !displays.is_empty() || !blocks.is_empty() || collapse {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 style.key.hash(&mut h);
                 for d in &displays {

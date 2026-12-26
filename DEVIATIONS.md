@@ -354,6 +354,16 @@ consult style), and the file browser's logic in Scheme, with commands.
     and what cursor motion walks over. No `add-block-image!` from Scheme
     yet: pictures come from the markup rules' `image` action.
 
+49. **Formulas: Typst as a library, LaTeX through mitex** (paper flavour,
+    PAPER.md). Not in the spec. `hubert-media` compiles each formula as a
+    Typst page that fits it, with Typst's bundled fonts only (New Computer
+    Modern Math), on the object workers; every worker keeps its own Typst
+    world. LaTeX is converted by the `mitex` crate; the Typst definitions
+    its output needs are vendored from `@preview/mitex` (Apache-2.0) with
+    its GPL-3.0 `xarrow` import replaced (`vendor/mitex/README.md`).
+    Cost: a clean release build takes about four minutes longer, and the
+    binary grows by the bundled fonts.
+
 ## Scheduled for later milestones (not deviations)
 
 - Modes in Scheme (item 39), faces of its own (item 11); the REPL server and the

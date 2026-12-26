@@ -10,7 +10,9 @@ pub fn store() -> ObjectStore {
     let renderer: Renderer = Arc::new(|key: &ObjectKey| {
         let p = match key {
             ObjectKey::Image { path, scale } => hubert_media::picture(path, *scale as f32 / 100.0)?,
-            ObjectKey::Math { .. } => return Err("formulas are not rendered yet".into()),
+            ObjectKey::Math { source, display, latex, size, color, scale } => {
+                hubert_media::formula(source, *display, *latex, *size as f32 / 100.0, *color, *scale as f32 / 100.0)?
+            }
         };
         Ok(Rendered { width: p.width, height: p.height, rgba: p.rgba, baseline: p.baseline })
     });

@@ -185,6 +185,12 @@ Org as they read: emphasis, heading and link markup hidden, bullets as
 below their line, centred and scaled to the text width. The lines with a
 cursor show their source; Ctrl+Shift+P `reload-pictures` after a picture
 changed on disk.
+
+Formulas render with Typst: `$pi r^2$` in the line, `$$ … $$` displayed
+(also over several lines). LaTeX works too, converted by mitex:
+`$\frac{a}{b}$`, `\(…\)`, `\[…\]` (a formula with a backslash counts as
+LaTeX). They use Typst's New Computer Modern Math in the text colour; one
+that does not compile shows its source.
 The rules are Scheme data in `markup.scm`: a regular expression with an
 action per group (`hide`, a replacement string, `(face "markup.bold")`,
 `math`, `image`, ...); `(add-markup-rule! 'markdown (markup-rule
