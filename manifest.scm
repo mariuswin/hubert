@@ -9,9 +9,9 @@
 (specifications->manifest
  '("rust" "rust:cargo" "rust:tools"
    "gcc-toolchain" "pkg-config" "cmake" "clang" "python"
-   ;; Extension language: Chez Scheme, embedded (set CHEZ_DIR to the
-   ;; folder with libkernel.a, scheme.h and the boot files)
-   "chez-scheme" "zlib" "lz4" "ncurses"
+   ;; Extension language: Guile, embedded (libguile through pkg-config;
+   ;; guild compiles the built-in Scheme at build time)
+   "guile"
    ;; Video (milestone 7) and syntax (milestone 2)
    "gstreamer" "gst-plugins-base" "tree-sitter"
    ;; GPUI on Linux: Wayland, X11, Vulkan, fonts

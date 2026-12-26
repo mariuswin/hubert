@@ -2,14 +2,13 @@
 
 Where milestones 1 to 3 differ from the spec, and why, plus the additions
 requested beyond it. Items that are simply scheduled for later milestones
-are listed at the end. The largest one: **the extension language is Chez
-Scheme, not Guile** (item 31).
+are listed at the end.
 
 ## Build and tooling
 
 1. **Dev shell is a Nix flake, not `guix shell -m manifest.scm`.** The
    development machine runs NixOS without Guix. `flake.nix` provides Rust,
-   Chez Scheme, GStreamer, tree-sitter, pkg-config and the Wayland, X11 and
+   Guile, GStreamer, tree-sitter, pkg-config and the Wayland, X11 and
    Vulkan libraries. `manifest.scm` exists with the equivalent package list
    but has not been tested.
 2. **CI runs in the Nix dev shell, not inside `guix shell`**
@@ -168,27 +167,30 @@ zoxide), and the file browser's commands are Scheme over a Rust view
 
 ## Scheme (milestone 3)
 
-31. **Chez Scheme instead of Guile.** The user chose Chez on 2026-12-26
-    because they plan to write much of Hubert's logic in Scheme (the file
-    browser, the keymaps) and want it to stay fast. A spike measured the
-    same Scheme code in both (`bench/results/2026-12-26-chez-vs-guile.txt`):
-    logic written in Scheme (loops, comparisons, calls) ran 3–5 times
+31. **Guile 3, as in the spec, after a detour through Chez Scheme.** On
+    2026-12-26 the user first chose Chez for speed: a spike measured the
+    same Scheme code in both (`bench/results/2026-12-26-chez-vs-guile.txt`),
+    and logic written in Scheme (loops, comparisons, calls) ran 3–5 times
     faster in Chez (natural sort of 10,000 names 19 ms against 82–93 ms;
-    fib 27 1.9 ms against 5.4 ms); string building ran the same. Chez is
-    embedded from nixpkgs as a static library with its boot files compiled
-    into the binary. What changes with it:
-    - `guile-sys/` and `guile/` became `chez-sys/` and `chez/`.
-    - Chez's collector moves objects, so Rust never holds a Scheme object
-      across a call: data crosses as copies (item 32), and the two Scheme
-      procedures Rust calls are locked.
-    - Guile Fibers and Guile's delimited continuations are replaced by
-      Chez's continuations (item 37).
-    - The spec's Geiser-compatible REPL server (milestone 4) will need its
-      own implementation; Geiser supports Chez.
-    - `manifest.scm` lists Chez instead of Guile (still untested).
+    fib 27 1.9 ms against 5.4 ms); string building ran the same. Later that
+    day they switched to Guile 3 as the spec says, accepting the slower
+    Scheme logic. What remains from the Chez version:
+    - Data still crosses as copies (item 32), not as Scheme objects.
+      Guile's collector does not move objects and scans the Scheme
+      thread's stack, so Rust may keep a Scheme procedure if it protects it
+      (`Runtime::procedure`).
+    - libguile is linked as the shared library from nixpkgs
+      (`guile-sys/`, found with pkg-config); the dev shell puts it on
+      `LD_LIBRARY_PATH`, as for GPUI's libraries.
+    - All of Hubert's Scheme, `init.scm` included, runs in the
+      `(guile-user)` module with the R6RS hashtables, records, sorting and
+      list procedures imported; `format` returns a string when called
+      without a port (`(format "~a" x)`) and `error` also takes an R6RS
+      `who` first.
+    - `manifest.scm` lists Guile (still untested).
 32. **A generic boundary of plain data.** The spec registers one Guile
     primitive per operation (`scm_c_define_gsubr`). Hubert's Scheme talks to
-    Rust through five foreign procedures: `%request` (do something; returns
+    Rust through five procedures: `%request` (do something; returns
     at once, applied in order), `%query` (answer something), `%next-event`,
     `%set-keymaps` and `%log`. Requests, queries and events are plain data
     (lists, strings, numbers, symbols), copied both ways, e.g.
@@ -196,7 +198,7 @@ zoxide), and the file browser's commands are Scheme over a Rust view
     primitive means a new request name, not a new C function. Procedures
     never cross: a picker's preview procedure stays in a Scheme table and
     Rust refers to it by id. Bindings are a hand-written C shim over
-    `scheme.h`'s macros (60 lines) rather than bindgen output.
+    `libguile.h`'s macros (70 lines) rather than bindgen output.
 33. **Scheme asks the UI thread; there are no snapshots for it yet.** The
     spec answers snapshot reads directly. Hubert's queries go to the UI
     thread, which answers between frames: 10–16 µs per query while idle
@@ -227,14 +229,19 @@ zoxide), and the file browser's commands are Scheme over a Rust view
     `(dired-map cua-map global-map)`, renaming
     `(dired-rename-map cua-map global-map)`. Prefix sequences have no
     timeout (as in Emacs); an unbound sequence says so in the status line.
-37. **Waiting commands suspend with continuations, not Fibers.** A command
-    that waits (`pick`, `read-string`) stores the rest of itself as a
-    continuation and returns to the event loop; the editor's answer resumes
-    it. Fibers for background work (timers, LSP) do not exist yet.
-38. **The built-in Scheme files are compiled into the binary** and compiled
-    by Chez when they load (about 40 ms, plus 50–60 ms to boot Chez), on the
-    Scheme thread while the window opens. Keys typed before that wait in the
-    queue. There is no cache of compiled files (`.so`) yet.
+37. **Waiting commands suspend with delimited continuations, not Fibers.**
+    A command that waits (`pick`, `read-string`) aborts to a prompt around
+    the event being handled, which stores the rest of the command and
+    returns to the event loop; the editor's answer resumes it. Fibers for background work (timers, LSP) do not exist yet.
+38. **The built-in Scheme files are compiled at build time.** `app/build.rs`
+    compiles `scheme/hubert/*.scm` as one unit with `guild compile`, fails
+    the build on unbound variables and wrong argument counts, and embeds
+    the object code in the binary. At start Guile boots in about 25 ms and
+    loads it in under 10 ms, on the Scheme thread while the window opens;
+    keys typed before that wait in the queue. `init.scm` (and the files in
+    `$HUBERT_SCHEME_DIR`) are evaluated form by form, not compiled: Guile's
+    auto-compilation cache is not renewed when the macros a file uses
+    change, which would leave a stale `init.scm` after an update.
 39. **Only part of the extension layer exists.** Built: commands with
     docstrings, built-in commands, keymaps, options (item 40), the
     `after-command`, `option-changed` and `dired-visit` hooks, pickers,

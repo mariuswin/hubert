@@ -1,0 +1,9 @@
+[package]
+name = "hubert-guile"
+description = "Hubert's Rust-Scheme boundary (Guile)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hubert-guile-sys = { path = "../guile-sys" }

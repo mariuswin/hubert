@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, Task, Window, div, prelude::*};
-use hubert_chez::Value;
 use hubert_core::style::{OWNER_MODE, StyledRange};
 use hubert_core::{Buffer, Rope, Selection};
+use hubert_guile::Value;
 use hubert_render::editor::{Editor, EditorEvent, EditorStyle};
 use hubert_render::theme::Theme;
 use std::sync::Arc;

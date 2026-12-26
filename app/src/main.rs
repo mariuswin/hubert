@@ -1,4 +1,4 @@
-//! Hubert: a GUI text editor programmable in Scheme (Chez Scheme).
+//! Hubert: a GUI text editor programmable in Scheme (Guile).
 //!
 //! Rust owns the window, buffers, layout and the heavy work; Scheme, on its
 //! own thread, defines the commands and keymaps (`scheme/hubert/`).

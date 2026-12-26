@@ -1,10 +1,10 @@
 # Hubert
 
 A native GUI text editor in Rust with [GPUI](https://crates.io/crates/gpui),
-programmable in Scheme ([Chez Scheme](https://cisco.github.io/ChezScheme/)).
+programmable in Scheme ([Guile](https://www.gnu.org/software/guile/)).
 Proportional fonts, soft wrap by pixels, smooth at 4K and high refresh rates.
-The design is in [ARCHITECTURE.md](ARCHITECTURE.md); the spec names Guile,
-see [DEVIATIONS.md](DEVIATIONS.md) for the switch to Chez.
+The design is in [ARCHITECTURE.md](ARCHITECTURE.md); where Hubert differs
+from it is in [DEVIATIONS.md](DEVIATIONS.md).
 
 **Status: milestones 1 to 3 of 8** (core and view; styling; Scheme). Hubert
 opens, edits and saves plain-text files, highlights them with tree-sitter
@@ -17,8 +17,8 @@ milestones. Linux only (Wayland and X11).
 ## Build and run
 
 Everything comes from the Nix dev shell (`flake.nix`): the pinned Rust
-toolchain (`rust-toolchain.toml`), Chez Scheme 10 (embedded as a static
-library, `CHEZ_DIR`), GStreamer, tree-sitter, pkg-config and the Wayland, X11
+toolchain (`rust-toolchain.toml`), Guile 3 (embedded; `guild` compiles the
+built-in Scheme at build time), GStreamer, tree-sitter, pkg-config and the Wayland, X11
 and Vulkan libraries. Nothing is installed globally.
 
 ```sh
@@ -71,9 +71,12 @@ FreeSans.
 
 ## Programming Hubert in Scheme
 
-Hubert embeds Chez Scheme on its own thread. Every command and every key
+Hubert embeds Guile 3 on its own thread. Every command and every key
 binding is Scheme: the built-in files in [`scheme/hubert/`](scheme/hubert)
 (compiled into the binary), then `~/.config/hubert/init.scm` if it exists.
+Everything runs in Guile's `(guile-user)` module with the R6RS hashtables,
+records, sorting and list procedures available; `(format "~a" x)` returns a
+string.
 
 ```scheme
 ;; ~/.config/hubert/init.scm
@@ -128,9 +131,9 @@ publishes when they change. A key bound to a built-in command (motion,
 editing, clipboard, undo, picker movement) runs at once on the UI thread, even while Scheme is busy; Scheme hears about it afterwards for
 its hooks. A key bound to a Scheme command is sent to the Scheme thread;
 keys typed while that command runs wait and then run in order. Rendering
-never waits for Scheme. Scheme code is compiled to machine code by Chez when
-it loads (about 40 ms for the built-in files); commands over 50 ms are
-logged as slow.
+never waits for Scheme. The built-in files are compiled to Guile bytecode at
+build time and load in under 10 ms; `init.scm` is evaluated without
+compiling. Commands over 50 ms are logged as slow.
 
 The main procedures (docstrings in the sources):
 
@@ -334,15 +337,15 @@ so trashing it is a rename rather than a copy to your home drive.
 |---|---|
 | `core/` | `hubert-core`: buffers on helix-core (rope, selection set, transactions, undo history), line-edit tracking, atomic file IO, faces and styled ranges, the tree-sitter worker |
 | `render/` | `hubert-render`: the layout engine (styled runs, mixed font sizes, pixel tab stops, pixel soft wrap, hit-testing by x, height index, line cache, viewport-only layout), the theme and the GPUI editor element |
-| `chez-sys/` | `hubert-chez-sys`: Chez Scheme's static kernel, a C shim over `scheme.h`, the boot files embedded in the binary |
-| `chez/` | `hubert-chez`: the safe boundary (boot, guarded calls, plain data both ways) and the Chez-vs-Guile spike (`examples/spike.rs`) |
-| `app/` | The `hubert` binary (window, buffers, status line, key dispatcher, Scheme thread, file commands, pickers and search sources, file browser, scroll benchmark) and `hubert-gen-text` |
+| `guile-sys/` | `hubert-guile-sys`: links libguile-3.0, a C shim over the macros of `libguile.h` |
+| `guile/` | `hubert-guile`: the safe boundary (start-up, guarded calls and loads, plain data both ways) |
+| `app/` | The `hubert` binary (window, buffers, status line, key dispatcher, Scheme thread, file commands, pickers and search sources, file browser, scroll benchmark) and `hubert-gen-text`; `build.rs` compiles the built-in Scheme |
 | `scheme/hubert/` | The built-in Scheme: runtime and event loop, options and the status line, colour schemes, built-in commands and default keymaps, searches, file browser |
 | `vendor/gpui_platform_linux/` | GPUI's Linux backend 0.3.0 with a small patch that exposes physical key codes (`vendor/README.md`) |
 | `bench/` | Scroll benchmark script and recorded results |
 
 Pinned dependencies: `gpui = "=0.3.0"`, `gpui_platform = "=0.3.0"` and the
-patched `gpui_platform_linux` 0.3.0, Chez Scheme 10.4.1 from nixpkgs,
+patched `gpui_platform_linux` 0.3.0, Guile 3.0.11 from nixpkgs,
 `helix-core` from git tag `25.07.1`, Rust 1.100.1, nixpkgs via `flake.lock`.
 
 ## How the view works

@@ -107,14 +107,14 @@ impl Value {
         self.get(key).and_then(|v| v.as_int())
     }
 
-    /// Builds the Scheme object. Only on the Scheme thread, during a
-    /// foreign call or before Scheme runs again.
+    /// Builds the Scheme object. Only on the Scheme thread; keep the result
+    /// on the stack (or protect it) until Scheme has it.
     pub fn to_scheme(&self) -> sys::ptr {
         unsafe {
             match self {
                 Value::Nil => sys::hs_nil(),
                 Value::Bool(b) => crate::boolean(*b),
-                Value::Int(n) => sys::hs_integer(*n as isize),
+                Value::Int(n) => sys::hs_integer(*n),
                 Value::Float(f) => sys::hs_flonum(*f),
                 Value::Char(c) => sys::hs_char(*c as u32),
                 Value::Str(s) => crate::string(s),
@@ -134,10 +134,15 @@ impl Value {
                     l
                 }
                 Value::Vector(v) => {
-                    let items: Vec<_> = v.iter().map(Value::to_scheme).collect();
-                    crate::vector(&items)
+                    // Filled in place: items held in a Rust Vec would be
+                    // invisible to the collector.
+                    let vec = sys::hs_make_vector(v.len(), sys::hs_false());
+                    for (i, x) in v.iter().enumerate() {
+                        sys::hs_vector_set(vec, i, x.to_scheme());
+                    }
+                    vec
                 }
-                Value::Opaque => sys::hs_void(),
+                Value::Opaque => sys::hs_unspecified(),
             }
         }
     }
@@ -146,18 +151,15 @@ impl Value {
     /// do not recurse.
     ///
     /// # Safety
-    /// `x` must be a live Scheme object, read on the Scheme thread before
-    /// Scheme runs again (no collection may move it meanwhile).
+    /// `x` must be a live Scheme object, read on the Scheme thread.
     pub unsafe fn from_scheme(x: sys::ptr) -> Value {
         unsafe {
-            if sys::hs_is_fixnum(x) != 0 {
-                return Value::Int(sys::hs_fixnum_value(x) as i64);
-            }
             if sys::hs_is_integer(x) != 0 {
-                return Value::Int(sys::hs_integer_value(x) as i64);
+                return Value::Int(sys::hs_integer_value(x));
             }
-            if sys::hs_is_flonum(x) != 0 {
-                return Value::Float(sys::hs_flonum_value(x));
+            // Other reals (bignums, fractions, floats) as floats.
+            if sys::hs_is_real(x) != 0 {
+                return Value::Float(sys::hs_real_value(x));
             }
             if sys::hs_is_null(x) != 0 {
                 return Value::Nil;

@@ -1,7 +1,7 @@
 ;;; core.scm: Hubert's Scheme runtime, loaded first.
 ;;;
-;;; The boundary to Rust is five foreign procedures; everything else here
-;;; is plain Scheme:
+;;; The boundary to Rust is five procedures, defined by Rust before this
+;;; file runs; everything else here is plain Scheme:
 ;;;
 ;;;   (%next-event)       wait for the next event from the editor
 ;;;   (%request data)     ask the editor to do something; returns at once,
@@ -13,12 +13,45 @@
 ;;;
 ;;; Data is plain: numbers, strings, symbols, booleans, lists, vectors.
 ;;; Procedures never cross; Scheme keeps them and Rust refers to them by id.
+;;;
+;;; Everything runs in Guile's (guile-user) module, with the R6RS
+;;; hashtables, records, sorting and list procedures available.
 
-(define %next-event (foreign-procedure "hubert_next_event" () scheme-object))
-(define %request (foreign-procedure "hubert_request" (scheme-object) void))
-(define %query (foreign-procedure "hubert_query" (scheme-object) scheme-object))
-(define %set-keymaps (foreign-procedure "hubert_set_keymaps" (scheme-object) void))
-(define %log (foreign-procedure "hubert_log" (scheme-object) void))
+(use-modules (rnrs hashtables)
+             (rnrs records syntactic)
+             (rnrs sorting)
+             ((rnrs lists) #:select (remp remq fold-left for-all exists memp assp))
+             (srfi srfi-1)
+             (srfi srfi-11)
+             ((ice-9 format) #:prefix ice-9:))
+
+;;; ----- Guile basics, R6RS style -------------------------------------------
+
+(define (format fmt . args)
+  "(format \"~a: ~s\" x y) returns a string; a port, #t or #f first writes
+there, as in Guile's (ice-9 format). Directives: ~a ~s ~d ~% ~,1f and more."
+  (if (string? fmt)
+      (apply ice-9:format #f fmt args)
+      (apply ice-9:format fmt args)))
+
+(define (error who . rest)
+  "Raise an error: (error 'who \"message\" irritant ...), as in R6RS, or
+(error \"message\" irritant ...)."
+  (if (string? who)
+      (throw 'misc-error #f "~a~{ ~s~}" (list who rest) #f)
+      (throw 'misc-error who "~a~{ ~s~}" (list (car rest) (cdr rest)) #f)))
+
+(define (path-parent path)
+  "PATH without its last component: \"/a/b\" -> \"/a\", \"/a\" -> \"/\"."
+  (let ((i (string-rindex path #\/)))
+    (cond ((not i) "")
+          ((= i 0) "/")
+          (else (substring path 0 i)))))
+
+(define (path-last path)
+  "The last component of PATH: \"/a/b\" -> \"b\"."
+  (let ((i (string-rindex path #\/)))
+    (if i (substring path (+ i 1) (string-length path)) path)))
 
 ;;; ----- messages and errors ------------------------------------------------
 
@@ -30,9 +63,8 @@
   (%log (apply format fmt args)))
 
 (define (condition->string c)
-  (call-with-string-output-port
-    (lambda (p)
-      (if (condition? c) (display-condition c p) (write c p)))))
+  "An error (or any raised object) as a message."
+  (hubert-condition->string c))
 
 ;;; ----- commands -----------------------------------------------------------
 
@@ -290,17 +322,16 @@ hidden."
                 (list (cons name proc)))))
 
 (define (segment-text name proc)
-  (call/cc
-    (lambda (k)
-      (with-exception-handler
-        (lambda (c)
-          (log-line "error in status segment ~a: ~a" name (condition->string c))
-          (k "!"))
-        (lambda ()
-          (let ((v (proc)))
-            (cond ((string? v) v)
-                  ((not v) "")
-                  (else (format "~a" v)))))))))
+  (with-exception-handler
+    (lambda (c)
+      (log-line "error in status segment ~a: ~a" name (condition->string c))
+      "!")
+    (lambda ()
+      (let ((v (proc)))
+        (cond ((string? v) v)
+              ((not v) "")
+              (else (format "~a" v)))))
+    #:unwind? #t))
 
 (define (update-status-segments!)
   (unless (null? *status-segments*)
@@ -311,10 +342,11 @@ hidden."
 
 ;;; ----- the event loop -----------------------------------------------------
 
-;; Commands that wait (for a picker, a prompt) suspend: `await` stores the
-;; rest of the command as a continuation and returns to the loop, so other
+;; Commands that wait (for a picker, a prompt) suspend: `await` aborts to
+;; the prompt around the event being handled, which stores the rest of the
+;; command (a delimited continuation) and returns to the loop, so other
 ;; events keep being handled. The editor's answer resumes it.
-(define *escape* #f)                    ; leaves the event being handled
+(define *event-prompt* (make-prompt-tag 'hubert-event))
 (define *waiting* (make-eqv-hashtable)) ; id -> continuation
 (define *previews* (make-eqv-hashtable)); id -> procedure
 (define *next-id* 0)
@@ -323,29 +355,29 @@ hidden."
 
 (define (next-id!) (set! *next-id* (+ *next-id* 1)) *next-id*)
 
+(define (suspend id request)
+  ;; Leave the event, keeping the rest of the command under ID, and send
+  ;; REQUEST; returns the answer once the editor sends it.
+  (abort-to-prompt *event-prompt* id request))
+
 (define (await kind . args)
   "Send request (KIND id ARGS ...) and wait for the editor's answer."
   (let ((id (next-id!)))
     (set! *waited* #t)
-    (call/cc
-      (lambda (k)
-        (hashtable-set! *waiting* id k)
-        (%request (cons* kind id args))
-        (*escape* 'suspended)))))
+    (suspend id (cons* kind id args))))
 
 (define (now-ms)
-  (let ((t (current-time 'time-monotonic)))
-    (+ (* 1000.0 (time-second t)) (/ (time-nanosecond t) 1e6))))
+  (/ (* 1000.0 (get-internal-real-time)) internal-time-units-per-second))
 
 (define (guarded what thunk)
-  ;; Errors are reported, never fatal. The handler uses the current
-  ;; *escape*, so it also works after the command was suspended and resumed.
+  ;; Errors are reported, never fatal: the handler leaves the event being
+  ;; handled (also after the command was suspended and resumed).
   (with-exception-handler
     (lambda (c)
       (let ((msg (condition->string c)))
         (log-line "error in ~a: ~a" what msg)
         (message "Error in ~a: ~a" what msg)
-        (*escape* 'error)))
+        (abort-to-prompt *event-prompt* #f #f)))
     thunk))
 
 (define (run-command-event name)
@@ -361,26 +393,31 @@ hidden."
           (guarded 'after-command (lambda () (run-hook 'after-command name)))))))
 
 (define (handle-event ev)
-  (call/cc
-    (lambda (k)
-      (set! *escape* k)
-      (case (car ev)
-        ((command) (run-command-event (cadr ev)))
-        ((resume)
-         (let* ((id (cadr ev)) (cont (hashtable-ref *waiting* id #f)))
-           (hashtable-delete! *waiting* id)
-           (hashtable-delete! *previews* id)
-           (when cont (cont (caddr ev)))))
-        ((preview)
-         (let ((p (hashtable-ref *previews* (cadr ev) #f)))
-           (when p (guarded 'preview (lambda () (p (caddr ev)))))))
-        ((builtin-ran)                    ; a key ran a built-in in Rust
-         (guarded 'after-command (lambda () (run-hook 'after-command (cadr ev)))))
-        ((hook)                           ; something happened in the editor
-         (guarded (cadr ev) (lambda () (apply run-hook (cdr ev)))))
-        ((eval)
-         (guarded 'eval (lambda () (eval (read (open-string-input-port (cadr ev)))))))
-        (else (log-line "unknown event ~s" ev))))))
+  (call-with-prompt *event-prompt*
+    (lambda () (dispatch-event ev))
+    (lambda (k id request)
+      (when id
+        (hashtable-set! *waiting* id k)
+        (%request request)))))
+
+(define (dispatch-event ev)
+  (case (car ev)
+    ((command) (run-command-event (cadr ev)))
+    ((resume)
+     (let* ((id (cadr ev)) (cont (hashtable-ref *waiting* id #f)))
+       (hashtable-delete! *waiting* id)
+       (hashtable-delete! *previews* id)
+       (when cont (cont (caddr ev)))))
+    ((preview)
+     (let ((p (hashtable-ref *previews* (cadr ev) #f)))
+       (when p (guarded 'preview (lambda () (p (caddr ev)))))))
+    ((builtin-ran)                    ; a key ran a built-in in Rust
+     (guarded 'after-command (lambda () (run-hook 'after-command (cadr ev)))))
+    ((hook)                           ; something happened in the editor
+     (guarded (cadr ev) (lambda () (apply run-hook (cdr ev)))))
+    ((eval)
+     (guarded 'eval (lambda () (primitive-eval (read (open-input-string (cadr ev)))))))
+    (else (log-line "unknown event ~s" ev))))
 
 (define (hubert-main-loop)
   (publish-keymaps!)
@@ -553,12 +590,7 @@ A Rust entry comes back as (file path [line col]), (dir path),
     (set! *waited* #t)
     (when preview (hashtable-set! *previews* id
                                   (lambda (r) (preview (resolve-pick r items)))))
-    (let ((r (call/cc
-               (lambda (k)
-                 (hashtable-set! *waiting* id k)
-                 (%request (list 'picker id (cons (cons 'prompt prompt) spec)))
-                 (*escape* 'suspended)))))
-      (resolve-pick r items))))
+    (resolve-pick (suspend id (list 'picker id (cons (cons 'prompt prompt) spec))) items)))
 
 (define (resolve-pick r items)
   (cond ((not r) #f)

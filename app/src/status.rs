@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use hubert_chez::Value;
+use hubert_guile::Value;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Segment {

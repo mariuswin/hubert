@@ -1,37 +1,29 @@
 //! The Scheme thread and its link to the UI thread.
 //!
-//! Chez Scheme runs on its own thread. The UI thread sends it events
+//! Guile runs on its own thread. The UI thread sends it events
 //! (commands to run, picker results) through a channel; Scheme sends back
 //! requests (do something) and queries (tell me something), which the
 //! workspace handles in order on the UI thread. The UI thread never waits
 //! for Scheme; a Scheme query waits for the UI thread's answer.
 //!
-//! Scheme sources: the built-in files in `scheme/hubert/` are compiled into
-//! the binary (or read from `$HUBERT_SCHEME_DIR` when set, for working on
-//! them without rebuilding), then `~/.config/hubert/init.scm` if present.
+//! Scheme sources: the built-in files in `scheme/hubert/`, compiled at build
+//! time and embedded in the binary (or loaded from `$HUBERT_SCHEME_DIR` when
+//! set, for working on them without rebuilding), then
+//! `~/.config/hubert/init.scm` if present.
 
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use hubert_chez::{Runtime, Value, ptr};
+use hubert_guile::{Runtime, Value, ptr, unspecified};
 
 use crate::keys::Keymaps;
 
-/// The built-in Scheme files, in load order.
-const SOURCES: &[(&str, &str)] = &[
-    ("core.scm", include_str!("../../scheme/hubert/core.scm")),
-    ("ui.scm", include_str!("../../scheme/hubert/ui.scm")),
-    ("markup.scm", include_str!("../../scheme/hubert/markup.scm")),
-    ("themes.scm", include_str!("../../scheme/hubert/themes.scm")),
-    ("flavours.scm", include_str!("../../scheme/hubert/flavours.scm")),
-    ("keys.scm", include_str!("../../scheme/hubert/keys.scm")),
-    ("search.scm", include_str!("../../scheme/hubert/search.scm")),
-    ("files.scm", include_str!("../../scheme/hubert/files.scm")),
-];
+// SOURCES (the built-in file names) and COMPILED (their compiled code).
+include!(concat!(env!("OUT_DIR"), "/scheme.rs"));
 
 /// From Scheme to the UI thread.
 pub enum Request {
@@ -92,27 +84,27 @@ fn message(text: String) {
 fn run() {
     let t = Instant::now();
     let rt = Runtime::init();
-    rt.register("hubert_next_event", next_event as *const c_void);
-    rt.register("hubert_request", request as *const c_void);
-    rt.register("hubert_query", query as *const c_void);
-    rt.register("hubert_set_keymaps", set_keymaps as *const c_void);
-    rt.register("hubert_log", log as *const c_void);
+    // SAFETY: each function matches its argument count and catches panics.
+    unsafe {
+        rt.register("%next-event", 0, next_event as *const c_void);
+        rt.register("%request", 1, request as *const c_void);
+        rt.register("%query", 1, query as *const c_void);
+        rt.register("%set-keymaps", 1, set_keymaps as *const c_void);
+        rt.register("%log", 1, log as *const c_void);
+    }
     let boot = t.elapsed();
 
-    let dir = std::env::var_os("HUBERT_SCHEME_DIR").map(PathBuf::from);
-    for (name, builtin) in SOURCES {
-        let src = match &dir {
-            Some(d) => match std::fs::read_to_string(d.join(name)) {
-                Ok(s) => s,
-                Err(e) => {
-                    message(format!("Cannot read {}: {e}; using the built-in copy", d.join(name).display()));
-                    builtin.to_string()
-                }
-            },
-            None => builtin.to_string(),
-        };
-        if let Err(e) = rt.eval(&src) {
-            message(format!("Error in {name}: {e}"));
+    let load = |path: &Path| {
+        if let Err(e) = rt.load(&path.to_string_lossy()) {
+            message(format!("Error in {}: {e}", path.display()));
+        }
+    };
+    match std::env::var_os("HUBERT_SCHEME_DIR").map(PathBuf::from) {
+        Some(dir) => SOURCES.iter().for_each(|name| load(&dir.join(name))),
+        None => {
+            if let Err(e) = rt.load_compiled(COMPILED) {
+                message(format!("Error in the built-in Scheme: {e}"));
+            }
         }
     }
     let config = std::env::var_os("XDG_CONFIG_HOME")
@@ -120,14 +112,7 @@ fn run() {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .map(|c| c.join("hubert/init.scm"));
     if let Some(init) = config.filter(|p| p.exists()) {
-        match std::fs::read_to_string(&init) {
-            Ok(src) => {
-                if let Err(e) = rt.eval(&src) {
-                    message(format!("Error in {}: {e}", init.display()));
-                }
-            }
-            Err(e) => message(format!("Cannot read {}: {e}", init.display())),
-        }
+        load(&init);
     }
     if crate::debug() {
         eprintln!(
@@ -142,7 +127,7 @@ fn run() {
 }
 
 /// Runs `f`, turning a panic into `fallback` (a panic must not unwind into
-/// Chez's C frames).
+/// Guile's frames).
 fn guard<T>(fallback: impl FnOnce() -> T, f: impl FnOnce() -> T) -> T {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(v) => v,
@@ -163,13 +148,11 @@ extern "C" fn next_event() -> ptr {
 }
 
 /// `(%request data)`.
-extern "C" fn request(x: ptr) {
-    guard(
-        || (),
-        || {
-            let _ = host().requests.unbounded_send(Request::Do(unsafe { Value::from_scheme(x) }));
-        },
-    )
+extern "C" fn request(x: ptr) -> ptr {
+    guard(unspecified, || {
+        let _ = host().requests.unbounded_send(Request::Do(unsafe { Value::from_scheme(x) }));
+        unspecified()
+    })
 }
 
 /// `(%query data)`: waits for the UI thread's answer; #f if there is none.
@@ -187,29 +170,25 @@ extern "C" fn query(x: ptr) -> ptr {
 }
 
 /// `(%set-keymaps data)`.
-extern "C" fn set_keymaps(x: ptr) {
-    guard(
-        || (),
-        || {
-            let (km, bad) = Keymaps::from_value(&unsafe { Value::from_scheme(x) });
-            *host().keymaps.lock().unwrap() = Arc::new(km);
-            if !bad.is_empty() {
-                message(format!("Bad key names: {}", bad.join(", ")));
-            }
-        },
-    )
+extern "C" fn set_keymaps(x: ptr) -> ptr {
+    guard(unspecified, || {
+        let (km, bad) = Keymaps::from_value(&unsafe { Value::from_scheme(x) });
+        *host().keymaps.lock().unwrap() = Arc::new(km);
+        if !bad.is_empty() {
+            message(format!("Bad key names: {}", bad.join(", ")));
+        }
+        unspecified()
+    })
 }
 
 /// `(%log string)`.
-extern "C" fn log(x: ptr) {
-    guard(
-        || (),
-        || {
-            if let Some(s) = unsafe { Value::from_scheme(x) }.as_str() {
-                eprintln!("hubert: {s}");
-            }
-        },
-    )
+extern "C" fn log(x: ptr) -> ptr {
+    guard(unspecified, || {
+        if let Some(s) = unsafe { Value::from_scheme(x) }.as_str() {
+            eprintln!("hubert: {s}");
+        }
+        unspecified()
+    })
 }
 
 #[cfg(test)]

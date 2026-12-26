@@ -2990,8 +2990,8 @@ dependencies = [
  "gpui_platform_linux",
  "grep-regex",
  "grep-searcher",
- "hubert-chez",
  "hubert-core",
+ "hubert-guile",
  "hubert-media",
  "hubert-render",
  "ignore",
@@ -3001,24 +3001,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "hubert-chez"
-version = "0.1.0"
-dependencies = [
- "hubert-chez-sys",
-]
-
-[[package]]
-name = "hubert-chez-sys"
-version = "0.1.0"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "hubert-core"
 version = "0.1.0"
 dependencies = [
  "helix-core",
+]
+
+[[package]]
+name = "hubert-guile"
+version = "0.1.0"
+dependencies = [
+ "hubert-guile-sys",
+]
+
+[[package]]
+name = "hubert-guile-sys"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "pkg-config",
 ]
 
 [[package]]

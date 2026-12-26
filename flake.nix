@@ -1,5 +1,5 @@
 {
-  description = "Hubert: a GUI text editor in Rust (GPUI), programmable in Scheme (Chez)";
+  description = "Hubert: a GUI text editor in Rust (GPUI), programmable in Scheme (Guile)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -31,6 +31,8 @@
             libxi
             fontconfig
             freetype
+            # Guile, embedded (libguile and the Scheme modules it loads).
+            guile
           ];
         in {
           default = pkgs.mkShell {
@@ -45,11 +47,6 @@
               alsa-lib
               openssl
               zstd
-              # Chez Scheme, embedded: libkernel.a links these.
-              chez
-              zlib
-              lz4
-              ncurses
               gst_all_1.gstreamer
               gst_all_1.gst-plugins-base
               tree-sitter
@@ -59,8 +56,6 @@
             # Tree-sitter grammars and highlight queries matching the pinned
             # helix-core (helix 25.07.1 in nixpkgs).
             HELIX_RUNTIME = "${pkgs.helix.runtime}";
-            # Chez's embedding kit: libkernel.a, scheme.h and the boot files.
-            CHEZ_DIR = "${pkgs.chez}/lib/csv${pkgs.chez.version}/${if pkgs.stdenv.hostPlatform.isAarch64 then "tarm64le" else "ta6le"}";
           };
         });
     };

@@ -1,12 +1,13 @@
 [package]
-name = "hubert-chez-sys"
-description = "Raw Chez Scheme embedding bindings for Hubert"
+name = "hubert-guile-sys"
+description = "Raw Guile embedding bindings for Hubert"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-links = "kernel"
+links = "guile-3.0"
 
 [dependencies]
 
 [build-dependencies]
 cc = "1"
+pkg-config = "0.3"

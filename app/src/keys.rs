@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::Keystroke;
-use hubert_chez::Value;
+use hubert_guile::Value;
 
 /// Where the keyboard focus is; each has its own keymap stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

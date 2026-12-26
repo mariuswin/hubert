@@ -13,7 +13,7 @@ gpui_platform_linux = "=0.3.0"
 hubert-core.workspace = true
 hubert-render.workspace = true
 hubert-media = { path = "../media" }
-hubert-chez = { path = "../chez" }
+hubert-guile = { path = "../guile" }
 futures.workspace = true
 # Searches: fzf-compatible matching (the matcher helix uses), walking
 # directories and searching files with ripgrep's crates.

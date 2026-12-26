@@ -20,10 +20,10 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, Keystroke, KeystrokeEvent, PathPromptOptions, PromptLevel,
     SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
-use hubert_chez::Value;
 use hubert_core::fill::Syntax;
 use hubert_core::io::LoadedText;
 use hubert_core::{Buffer, Selection, io};
+use hubert_guile::Value;
 use hubert_render::editor::{Editor, EditorStyle, InsertText};
 use hubert_render::gpui_shaper::hsla;
 use hubert_render::markup::{Action as MarkupAction, Rule, Rules};

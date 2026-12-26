@@ -60,7 +60,7 @@ like consult: Alt+. previews, line search follows the selection), 'window
                                                             (if (equal? c (opt-value o)) "current" "")))
                                      (opt-choices o)))
                    (let ((s (read-string (format "~a (a Scheme value, now ~s)" (opt-name o) (opt-value o)))))
-                     (and s (not (string=? s "")) (read (open-string-input-port s)))))))
+                     (and s (not (string=? s "")) (read (open-input-string s)))))))
         (when v
           (set-option! (opt-name o) v)
           (message "~a = ~s" (opt-name o) v))))))
