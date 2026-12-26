@@ -101,7 +101,11 @@
   "Ctrl+KeyS" 'save
   "Ctrl+Shift+KeyS" 'save-as
   "Ctrl+KeyQ" 'quit
-  "Ctrl+KeyW" 'close-buffer)
+  "Ctrl+KeyW" 'close-buffer
+  ;; Zoom, by the character the key types (so + and - work on any
+  ;; layout and on the numpad).
+  "Ctrl++" 'zoom-in                "Ctrl+=" 'zoom-in
+  "Ctrl+-" 'zoom-out               "Ctrl+0" 'zoom-reset)
 
 (define-keymap picker-map)
 (bind-all! picker-map

@@ -134,10 +134,43 @@ fill-paragraph.")
 ;; Choose fonts: 'text, 'code and 'ui each take a list of families (the
 ;; first installed one is used) or 'default; 'size takes pixels.
 ;;   (set-fonts! 'text '("Libertinus Serif") 'code '("Cascadia Code") 'size 18)
+;; Families left out stay as they were; zoom changes only the size.
+(define *fonts* (list '(default) '(default) '(default) 16))
+(define *base-font-size* 16)
+
+(define (send-fonts!)
+  (%request (cons 'fonts *fonts*)))
+
 (define (set-fonts! . options)
   (define (get key default) (let ((p (memq key options))) (if p (cadr p) default)))
-  (define (families key) (let ((v (get key 'default))) (if (eq? v 'default) '(default) v)))
-  (%request (list 'fonts (families 'text) (families 'code) (families 'ui) (get 'size #f))))
+  (define (families key old) (let ((v (get key old))) (if (eq? v 'default) '(default) v)))
+  (let ((size (get 'size #f)))
+    (when size (set! *base-font-size* size))
+    (set! *fonts* (list (families 'text (car *fonts*))
+                        (families 'code (cadr *fonts*))
+                        (families 'ui (caddr *fonts*))
+                        (or size (cadddr *fonts*))))
+    (send-fonts!)))
+
+(define (font-size) (cadddr *fonts*))
+
+(define (set-font-size! n)
+  (let ((n (max 6 (min 72 n))))
+    (set! *fonts* (list (car *fonts*) (cadr *fonts*) (caddr *fonts*) n))
+    (send-fonts!)
+    (message "Font size ~a" n)))
+
+(define-command (zoom-in)
+  "Make the text larger."
+  (set-font-size! (+ (font-size) (max 1 (round (/ (font-size) 10))))))
+
+(define-command (zoom-out)
+  "Make the text smaller."
+  (set-font-size! (- (font-size) (max 1 (round (/ (font-size) 10))))))
+
+(define-command (zoom-reset)
+  "Back to the font size the flavour or set-fonts! chose."
+  (set-font-size! *base-font-size*))
 
 (define-command (toggle-auto-fill)
   "Turn hard wrap while typing on or off for Markdown, Org and text files."
