@@ -148,9 +148,29 @@ The main procedures (docstrings in the sources):
 | `(set-clipboard! text)`, `(run-detached program arg ...)` | Clipboard, start a program |
 | `(dired-state)`, `(dired-entries)`, `(dired-do op arg ...)` | The file browser's state and view (see `files.scm`) |
 | `(define-option name default "doc" [choices])`, `(option 'name)`, `(set-option! 'name value)` | Options (Ctrl+Shift+P `set-option` changes them too) |
+| `(define-theme ...)`, `(define-palette-theme ...)`, `(apply-theme 'name)` | Colour schemes (`themes.scm`) |
 | `(set-status-line! context left right [separator])`, `(define-status-segment (name) body ...)` | The status line |
 | `(add-hook! 'after-command proc)`, `'option-changed`, `'dired-visit` | Hooks |
 | `(run-command 'name)`, `(all-commands)`, `(keys-for-command 'name)` | The registry |
+
+**Themes.** `(set-option! 'theme 'nord)` picks a colour scheme: `light`
+(default), `dark`, `solarized-light`, `solarized-dark`, `gruvbox-dark`,
+`nord`. Ctrl+Shift+P `load-theme` shows each as you move through the list
+(Escape goes back); `toggle-dark-mode` switches between the `light-theme`
+and `dark-theme` options. A theme of your own is a palette:
+
+```scheme
+(define-palette-theme my-dark "My colours." 'dark
+  '((bg . "#101418") (bg-alt . "#181d23") (border . "#2c333b")
+    (fg . "#dde3ea") (dim . "#7f8b96") (accent . "#5fb3ff")
+    (red . "#ff7a85") (orange . "#ffad66") (yellow . "#e8c66a") (green . "#8bd17c")
+    (blue . "#7ab8ff") (magenta . "#c9a2ff") (cyan . "#7fd6e0")))
+
+(define-theme nord-red-comments "Nord with red comments." 'dark
+  'inherit 'nord
+  'faces '((comment "#ff0000" italic)))
+(set-option! 'theme 'my-dark)
+```
 
 **Status line.** `set-status-line!` gives, per context (`text` or `dired`),
 the segments on the left and on the right. Built-in segments are filled in
@@ -272,7 +292,7 @@ so trashing it is a rename rather than a copy to your home drive.
 | `chez-sys/` | `hubert-chez-sys`: Chez Scheme's static kernel, a C shim over `scheme.h`, the boot files embedded in the binary |
 | `chez/` | `hubert-chez`: the safe boundary (boot, guarded calls, plain data both ways) and the Chez-vs-Guile spike (`examples/spike.rs`) |
 | `app/` | The `hubert` binary (window, buffers, status line, key dispatcher, Scheme thread, file commands, pickers and search sources, file browser, scroll benchmark) and `hubert-gen-text` |
-| `scheme/hubert/` | The built-in Scheme: runtime and event loop, options and the status line, built-in commands and default keymaps, searches, file browser |
+| `scheme/hubert/` | The built-in Scheme: runtime and event loop, options and the status line, colour schemes, built-in commands and default keymaps, searches, file browser |
 | `vendor/gpui_platform_linux/` | GPUI's Linux backend 0.3.0 with a small patch that exposes physical key codes (`vendor/README.md`) |
 | `bench/` | Scroll benchmark script and recorded results |
 
