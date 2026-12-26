@@ -160,6 +160,39 @@ fill-paragraph.")
     (send-fonts!)
     (message "Font size ~a" n)))
 
+;; Font pickers: each family shows as you move, Escape goes back.
+(define (choose-font! which label)
+  (let* ((saved *fonts*)
+         (index (case which ((text) 0) ((code) 1) (else 2)))
+         (current (list-ref (%query '(fonts)) index))
+         (families (%query '(font-families)))
+         (r (pick label 'mode 'orderless
+                  'items (map (lambda (f) (candidate f f (if (string=? f current) "current" "")))
+                              families)
+                  'initial (let loop ((l families) (i 0))
+                             (cond ((null? l) 0)
+                                   ((string=? (car l) current) i)
+                                   (else (loop (cdr l) (+ i 1)))))
+                  'preview (lambda (f) (set-fonts! which (list f)))
+                  'live #t)))
+    (if r
+        (begin (set-fonts! which (list r))
+               (message "~a font: ~a. To keep it, put (set-fonts! '~a '(~s)) in init.scm"
+                        label r which r))
+        (begin (set! *fonts* saved) (send-fonts!)))))
+
+(define-command (choose-text-font)
+  "Pick the font for text from the installed families."
+  (choose-font! 'text "Text"))
+
+(define-command (choose-code-font)
+  "Pick the font for code (code blocks, inline code) from the installed families."
+  (choose-font! 'code "Code"))
+
+(define-command (choose-ui-font)
+  "Pick the font for pickers, dialogs and the status line."
+  (choose-font! 'ui "Interface"))
+
 (define-command (zoom-in)
   "Make the text larger."
   (set-font-size! (+ (font-size) (max 1 (round (/ (font-size) 10))))))

@@ -730,6 +730,23 @@ impl Workspace {
                     .collect(),
             ),
             Some("theme") => Value::Str(self.theme.name.clone()),
+            // The families in use: (text code ui size).
+            Some("fonts") => {
+                let [text, code] = self.theme.families.clone();
+                Value::List(vec![
+                    text.into(),
+                    code.into(),
+                    self.ui_font.to_string().into(),
+                    Value::Int(f32::from(self.style.font_size).round() as i64),
+                ])
+            }
+            Some("font-families") => {
+                let mut names = cx.text_system().all_font_names();
+                names.retain(|n| !n.starts_with('.'));
+                names.sort_by_key(|n| n.to_lowercase());
+                names.dedup();
+                Value::List(names.into_iter().map(Value::Str).collect())
+            }
             Some("builtins") => Value::List(builtins::NAMES.iter().map(|n| Value::sym(*n)).collect()),
             Some("dired-state") => self.browser().map_or(Value::Bool(false), |b| b.read(cx).state(cx)),
             Some("dired-entries") => self.browser().map_or(Value::List(vec![]), |b| b.read(cx).entries()),

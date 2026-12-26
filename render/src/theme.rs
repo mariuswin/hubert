@@ -67,6 +67,8 @@ pub struct Theme {
     pub cursor: Rgba,
     pub scrollbar: Rgba,
     pub ui: UiColors,
+    /// The text and code font families it was built with.
+    pub families: [String; 2],
 }
 
 /// Parses "#rrggbb" or "#rrggbbaa".
@@ -178,6 +180,7 @@ impl Theme {
             cursor: Rgba(0x0b5cd5ff),
             scrollbar: Rgba(0x00000030),
             ui: UiColors::default(),
+            families: [family.to_string(), mono.to_string()],
         }
     }
 
