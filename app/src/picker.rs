@@ -153,7 +153,6 @@ impl Picker {
             let (style, theme) = (style.clone(), theme.clone());
             cx.new(|cx| {
                 let mut e = Editor::new(Buffer::default(), style, theme, cx);
-                e.soft_wrap = false;
                 e.buffer.set_read_only(true);
                 e
             })

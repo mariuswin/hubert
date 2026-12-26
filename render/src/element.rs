@@ -86,14 +86,20 @@ impl Element for EditorElement {
             }
             let t0 = Instant::now();
             let pad = f32::from(ed.style.padding);
-            let text_origin = point(bounds.origin.x + px(pad), bounds.origin.y + px(pad * 0.5));
             let bar = if ed.show_scrollbar { SCROLLBAR_WIDTH } else { 0.0 };
-            let text_w = (f32::from(bounds.size.width) - 2.0 * pad - bar).max(1.0);
+            let avail = (f32::from(bounds.size.width) - 2.0 * pad - bar).max(1.0);
+            let style_key = ed.theme.key() ^ ((f32::from(ed.style.font_size).to_bits() as u64) << 32);
+            // A measure: a column of N characters, centred.
+            let text_w = match ed.measure {
+                Some(n) => (n as f32 * zero_width(ed, style_key, window)).min(avail),
+                None => avail,
+            };
+            let left = pad + ((avail - text_w) / 2.0).max(0.0);
+            let text_origin = point(bounds.origin.x + px(left), bounds.origin.y + px(pad * 0.5));
             let text_h = (f32::from(bounds.size.height) - pad * 0.5).max(1.0);
             ed.text_bounds = Some(Bounds::new(text_origin, size(px(text_w), px(text_h))));
             let row_height = ed.style.row_height();
             let wrap = ed.soft_wrap.then_some(text_w);
-            let style_key = ed.theme.key() ^ ((f32::from(ed.style.font_size).to_bits() as u64) << 32);
             let rope = ed.buffer.text().clone();
             let tab = ed.style.tab_width();
             let misses = ed.view.cache.misses;
@@ -274,4 +280,21 @@ fn selection_rects(
             out.push((Bounds::new(point(origin.x + px(x1), origin.y + px(y)), size(px(x2 - x1), px(h))), color));
         }
     }
+}
+
+/// Width of "0" in the editor's default face (the CSS `ch` unit), cached
+/// per style key.
+fn zero_width(ed: &mut Editor, style_key: u64, window: &mut Window) -> f32 {
+    if let Some((k, w)) = ed.zero_width
+        && k == style_key
+    {
+        return w;
+    }
+    ed.table.sync(&ed.theme.faces);
+    let s = ed.table.get(0);
+    let ts = window.text_system();
+    let fallback = f32::from(s.size) * 0.5;
+    let w = ts.advance(ts.resolve_font(&s.font), s.size, '0').map_or(fallback, |a| f32::from(a.width));
+    ed.zero_width = Some((style_key, w));
+    w
 }
