@@ -251,7 +251,16 @@ These are the bindings in `scheme/hubert/*.scm`.
 | Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y | Undo; redo (typing is grouped into one undo step) |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Zoom in, out, back (`zoom-in`, `zoom-out`, `zoom-reset`; any layout, numpad too) |
 | Alt+Q | Refill the paragraph at the fill column (`fill-paragraph`) |
-| Backspace, Delete, Enter, Tab | Edit |
+| Backspace, Delete, Enter, Tab | Edit (Tab with a selection over several lines indents them) |
+| Ctrl+Backspace, Ctrl+Delete | Delete to the previous word start, to the next word end |
+| Ctrl+Shift+Backspace, Ctrl+Shift+Delete | Delete to the start, to the end of the line (at the edge: join the lines) |
+| Ctrl+Shift+K | Delete the whole line (every line with a cursor or selection) |
+| Ctrl+Enter, Ctrl+Shift+Enter | New line below, above |
+| Shift+Tab | Outdent the selected lines (a tab or up to four spaces) |
+| Alt+Up/Down | Move the selected lines up, down |
+| Alt+Shift+Up/Down | Duplicate the selected lines (the cursor stays above, goes below) |
+| Ctrl+L | Select the line; again, the next one too |
+| Escape | Drop extra cursors, then the selection |
 | Ctrl+S, Ctrl+Shift+S | Save, save as (portal file dialog) |
 | Ctrl+W | Close the buffer (asks before discarding unsaved changes) |
 | Ctrl+Q | Quit (asks before discarding unsaved changes) |

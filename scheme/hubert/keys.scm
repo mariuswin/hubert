@@ -34,7 +34,8 @@
 (define-builtin delete-backward "Delete the character before every cursor, or the selections.")
 (define-builtin delete-forward "Delete the character after every cursor, or the selections.")
 (define-builtin newline "Insert a line break at every cursor.")
-(define-builtin indent "Insert a tab at every cursor.")
+(define-builtin indent
+  "Insert a tab at every cursor; with a selection over several lines, indent them.")
 (define-builtin copy "Copy the selections to the clipboard.")
 (define-builtin cut "Cut the selections to the clipboard.")
 (define-builtin paste "Paste the clipboard at every cursor.")
@@ -42,6 +43,22 @@
 (define-builtin redo "Redo the last undone change.")
 (define-builtin fill-paragraph
   "Hard-wrap the paragraph around the cursor at the fill column.")
+(define-builtin delete-word-backward "Delete the selections, or back to the previous word start.")
+(define-builtin delete-word-forward "Delete the selections, or on to the next word end.")
+(define-builtin delete-to-line-start
+  "Delete the selections, or back to the start of the line (at the start: join with the line above).")
+(define-builtin delete-to-line-end
+  "Delete the selections, or on to the end of the line (at the end: join with the line below).")
+(define-builtin delete-line "Delete every line a cursor or selection is on.")
+(define-builtin open-line-below "Start a new line below the cursor's line.")
+(define-builtin open-line-above "Start a new line above the cursor's line.")
+(define-builtin outdent "Remove one level of indentation from the selected lines.")
+(define-builtin move-lines-up "Move the selected lines up past the line above.")
+(define-builtin move-lines-down "Move the selected lines down past the line below.")
+(define-builtin duplicate-lines-up "Copy the selected lines; the cursor stays on the upper copy.")
+(define-builtin duplicate-lines-down "Copy the selected lines; the cursor goes to the lower copy.")
+(define-builtin select-line "Select the cursor's whole line; again, add the next line.")
+(define-builtin collapse-selection "Drop extra cursors, then the selection.")
 
 ;;; ----- files and windows --------------------------------------------------
 
@@ -84,8 +101,19 @@
   "Ctrl+KeyA" 'select-all
   "Backspace" 'delete-backward     "Shift+Backspace" 'delete-backward
   "Delete" 'delete-forward
+  "Ctrl+Backspace" 'delete-word-backward
+  "Ctrl+Delete" 'delete-word-forward
+  "Ctrl+Shift+Backspace" 'delete-to-line-start
+  "Ctrl+Shift+Delete" 'delete-to-line-end
+  "Ctrl+Shift+KeyK" 'delete-line
   "Enter" 'newline                 "Shift+Enter" 'newline
-  "Tab" 'indent
+  "Ctrl+Enter" 'open-line-below    "Ctrl+Shift+Enter" 'open-line-above
+  "Tab" 'indent                    "Shift+Tab" 'outdent
+  "Alt+ArrowUp" 'move-lines-up     "Alt+ArrowDown" 'move-lines-down
+  "Alt+Shift+ArrowUp" 'duplicate-lines-up
+  "Alt+Shift+ArrowDown" 'duplicate-lines-down
+  "Ctrl+KeyL" 'select-line
+  "Escape" 'collapse-selection
   "Ctrl+KeyC" 'copy                "Ctrl+Insert" 'copy
   "Ctrl+KeyX" 'cut                 "Shift+Delete" 'cut
   "Ctrl+KeyV" 'paste               "Shift+Insert" 'paste
@@ -112,7 +140,12 @@
   "ArrowDown" 'picker-next         "Ctrl+KeyN" 'picker-next
   "ArrowUp" 'picker-previous       "Ctrl+KeyP" 'picker-previous
   "PageDown" 'picker-page-down     "PageUp" 'picker-page-up
-  "Enter" 'picker-accept
+  "Alt+ArrowDown" 'picker-next      "Alt+ArrowUp" 'picker-previous
+  "Alt+Shift+ArrowDown" 'picker-next
+  "Alt+Shift+ArrowUp" 'picker-previous
+  "Enter" 'picker-accept           "Shift+Enter" 'picker-accept
+  ;; The input is one line: these would add line breaks to it.
+  "Ctrl+Enter" 'picker-accept      "Ctrl+Shift+Enter" 'picker-accept
   "Escape" 'picker-cancel          "Ctrl+KeyG" 'picker-cancel
   "Alt+KeyZ" 'picker-toggle-fuzzy
   "Alt+Period" 'picker-preview)

@@ -62,6 +62,20 @@ actions!(
         Undo,
         Redo,
         FillParagraph,
+        DeleteWordBackward,
+        DeleteWordForward,
+        DeleteToLineStart,
+        DeleteToLineEnd,
+        DeleteLine,
+        OpenLineBelow,
+        OpenLineAbove,
+        Outdent,
+        MoveLinesUp,
+        MoveLinesDown,
+        DuplicateLinesUp,
+        DuplicateLinesDown,
+        SelectLine,
+        CollapseSelection,
     ]
 );
 
@@ -644,9 +658,71 @@ impl Editor {
         self.buffer.insert_newline();
         self.edited(cx)
     }
+    /// Tab: indents the lines when a selection spans several, else
+    /// inserts a tab.
     fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.insert_text("\t");
+        if self.buffer.selection_spans_lines() {
+            self.buffer.indent_lines(false);
+        } else {
+            self.buffer.insert_text("\t");
+        }
         self.edited(cx)
+    }
+    fn delete_word_backward(&mut self, _: &DeleteWordBackward, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.delete_word(false);
+        self.edited(cx)
+    }
+    fn delete_word_forward(&mut self, _: &DeleteWordForward, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.delete_word(true);
+        self.edited(cx)
+    }
+    fn delete_to_line_start(&mut self, _: &DeleteToLineStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.delete_to_line_edge(false);
+        self.edited(cx)
+    }
+    fn delete_to_line_end(&mut self, _: &DeleteToLineEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.delete_to_line_edge(true);
+        self.edited(cx)
+    }
+    fn delete_line(&mut self, _: &DeleteLine, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.delete_lines();
+        self.edited(cx)
+    }
+    fn open_line_below(&mut self, _: &OpenLineBelow, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.open_line(true);
+        self.edited(cx)
+    }
+    fn open_line_above(&mut self, _: &OpenLineAbove, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.open_line(false);
+        self.edited(cx)
+    }
+    fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.indent_lines(true);
+        self.edited(cx)
+    }
+    fn move_lines_up(&mut self, _: &MoveLinesUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.move_lines(true);
+        self.edited(cx)
+    }
+    fn move_lines_down(&mut self, _: &MoveLinesDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.move_lines(false);
+        self.edited(cx)
+    }
+    fn duplicate_lines_up(&mut self, _: &DuplicateLinesUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.duplicate_lines(false);
+        self.edited(cx)
+    }
+    fn duplicate_lines_down(&mut self, _: &DuplicateLinesDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.duplicate_lines(true);
+        self.edited(cx)
+    }
+    fn select_line(&mut self, _: &SelectLine, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.select_lines();
+        self.moved(cx)
+    }
+    fn collapse_selection(&mut self, _: &CollapseSelection, _: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.collapse_selection();
+        self.moved(cx)
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let s = self.buffer.selected_text();
@@ -885,6 +961,20 @@ impl Render for Editor {
             .on_action(cx.listener(Self::select_right))
             .on_action(cx.listener(Self::select_up))
             .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::delete_word_backward))
+            .on_action(cx.listener(Self::delete_word_forward))
+            .on_action(cx.listener(Self::delete_to_line_start))
+            .on_action(cx.listener(Self::delete_to_line_end))
+            .on_action(cx.listener(Self::delete_line))
+            .on_action(cx.listener(Self::open_line_below))
+            .on_action(cx.listener(Self::open_line_above))
+            .on_action(cx.listener(Self::outdent))
+            .on_action(cx.listener(Self::move_lines_up))
+            .on_action(cx.listener(Self::move_lines_down))
+            .on_action(cx.listener(Self::duplicate_lines_up))
+            .on_action(cx.listener(Self::duplicate_lines_down))
+            .on_action(cx.listener(Self::select_line))
+            .on_action(cx.listener(Self::collapse_selection))
             .on_action(cx.listener(Self::move_word_left))
             .on_action(cx.listener(Self::move_word_right))
             .on_action(cx.listener(Self::select_word_left))

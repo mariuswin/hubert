@@ -11,6 +11,9 @@ use helix_core::{
 use crate::io::LoadedText;
 use crate::style::StyleLayer;
 
+#[path = "buffer_lines.rs"]
+mod lines;
+
 /// Consecutive edits of the same kind within this window form one undo step.
 const UNDO_GROUP_TIMEOUT: Duration = Duration::from_millis(1000);
 

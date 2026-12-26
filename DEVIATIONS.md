@@ -74,7 +74,14 @@ are listed at the end.
     Shift+arrows. Hubert also binds the other usual CUA keys: Ctrl+Y and
     Ctrl+Shift+Z (redo), Ctrl+A, Ctrl+Left/Right, Ctrl+Home/End,
     Ctrl+Insert, Shift+Insert, Shift+Delete, Tab, Ctrl+S, Ctrl+Shift+S,
-    Ctrl+W (close buffer) and Ctrl+Q. Since the search commands arrived
+    Ctrl+W (close buffer) and Ctrl+Q; and the word and line keys of
+    VS Code and other CUA editors (asked for on 2026-12-26):
+    Ctrl+(Shift+)Backspace/Delete delete by word (to the line edge),
+    Ctrl+Shift+K deletes lines, Ctrl+(Shift+)Enter opens a line,
+    Shift+Tab outdents, Alt+(Shift+)Up/Down moves (duplicates) lines,
+    Ctrl+L selects lines, Escape drops cursors and the selection. In a
+    picker, the keys that would add a line break accept instead, and
+    Alt+Up/Down move the selection. Since the search commands arrived
     (see below), Ctrl+O searches files below the current folder as in the
     user's Emacs setup; the portal Open dialog moved to the command palette
     and Alt+M F F.
