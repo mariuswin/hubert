@@ -45,6 +45,7 @@ pub fn action(name: &str) -> Option<Box<dyn Action>> {
         "paste" => Box::new(e::Paste),
         "undo" => Box::new(e::Undo),
         "redo" => Box::new(e::Redo),
+        "fill-paragraph" => Box::new(e::FillParagraph),
 
         "save" => Box::new(w::Save),
         "save-as" => Box::new(w::SaveAs),
@@ -103,6 +104,7 @@ pub const NAMES: &[&str] = &[
     "paste",
     "undo",
     "redo",
+    "fill-paragraph",
     "save",
     "save-as",
     "open-dialog",

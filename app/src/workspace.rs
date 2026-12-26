@@ -21,6 +21,7 @@ use gpui::{
     SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 use hubert_chez::Value;
+use hubert_core::fill::Syntax;
 use hubert_core::io::LoadedText;
 use hubert_core::{Buffer, Selection, io};
 use hubert_render::editor::{Editor, EditorStyle, InsertText};
@@ -144,6 +145,8 @@ pub struct Workspace {
     status_style: StatusStyle,
     /// Text column width in characters for every editor (None: full width).
     measure: Option<usize>,
+    /// Auto-fill from Scheme: fill column and the file extensions it is on for.
+    auto_fill: Option<(usize, Vec<String>)>,
     /// The last `theme` request, laid over the base again when fonts change.
     last_theme: Option<Vec<Value>>,
     title: String,
@@ -187,6 +190,7 @@ impl Workspace {
             message_gen: 0,
             status_style: StatusStyle::Bar,
             measure: None,
+            auto_fill: None,
             last_theme: None,
             title: String::new(),
             ui_font,
@@ -210,6 +214,8 @@ impl Workspace {
             e.set_buffer(buffer, cx);
             e
         });
+        let rule = self.auto_fill.clone();
+        e.update(cx, |e, _| apply_auto_fill(e, rule.as_ref()));
         self._subs.push(cx.observe(&e, |_, _, cx| cx.notify()));
         e
     }
@@ -661,6 +667,19 @@ impl Workspace {
                             e.measure = m;
                             cx.notify();
                         });
+                    }
+                    "auto-fill" => {
+                        let exts = match arg(2) {
+                            Some(Value::List(xs)) => xs.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                            _ => Vec::new(),
+                        };
+                        self.auto_fill = int_arg(1).filter(|&n| n > 0).map(|n| (n as usize, exts));
+                        let rule = self.auto_fill.clone();
+                        for it in &self.items {
+                            if let Item::Text(e) = it {
+                                e.update(cx, |e, _| apply_auto_fill(e, rule.as_ref()));
+                            }
+                        }
                     }
                     "status-style" => {
                         self.status_style = match str_arg(1).as_deref() {
@@ -1636,6 +1655,22 @@ enum Target {
     Pos(usize),
     /// The buffer's own cursor (resolved before reaching the pane).
     Cursor,
+}
+
+/// Turns auto-fill on for `e` if its file's extension is in the rule.
+fn apply_auto_fill(e: &mut Editor, rule: Option<&(usize, Vec<String>)>) {
+    let ext = e.buffer.path().and_then(|p| p.extension()).and_then(|x| x.to_str()).map(str::to_ascii_lowercase);
+    e.auto_fill = match (rule, ext) {
+        (Some((width, exts)), Some(ext)) if exts.iter().any(|x| x.eq_ignore_ascii_case(&ext)) => {
+            let syntax = match ext.as_str() {
+                "md" | "markdown" => Syntax::Markdown,
+                "org" => Syntax::Org,
+                _ => Syntax::Text,
+            };
+            Some((*width, syntax))
+        }
+        _ => None,
+    };
 }
 
 fn path_value(p: &Path) -> Value {

@@ -40,6 +40,8 @@
 (define-builtin paste "Paste the clipboard at every cursor.")
 (define-builtin undo "Undo the last change.")
 (define-builtin redo "Redo the last undone change.")
+(define-builtin fill-paragraph
+  "Hard-wrap the paragraph around the cursor at the fill column.")
 
 ;;; ----- files and windows --------------------------------------------------
 
@@ -88,7 +90,8 @@
   "Ctrl+KeyX" 'cut                 "Shift+Delete" 'cut
   "Ctrl+KeyV" 'paste               "Shift+Insert" 'paste
   "Ctrl+KeyZ" 'undo
-  "Ctrl+Shift+KeyZ" 'redo          "Ctrl+KeyY" 'redo)
+  "Ctrl+Shift+KeyZ" 'redo          "Ctrl+KeyY" 'redo
+  "Alt+KeyQ" 'fill-paragraph)
 
 ;;; ----- the global keymap --------------------------------------------------
 

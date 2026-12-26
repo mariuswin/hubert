@@ -327,7 +327,10 @@ consult style), and the file browser's logic in Scheme, with commands.
     colour scheme over it again), and the paper themes. A theme face may
     now set a size (`(scale 1.35)`), which replaces the built-in face's
     size. Fonts set in `init.scm` follow the same brief first frame as
-    themes (item 45).
+    themes (item 45). Hard wrap: auto-fill and `fill-paragraph` (Alt+Q) are
+    Rust (`core/src/fill.rs`, run on each keystroke inside the typing undo
+    step); Scheme turns them on per file extension (`auto-fill`,
+    `fill-column`).
 
 ## Scheduled for later milestones (not deviations)
 
