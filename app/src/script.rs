@@ -24,6 +24,7 @@ use crate::keys::Keymaps;
 /// The built-in Scheme files, in load order.
 const SOURCES: &[(&str, &str)] = &[
     ("core.scm", include_str!("../../scheme/hubert/core.scm")),
+    ("ui.scm", include_str!("../../scheme/hubert/ui.scm")),
     ("keys.scm", include_str!("../../scheme/hubert/keys.scm")),
     ("search.scm", include_str!("../../scheme/hubert/search.scm")),
     ("files.scm", include_str!("../../scheme/hubert/files.scm")),
@@ -229,6 +230,7 @@ mod tests {
             loop {
                 match futures::executor::block_on(rx.next()).expect("Scheme thread gone") {
                     Request::Query(q, reply) => reply.send(answer(&q)).unwrap(),
+                    Request::Do(v) if head(&v) == "status-line" => {}
                     Request::Do(v) => return v,
                 }
             }
@@ -279,6 +281,93 @@ mod tests {
         let v = next(&answer);
         assert_eq!(head(&v), "message");
         assert!(v.items()[1].as_str().unwrap().contains("car"), "{v:?}");
+        assert_eq!(head(&next(&answer)), "done");
+
+        // The file browser's trash: state query, a dialog, a background
+        // job, then the report and a reload.
+        let dired = |q: &Value| match head(q) {
+            "dired-state" => Value::List(vec![
+                Value::List(vec![Value::sym("dir"), Value::str("/d")]),
+                Value::List(vec![Value::sym("current"), Value::str("/d/a.txt")]),
+                Value::List(vec![Value::sym("marked"), Value::List(vec![])]),
+            ]),
+            "home" => Value::str("/home/u"),
+            _ => Value::Bool(false),
+        };
+        assert!(link.send(Value::List(vec![Value::sym("command"), Value::sym("dired-trash")])));
+        let v = next(&dired);
+        assert_eq!(head(&v), "confirm", "{v:?}");
+        assert_eq!(v.items()[2], Value::str("Move a.txt to the trash?"));
+        let id = v.items()[1].clone();
+        assert_eq!(head(&next(&dired)), "done");
+        assert!(link.send(Value::List(vec![Value::sym("resume"), id, Value::Int(0)])));
+        let v = next(&dired);
+        assert_eq!(head(&v), "fs-job", "{v:?}");
+        assert_eq!(v.items()[2], Value::sym("trash"));
+        assert_eq!(v.items()[3], Value::List(vec![Value::str("/d/a.txt")]));
+        let id = v.items()[1].clone();
+        assert_eq!(head(&next(&dired)), "done");
+        let result = Value::List(vec![
+            Value::List(vec![Value::sym("done"), Value::Int(1)]),
+            Value::List(vec![Value::sym("errors"), Value::List(vec![])]),
+            Value::List(vec![Value::sym("paths"), Value::List(vec![Value::str("/t/a.txt")])]),
+        ]);
+        assert!(link.send(Value::List(vec![Value::sym("resume"), id, result])));
+        assert_eq!(next(&dired), Value::List(vec![Value::sym("message"), Value::str("Trashed 1 item(s)")]));
+        assert_eq!(next(&dired), Value::List(vec![Value::sym("dired"), Value::sym("reload")]));
+        assert_eq!(head(&next(&dired)), "done");
+
+        // History comes from the dired-visit hook, which is not waited for.
+        for d in ["/a", "/a/b"] {
+            assert!(link.send(Value::List(vec![Value::sym("hook"), Value::sym("dired-visit"), Value::str(d)])));
+            assert_eq!(next(&dired), Value::List(vec![Value::sym("zoxide-add"), Value::str(d)]));
+        }
+        let state_b = |q: &Value| match head(q) {
+            "dired-state" => Value::List(vec![Value::List(vec![Value::sym("dir"), Value::str("/a/b")])]),
+            _ => Value::Bool(false),
+        };
+        assert!(link.send(Value::List(vec![Value::sym("command"), Value::sym("dired-history-back")])));
+        assert_eq!(next(&state_b), Value::List(vec![Value::sym("open-dir"), Value::str("/a"), Value::str("/a/b")]));
+        assert_eq!(head(&next(&state_b)), "done");
+
+        // Options reach the picker spec.
+        assert!(link.send(Value::List(vec![
+            Value::sym("eval"),
+            Value::str(
+                "(begin (set-option! 'picker-layout 'floating) (set-option! 'picker-preview 'window) (search-lines))"
+            ),
+        ])));
+        let v = next(&answer);
+        assert_eq!(head(&v), "picker", "{v:?}");
+        let spec = &v.items()[2];
+        assert_eq!(spec.get_str("layout").as_deref(), Some("floating"));
+        assert_eq!(spec.get_str("preview-style").as_deref(), Some("window"));
+        assert!(spec.get("live").is_none(), "the pane replaces the live editor preview");
+        let id = v.items()[1].clone();
+        assert_eq!(head(&next(&answer)), "done");
+        assert!(link.send(Value::List(vec![Value::sym("resume"), id, Value::Bool(false)])));
+        assert_eq!(head(&next(&answer)), "done");
+
+        // Picking a Scheme item returns its value: the palette runs it.
+        assert!(link.send(Value::List(vec![Value::sym("command"), Value::sym("command-palette")])));
+        let v = next(&answer);
+        assert_eq!(head(&v), "picker", "{v:?}");
+        let id = v.items()[1].clone();
+        let items = v.items()[2].get_list("items").unwrap();
+        let i = items.iter().position(|it| it.items()[0] == Value::str("picker-toggle-layout")).unwrap();
+        assert_eq!(head(&next(&answer)), "done");
+        let pick = Value::List(vec![Value::sym("item"), Value::Int(i as i64)]);
+        assert!(link.send(Value::List(vec![Value::sym("resume"), id, pick])));
+        assert_eq!(next(&answer), Value::List(vec![Value::sym("message"), Value::str("Pickers: bottom")]));
+        assert_eq!(head(&next(&answer)), "done");
+
+        // Scheme status segments are sent when their text changes.
+        assert!(
+            link.send(Value::List(vec![Value::sym("eval"), Value::str("(define-status-segment (hello) \"hi\")"),]))
+        );
+        let v = next(&answer);
+        assert_eq!(head(&v), "status-segments", "{v:?}");
+        assert_eq!(v.items()[1], Value::List(vec![Value::List(vec![Value::sym("hello"), Value::str("hi")])]));
         assert_eq!(head(&next(&answer)), "done");
 
         // Every declared built-in exists in Rust.

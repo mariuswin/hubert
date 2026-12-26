@@ -1,12 +1,12 @@
 //! Built-in commands: the names Scheme declares with `define-builtin`,
 //! mapped to the GPUI actions that carry them out. An action goes to the
-//! focused element, so `copy` copies text in an editor and files in the
-//! file browser only if the keymap says so (`dired-copy` is its own name).
+//! focused element. The file browser has no built-ins: its commands are
+//! Scheme (`scheme/hubert/files.scm`).
 
 use gpui::Action;
 use hubert_render::editor as e;
 
-use crate::{dired as d, picker as p, workspace as w};
+use crate::{picker as p, workspace as w};
 
 /// The action for built-in command `name`.
 pub fn action(name: &str) -> Option<Box<dyn Action>> {
@@ -62,33 +62,6 @@ pub fn action(name: &str) -> Option<Box<dyn Action>> {
         "picker-toggle-fuzzy" => Box::new(p::ToggleFuzzy),
         "picker-preview" => Box::new(p::Preview),
 
-        "dired-open" => Box::new(d::Open),
-        "dired-open-external" => Box::new(d::OpenExternal),
-        "dired-up" => Box::new(d::Up),
-        "dired-backspace" => Box::new(d::Backspace),
-        "dired-history-back" => Box::new(d::HistoryBack),
-        "dired-history-forward" => Box::new(d::HistoryForward),
-        "dired-parent" => Box::new(d::Parent),
-        "dired-toggle-hidden" => Box::new(d::ToggleHidden),
-        "dired-dot" => Box::new(d::Dot),
-        "dired-space" => Box::new(d::Space),
-        "dired-toggle-details" => Box::new(d::ToggleDetails),
-        "dired-toggle-subtree" => Box::new(d::ToggleSubtree),
-        "dired-mark-down" => Box::new(d::MarkDown),
-        "dired-mark-up" => Box::new(d::MarkUp),
-        "dired-toggle-mark" => Box::new(d::ToggleMark),
-        "dired-toggle-all-marks" => Box::new(d::ToggleAllMarks),
-        "dired-escape" => Box::new(d::Escape),
-        "dired-copy" => Box::new(d::CopyFiles),
-        "dired-cut" => Box::new(d::CutFiles),
-        "dired-paste" => Box::new(d::PasteFiles),
-        "dired-trash" => Box::new(d::TrashFiles),
-        "dired-delete" => Box::new(d::DeleteFiles),
-        "dired-rename" => Box::new(d::Rename),
-        "dired-rename-apply" => Box::new(d::RenameApply),
-        "dired-rename-abort" => Box::new(d::RenameAbort),
-        "dired-refresh" => Box::new(d::Refresh),
-        "dired-copy-path" => Box::new(d::CopyPath),
         _ => return None,
     };
     Some(a)
@@ -144,33 +117,6 @@ pub const NAMES: &[&str] = &[
     "picker-cancel",
     "picker-toggle-fuzzy",
     "picker-preview",
-    "dired-open",
-    "dired-open-external",
-    "dired-up",
-    "dired-backspace",
-    "dired-history-back",
-    "dired-history-forward",
-    "dired-parent",
-    "dired-toggle-hidden",
-    "dired-dot",
-    "dired-space",
-    "dired-toggle-details",
-    "dired-toggle-subtree",
-    "dired-mark-down",
-    "dired-mark-up",
-    "dired-toggle-mark",
-    "dired-toggle-all-marks",
-    "dired-escape",
-    "dired-copy",
-    "dired-cut",
-    "dired-paste",
-    "dired-trash",
-    "dired-delete",
-    "dired-rename",
-    "dired-rename-apply",
-    "dired-rename-abort",
-    "dired-refresh",
-    "dired-copy-path",
 ];
 
 #[cfg(test)]

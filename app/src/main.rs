@@ -9,9 +9,11 @@ mod dired;
 mod fsops;
 mod keys;
 mod picker;
+mod preview;
 mod prompt;
 mod script;
 mod search;
+mod status;
 mod workspace;
 
 use std::path::PathBuf;

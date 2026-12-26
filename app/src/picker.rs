@@ -1,7 +1,11 @@
-//! The picker: a prompt line with a vertical candidate list under the
-//! editor, like vertico + consult. Every search (recent files, folders,
-//! files, lines, ripgrep, buffers, commands) is a picker with a different
-//! candidate source.
+//! The picker: a prompt line with a vertical candidate list. Every search
+//! (recent files, folders, files, lines, ripgrep, buffers, commands) is a
+//! picker with a different candidate source.
+//!
+//! Two layouts: under the editor like vertico + consult, or floating near
+//! the top of the window like VS Code's quick open. Either can have a
+//! preview pane next to the list that shows the selected entry (the
+//! workspace fills it); without one, previews go to the editor itself.
 //!
 //! The prompt is a one-line [`Editor`], so all editing keys work in it.
 //! Up/Down (or Ctrl+N/Ctrl+P) move, PageUp/PageDown page, Enter accepts,
@@ -16,7 +20,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, SharedString, StyledText,
-    Task, Window, actions, div, prelude::*, px, rgb,
+    Task, Window, actions, div, prelude::*, px, relative, rgb,
 };
 use hubert_core::Buffer;
 use hubert_render::editor::{Editor, EditorEvent, EditorStyle};
@@ -76,11 +80,17 @@ pub struct Spec {
     pub live_preview: bool,
     /// Candidate selected when the list first fills (index into the list).
     pub initial: Option<usize>,
+    /// Float near the top of the window instead of sitting under the editor.
+    pub floating: bool,
+    /// Show the selected entry in a pane next to the list.
+    pub pane: bool,
 }
 
 pub enum PickerEvent {
     Accept(Action),
     Preview(Action),
+    /// The preview pane should show this entry (None: nothing selected).
+    Pane(Option<Action>),
     /// The typed text, for [`Source::Input`] prompts.
     Input(String),
     Cancel,
@@ -116,6 +126,9 @@ pub struct Picker {
     initial_done: bool,
     /// The candidate last sent as a live preview.
     previewed: Option<usize>,
+    /// The preview pane, and the candidate it was last asked to show.
+    pub pane: Option<Entity<Editor>>,
+    paned: Option<Option<usize>>,
     grep_term: String,
     grep_cancel: Option<Arc<AtomicBool>>,
     _grep_task: Option<Task<()>>,
@@ -135,6 +148,15 @@ impl Picker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let pane = spec.pane.then(|| {
+            let (style, theme) = (style.clone(), theme.clone());
+            cx.new(|cx| {
+                let mut e = Editor::new(Buffer::default(), style, theme, cx);
+                e.soft_wrap = false;
+                e.buffer.set_read_only(true);
+                e
+            })
+        });
         let input = cx.new(|cx| {
             let mut style = style;
             style.padding = px(6.);
@@ -173,6 +195,8 @@ impl Picker {
             status: None,
             initial_done: false,
             previewed: None,
+            pane,
+            paned: None,
             grep_term: String::new(),
             grep_cancel: None,
             _grep_task: None,
@@ -196,6 +220,10 @@ impl Picker {
     pub fn set_loading(&mut self, loading: bool, cx: &mut Context<Self>) {
         self.loading = loading;
         cx.notify();
+    }
+
+    pub fn floating(&self) -> bool {
+        self.spec.floating
     }
 
     pub fn set_status(&mut self, status: Option<String>, cx: &mut Context<Self>) {
@@ -404,6 +432,10 @@ impl Picker {
 
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
         let current = self.selected_candidate_index();
+        if self.pane.is_some() && self.paned != Some(current) {
+            self.paned = Some(current);
+            cx.emit(PickerEvent::Pane(self.selected_action()));
+        }
         // Before the initial entry has arrived, nothing to preview yet.
         if self.spec.live_preview
             && (self.spec.initial.is_none() || self.initial_done)
@@ -486,7 +518,7 @@ impl Focusable for Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.filtered.len();
         let fuzzy_hint = match self.mode {
             Mode::Fuzzy => "[fzf]",
@@ -548,7 +580,46 @@ impl Render for Picker {
             rows.push(div().px_3().py_1().text_color(rgb(0x6e7781)).child(msg).into_any_element());
         }
         let _ = &self.theme;
-        div()
+        let border = rgb(0xd0d7de);
+        let floating = self.spec.floating;
+        let list = div().flex().flex_col().py_1().min_w_0().children(rows);
+        let body = match &self.pane {
+            Some(pane) => div()
+                .flex()
+                .flex_row()
+                .h(px(ROWS as f32 * 23. + 8.))
+                .child(list.w(relative(0.42)).flex_none().overflow_hidden())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .border_l_1()
+                        .border_color(border)
+                        .bg(rgb(0xffffff))
+                        .child(pane.clone()),
+                ),
+            None => div().child(list),
+        };
+        let input_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .when(floating, |d| d.border_b_1())
+            .when(!floating, |d| d.border_t_1())
+            .border_color(border)
+            .child(
+                div()
+                    .flex_none()
+                    .pl_3()
+                    .text_color(rgb(0x57606a))
+                    .font_weight(FontWeight::BOLD)
+                    .child(format!("{} ({count})", self.spec.prompt)),
+            )
+            .child(div().flex_1().min_w_0().h(px(34.)).child(self.input.clone()))
+            .when_some(self.status.clone(), |d, s| d.child(div().flex_none().px_2().text_color(rgb(0xbc4c00)).child(s)))
+            .child(div().flex_none().px_3().text_color(rgb(0x8c959f)).child(fuzzy_hint));
+        let root = div()
             .key_context("Picker")
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_prev))
@@ -558,36 +629,26 @@ impl Render for Picker {
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::toggle_fuzzy))
             .on_action(cx.listener(Self::preview))
-            .w_full()
             .flex()
             .flex_col()
             .font_family(self.ui_font.clone())
             .text_size(px(14.))
-            .bg(rgb(0xf6f8fa))
-            .border_t_1()
-            .border_color(rgb(0xd0d7de))
-            .child(div().flex().flex_col().py_1().children(rows))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(rgb(0xd0d7de))
-                    .child(
-                        div()
-                            .flex_none()
-                            .pl_3()
-                            .text_color(rgb(0x57606a))
-                            .font_weight(FontWeight::BOLD)
-                            .child(format!("{} ({count})", self.spec.prompt)),
-                    )
-                    .child(div().flex_1().min_w_0().h(px(34.)).child(self.input.clone()))
-                    .when_some(self.status.clone(), |d, s| {
-                        d.child(div().flex_none().px_2().text_color(rgb(0xbc4c00)).child(s))
-                    })
-                    .child(div().flex_none().px_3().text_color(rgb(0x8c959f)).child(fuzzy_hint)),
-            )
+            .bg(rgb(0xf6f8fa));
+        if floating {
+            // VS Code's quick open: input on top, a box with a shadow.
+            let w = f32::from(window.viewport_size().width);
+            let width = if self.pane.is_some() { (w * 0.9).min(1500.) } else { (w * 0.9).min(760.) };
+            root.w(px(width))
+                .border_1()
+                .border_color(border)
+                .rounded_lg()
+                .shadow_lg()
+                .overflow_hidden()
+                .child(input_row)
+                .child(body)
+        } else {
+            root.w_full().border_t_1().border_color(border).child(body).child(input_row)
+        }
     }
 }
 
