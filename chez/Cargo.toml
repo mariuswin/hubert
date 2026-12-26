@@ -1,0 +1,9 @@
+[package]
+name = "hubert-chez"
+description = "Hubert's Rust-Scheme boundary (Chez Scheme)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hubert-chez-sys = { path = "../chez-sys" }

@@ -1,0 +1,20 @@
+Milestone 3 spike: Chez Scheme 10.4.1 (embedded in Hubert) vs Guile 3.0.11.
+Same Scheme code (chez/examples/spike/workload.scm), mean per run, laptop.
+Guile ran from compiled .go files (auto-compile, default optimisation).
+
+                                   Guile 3.0.11   Chez standalone   Chez embedded
+format 10k listing lines           10.9-11.2 ms   10.7 ms           10.5-13.1 ms
+1M keymap lookups (string keys)    74-85 ms       46-50 ms          44-51 ms
+build 10k entry vectors            2.5-2.9 ms     4.5 ms            4.4-6.3 ms
+natural sort 10k names (Scheme)    82-93 ms       19.6 ms           19.2 ms
+fib 27                             5.4-5.7 ms     1.9 ms            1.9 ms
+
+Boundary (Chez embedded, release build):
+boot from embedded boot files      45-58 ms
+Scheme -> Rust foreign call        5.5 ns
+Rust -> Scheme guarded call        113-118 ns
+list-dir: 10k #(name size mtime dir?) built in Rust, returned to Scheme: 1.2 ms
+
+Reading: string building and allocation run in each runtime's library and
+tie; logic written in Scheme (loops, comparisons, calls) is 3-5x faster in
+Chez. Embedding costs nothing compared with standalone Chez.

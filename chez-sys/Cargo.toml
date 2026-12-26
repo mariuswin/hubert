@@ -1,0 +1,12 @@
+[package]
+name = "hubert-chez-sys"
+description = "Raw Chez Scheme embedding bindings for Hubert"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+links = "kernel"
+
+[dependencies]
+
+[build-dependencies]
+cc = "1"
