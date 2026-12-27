@@ -499,6 +499,14 @@ hidden."
 end moves along."
   (%request (list 'output-append name text)))
 
+(define (output-input name)
+  "Let you type in output buffer NAME after its text so far. That text is
+protected; later output goes in above what you type."
+  (%request (list 'output-input name)))
+(define (output-take-input name)
+  "Return what you typed in output buffer NAME and protect it too."
+  (await 'output-take-input name))
+
 (define (editor-context)
   "What you are looking at: an alist with (file path-or-#f), (name n),
 (cursor line col), (selection text), (lines first last), (modified bool),

@@ -782,6 +782,35 @@ impl Workspace {
                             }
                         }
                     }
+                    "output-input" => {
+                        // Typing allowed after the output so far; output
+                        // goes in above what is typed.
+                        if let Some(name) = str_arg(1) {
+                            let i = self.output_buffer(&name, cx);
+                            if let Some(Item::Text(e)) = self.items.get(i) {
+                                e.update(cx, |e, cx| {
+                                    let end = e.buffer.text().len_chars();
+                                    e.buffer.set_read_only(false);
+                                    e.buffer.set_protected(Some(end));
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    }
+                    "output-take-input" => {
+                        if let (Some(id), Some(name)) = (int_arg(1), str_arg(2)) {
+                            let i = self.output_buffer(&name, cx);
+                            let text = match self.items.get(i) {
+                                Some(Item::Text(e)) => e.update(cx, |e, cx| {
+                                    let t = e.buffer.take_input();
+                                    cx.notify();
+                                    t
+                                }),
+                                _ => String::new(),
+                            };
+                            self.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(id), text.into()]), cx);
+                        }
+                    }
                     "zoxide-add" => {
                         if let Some(d) = str_arg(1) {
                             sources::zoxide_add(Path::new(&d));

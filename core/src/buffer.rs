@@ -80,6 +80,10 @@ pub struct Buffer {
     /// The name of a buffer without a file (an output buffer such as the
     /// agent's chat).
     name: Option<String>,
+    /// Text before this char index is protected: edits that touch it are
+    /// ignored. Generated output goes in at this index (see
+    /// [`Buffer::append_generated`]).
+    protected: Option<usize>,
 }
 
 impl Default for Buffer {
@@ -107,6 +111,7 @@ impl Buffer {
             changes: Vec::new(),
             read_only: false,
             name: None,
+            protected: None,
         }
     }
 
@@ -212,26 +217,60 @@ impl Buffer {
         self.selection = Selection::point(cursor.min(self.text.len_chars()));
     }
 
-    /// Appends `s` at the end, outside the undo history (generated output
-    /// that grows, such as a streamed answer). A cursor at the end moves
-    /// along; other cursors and selections stay where they are.
+    /// The end of the protected text, if part of the buffer is protected.
+    pub fn protected(&self) -> Option<usize> {
+        self.protected
+    }
+
+    /// Protects the text before char index `end` (clamped) from edits, or
+    /// nothing with `None`. Clears the undo history, whose steps could
+    /// reach into the protected text.
+    pub fn set_protected(&mut self, end: Option<usize>) {
+        self.commit_pending();
+        self.history = History::default();
+        self.protected = end.map(|e| e.min(self.text.len_chars()));
+    }
+
+    /// Whether `changes` touch the protected text (an insertion exactly at
+    /// its end does not).
+    fn touches_protected(&self, changes: &ChangeSet) -> bool {
+        self.protected.is_some_and(|p| changes.changes_iter().any(|(from, _, _)| from < p))
+    }
+
+    /// Adds generated text outside the undo history (output that grows,
+    /// such as a streamed answer). It goes at the end, or with a protected
+    /// part at the end of that part, which grows by it, so text typed
+    /// after it stays below. Cursors at or after that point move along;
+    /// cursors before it stay.
     pub fn append_generated(&mut self, s: &str) {
         if s.is_empty() {
             return;
         }
         self.commit_pending();
-        let end = self.text.len_chars();
-        let last_line = self.text.len_lines() - 1;
-        let at_end = self.selection.primary().head == end && self.selection.primary().is_empty();
-        self.text.insert(end, s);
+        let at = self.protected.unwrap_or(self.text.len_chars());
+        let line = self.text.char_to_line(at);
+        let len = s.chars().count();
+        self.text.insert(at, s);
         self.history = History::default();
         self.saved_revision = Some(0);
         self.changes.clear();
         self.version += 1;
-        self.line_edits.push(LineEdit { start: last_line, old_count: 1, new_count: self.text.len_lines() - last_line });
-        if at_end {
-            self.selection = Selection::point(self.text.len_chars());
+        self.line_edits.push(LineEdit { start: line, old_count: 1, new_count: 1 + count_line_breaks(s) });
+        let shift = |p: usize| if p >= at { p + len } else { p };
+        self.selection = self.selection.clone().transform(|r| Range::new(shift(r.anchor), shift(r.head)));
+        if let Some(p) = &mut self.protected {
+            *p += len;
         }
+    }
+
+    /// Takes the text after the protected part (typed input) and protects
+    /// it too; returns it. Without a protected part, takes nothing.
+    pub fn take_input(&mut self) -> String {
+        let Some(p) = self.protected else { return String::new() };
+        let end = self.text.len_chars();
+        let input = self.text.slice(p..end).to_string();
+        self.set_protected(Some(end));
+        input
     }
 
     /// The primary cursor as (line, column in chars), both 0-based.
@@ -428,6 +467,9 @@ impl Buffer {
     }
 
     fn apply(&mut self, transaction: Transaction, selection: Selection, kind: EditKind) {
+        if self.read_only || self.touches_protected(transaction.changes()) {
+            return;
+        }
         let now = Instant::now();
         let continues_group = matches!(&self.pending, Some(p)
             if p.kind == kind && kind != EditKind::Other && now.duration_since(p.last_edit) < UNDO_GROUP_TIMEOUT);
@@ -521,6 +563,9 @@ impl Buffer {
     }
 
     fn apply_history(&mut self, tx: Transaction) {
+        if self.touches_protected(tx.changes()) {
+            return;
+        }
         let mapped = self.selection.clone().map(tx.changes());
         self.apply_changes(tx.changes());
         self.selection = tx.selection().cloned().unwrap_or(mapped);
@@ -610,6 +655,35 @@ mod tests {
         b.append_generated("\nfour");
         assert_eq!(heads(&b), vec![2]);
         assert!(!b.can_undo());
+    }
+
+    #[test]
+    fn a_protected_part_takes_output_above_what_is_typed() {
+        let mut b = buf("Q1\nA1\n");
+        b.set_protected(Some(6));
+        b.move_doc_end(false);
+        b.insert_text("my question");
+        assert_eq!(b.text().to_string(), "Q1\nA1\nmy question");
+        // Edits inside the protected part are ignored, also line moves.
+        b.set_selection(Selection::point(1));
+        b.insert_text("x");
+        b.delete_backward();
+        b.move_lines(false);
+        assert_eq!(b.text().to_string(), "Q1\nA1\nmy question");
+        // Output goes in above the typed text; the cursor there moves along.
+        b.move_doc_end(false);
+        b.append_generated("more\n");
+        assert_eq!(b.text().to_string(), "Q1\nA1\nmore\nmy question");
+        assert_eq!(heads(&b), vec![b.text().len_chars()]);
+        assert_eq!(b.protected(), Some(11));
+        // Taking the input protects it.
+        assert_eq!(b.take_input(), "my question");
+        assert_eq!(b.protected(), Some(b.text().len_chars()));
+        b.insert_text("!");
+        assert_eq!(b.text().to_string(), "Q1\nA1\nmore\nmy question!");
+        b.delete_backward();
+        b.delete_backward();
+        assert_eq!(b.text().to_string(), "Q1\nA1\nmore\nmy question");
     }
 
     #[test]
