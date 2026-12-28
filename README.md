@@ -1,5 +1,9 @@
 # Hubert
 
+SHORT: Extremely zen text editor, with paper like user interface and super immersive and natural cooperation with your AI. Infinitely configurable like emacs but delivered with a sane, polished and opinionated standard configuration.
+
+Can be used in conjuction with Gliver in Guix for a fully configured Guile Scheme system.
+
 A native GUI text editor in Rust with [GPUI](https://crates.io/crates/gpui),
 programmable in Scheme ([Guile](https://www.gnu.org/software/guile/)).
 Proportional fonts, soft wrap by pixels, smooth at 4K and high refresh rates.
