@@ -7,8 +7,8 @@
 //! tried in order; a match whose ranges overlap an earlier one is dropped,
 //! and an opaque rule (code, math) claims its whole match so nothing
 //! inside it is touched. Lines are matched on their own; what spans lines
-//! (code blocks, multi-line formulas) is found by [`scan`] once per buffer
-//! version.
+//! (code blocks, multi-line formulas, tables) is found by [`scan`] once per
+//! buffer version.
 
 use hubert_core::Rope;
 use hubert_core::fill::Syntax;
@@ -119,12 +119,38 @@ pub struct MathBlock {
     pub latex: bool,
 }
 
-/// What spans lines: code blocks (left alone) and multi-line formulas.
+/// A table: rows of cells as written (inline markup included).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Table {
+    /// The rows; an empty row is a rule (Markdown's delimiter row, Org's
+    /// `|---+---|`).
+    pub rows: Vec<Vec<String>>,
+    /// Per column: 'l', 'c' or 'r'.
+    pub align: Vec<char>,
+    /// Rows before the first rule are the header (0: none).
+    pub header: usize,
+    /// Org's inline markup in the cells, else Markdown's.
+    pub org: bool,
+}
+
+/// A table over lines of their own, each starting with `|`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableBlock {
+    /// Chars from the start of its first line to the end of its last line
+    /// (a cursor there shows the source).
+    pub line_start: usize,
+    pub line_end: usize,
+    pub table: Table,
+}
+
+/// What spans lines: code blocks (left alone), multi-line formulas and
+/// tables.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Regions {
     /// Char ranges of code blocks, fences included.
     pub code: Vec<(usize, usize)>,
     pub math: Vec<MathBlock>,
+    pub tables: Vec<TableBlock>,
 }
 
 impl Regions {
@@ -135,6 +161,114 @@ impl Regions {
     pub fn math_at(&self, start: usize, end: usize) -> Option<&MathBlock> {
         self.math.iter().find(|m| m.start < end.max(start + 1) && start < m.end)
     }
+
+    pub fn table_at(&self, start: usize, end: usize) -> Option<&TableBlock> {
+        self.tables.iter().find(|t| t.line_start < end.max(start + 1) && start < t.line_end)
+    }
+}
+
+/// The cells of a table line: split at `|` outside code spans, `\|` kept
+/// as a bar.
+fn cells(line: &str) -> Vec<String> {
+    let body = line.trim();
+    let body = body.strip_prefix('|').unwrap_or(body);
+    let body = match body.strip_suffix('|') {
+        Some(b) if !b.ends_with('\\') => b,
+        _ => body,
+    };
+    let mut out = Vec::new();
+    let mut cell = String::new();
+    let (mut code, mut escaped) = (false, false);
+    for c in body.chars() {
+        match c {
+            '|' if escaped => {
+                cell.pop();
+                cell.push('|');
+            }
+            '|' if !code => out.push(std::mem::take(&mut cell).trim().to_string()),
+            '`' => {
+                code = !code;
+                cell.push(c);
+            }
+            _ => cell.push(c),
+        }
+        escaped = c == '\\';
+    }
+    out.push(cell.trim().to_string());
+    out
+}
+
+/// Markdown's delimiter row (`|---|:--:|`): the alignment per column.
+fn delimiter_row(line: &str) -> Option<Vec<char>> {
+    let cells = cells(line);
+    cells
+        .iter()
+        .map(|c| {
+            let dashes = c.trim_start_matches(':').trim_end_matches(':');
+            if dashes.is_empty() || !dashes.chars().all(|d| d == '-') {
+                return None;
+            }
+            Some(match (c.starts_with(':'), c.ends_with(':')) {
+                (true, true) => 'c',
+                (false, true) => 'r',
+                _ => 'l',
+            })
+        })
+        .collect()
+}
+
+fn numeric(cell: &str) -> bool {
+    let t = cell.trim_end_matches('%');
+    !t.is_empty()
+        && t.chars().any(|c| c.is_ascii_digit())
+        && t.chars().enumerate().all(|(i, c)| c.is_ascii_digit() || ".,".contains(c) || (i == 0 && "+-".contains(c)))
+}
+
+/// A table from its lines, or `None` when they do not make one (Markdown
+/// needs a delimiter row as its second line).
+fn table(lines: &[&str], syntax: Syntax) -> Option<Table> {
+    let org = syntax == Syntax::Org;
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut align = Vec::new();
+    if org {
+        for line in lines {
+            if line.trim_start().starts_with("|-") {
+                rows.push(Vec::new());
+            } else {
+                rows.push(cells(line));
+            }
+        }
+    } else {
+        align = delimiter_row(lines.get(1)?)?;
+        rows.push(cells(lines[0]));
+        rows.push(Vec::new());
+        rows.extend(lines[2..].iter().map(|l| cells(l)));
+    }
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if columns == 0 {
+        return None;
+    }
+    for row in rows.iter_mut().filter(|r| !r.is_empty()) {
+        row.resize(columns, String::new());
+    }
+    let first_rule = rows.iter().position(Vec::is_empty);
+    let header = match first_rule {
+        Some(i) if i > 0 && rows[i..].iter().any(|r| !r.is_empty()) => i,
+        _ => 0,
+    };
+    if org {
+        // As Org aligns them: columns of mostly numbers to the right.
+        align = (0..columns)
+            .map(|c| {
+                let body: Vec<&String> =
+                    rows[header..].iter().filter(|r| !r.is_empty() && !r[c].is_empty()).map(|r| &r[c]).collect();
+                let numbers = body.iter().filter(|c| numeric(c)).count();
+                if !body.is_empty() && numbers * 2 > body.len() { 'r' } else { 'l' }
+            })
+            .collect();
+    }
+    align.resize(columns, 'l');
+    Some(Table { rows, align, header, org })
 }
 
 /// Finds code blocks and multi-line formulas.
@@ -143,6 +277,17 @@ pub fn scan(rope: &Rope, syntax: Syntax) -> Regions {
     let mut code_start: Option<usize> = None;
     // (start char of the delimiter, its line start, closing delimiter, latex)
     let mut math: Option<(usize, usize, &str, bool, String)> = None;
+    // Lines of a table so far: (line start, line end, text).
+    let mut table_lines: Vec<(usize, usize, String)> = Vec::new();
+    let flush = |lines: &mut Vec<(usize, usize, String)>, regions: &mut Regions| {
+        if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
+            let texts: Vec<&str> = lines.iter().map(|l| l.2.as_str()).collect();
+            if let Some(table) = table(&texts, syntax) {
+                regions.tables.push(TableBlock { line_start: first.0, line_end: last.1, table });
+            }
+        }
+        lines.clear();
+    };
     let mut line_start = 0;
     for line in rope.lines() {
         let text: String = line.chars().collect();
@@ -152,6 +297,12 @@ pub fn scan(rope: &Rope, syntax: Syntax) -> Regions {
         let indent = body.chars().count() - trimmed.chars().count();
         let lower = trimmed.to_ascii_lowercase();
         let line_end = line_start + body.chars().count();
+        if math.is_none() && code_start.is_none() && syntax != Syntax::Text && trimmed.starts_with('|') {
+            table_lines.push((line_start, line_end, body.to_string()));
+            line_start += len;
+            continue;
+        }
+        flush(&mut table_lines, &mut regions);
         if let Some((start, first_line, close, latex, mut source)) = math.take() {
             if let Some(at) = body.find(close) {
                 source.push_str(&body[..at]);
@@ -200,6 +351,7 @@ pub fn scan(rope: &Rope, syntax: Syntax) -> Regions {
         }
         line_start += len;
     }
+    flush(&mut table_lines, &mut regions);
     if let Some(start) = code_start {
         regions.code.push((start, rope.len_chars()));
     }
@@ -268,5 +420,43 @@ mod tests {
         assert!(!m.latex);
         assert!(r.in_code(code_start + 4, code_start + 5));
         assert!(r.math_at(m.start + 3, m.start + 4).is_some());
+    }
+
+    #[test]
+    fn scan_finds_markdown_tables() {
+        let text = "intro\n| Name | Count |\n|:-----|------:|\n| `a|b` | 3 |\n| c \\| d | 12 |\nafter\n| not | a table |\n";
+        let r = scan(&Rope::from_str(text), Syntax::Markdown);
+        assert_eq!(r.tables.len(), 1, "a Markdown table needs its delimiter row");
+        let t = &r.tables[0];
+        assert_eq!(&text[t.line_start..t.line_end], "| Name | Count |\n|:-----|------:|\n| `a|b` | 3 |\n| c \\| d | 12 |");
+        assert_eq!(
+            t.table.rows,
+            vec![
+                vec!["Name".to_string(), "Count".into()],
+                vec![],
+                vec!["`a|b`".into(), "3".into()],
+                vec!["c | d".into(), "12".into()],
+            ]
+        );
+        assert_eq!(t.table.align, vec!['l', 'r']);
+        assert_eq!(t.table.header, 1);
+        assert!(r.table_at(t.line_start + 2, t.line_start + 3).is_some());
+        assert!(r.table_at(0, 5).is_none());
+    }
+
+    #[test]
+    fn scan_finds_org_tables() {
+        let text = "* Heading\n| Item | Price |\n|------+-------|\n| tea  | 2.50  |\n| cake | 4     |\n\n#+begin_src\n| code |\n#+end_src\n";
+        let r = scan(&Rope::from_str(text), Syntax::Org);
+        assert_eq!(r.tables.len(), 1, "not inside a source block");
+        let t = &r.tables[0].table;
+        assert_eq!(t.rows.len(), 4);
+        assert!(t.rows[1].is_empty());
+        assert_eq!(t.header, 1);
+        assert_eq!(t.align, vec!['l', 'r'], "numbers align right");
+        assert!(t.org);
+        let plain = scan(&Rope::from_str("| a | b |\n| c | d |\n"), Syntax::Org);
+        assert_eq!(plain.tables[0].table.header, 0, "no rule, no header");
+        assert!(scan(&Rope::from_str("| a |\n"), Syntax::Text).tables.is_empty());
     }
 }

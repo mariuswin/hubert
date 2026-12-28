@@ -117,6 +117,7 @@ impl Element for EditorElement {
             cursors.sort_unstable();
             let base_dir = ed.buffer.path().and_then(|p| p.parent()).map(|p| p.to_path_buf());
             let math_color = ed.theme.faces.default_face().foreground.unwrap_or(hubert_core::style::Rgba(0x000000ff));
+            let family = ed.theme.faces.default_face().family.clone().unwrap_or_else(|| "".into());
             let scale = window.scale_factor();
             {
                 let mut shaper =
@@ -131,6 +132,7 @@ impl Element for EditorElement {
                         math_size: f32::from(ed.style.font_size),
                         math_color,
                         scale,
+                        family: &family,
                     });
                 }
                 ed.view.configure(&rope, row_height, wrap, style_key, text_h);

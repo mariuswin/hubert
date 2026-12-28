@@ -196,6 +196,13 @@ Formulas render with Typst: `$pi r^2$` in the line, `$$ … $$` displayed
 `$\frac{a}{b}$`, `\(…\)`, `\[…\]` (a formula with a backslash counts as
 LaTeX). They use Typst's New Computer Modern Math in the text colour; one
 that does not compile shows its source.
+
+Tables, Markdown (with its `|---|` row) and Org, are typeset by Typst like a
+table in a paper: rules above, below and under the header, no vertical
+lines, columns aligned as the `:--:` row says (in Org, columns of numbers
+to the right), and emphasis, code, links and formulas in the cells. With
+the cursor in a table its source shows in the code font, so the columns
+line up while you edit.
 The rules are Scheme data in `markup.scm`: a regular expression with an
 action per group (`hide`, a replacement string, `(face "markup.bold")`,
 `math`, `image`, ...); `(add-markup-rule! 'markdown (markup-rule

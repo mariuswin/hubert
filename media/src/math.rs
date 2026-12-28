@@ -23,7 +23,7 @@ use crate::picture::demultiply;
 const MITEX_PRELUDE: &str = include_str!("../../vendor/mitex/specs/prelude.typ");
 const MITEX_STANDARD: &str = include_str!("../../vendor/mitex/specs/latex/standard.typ");
 
-struct MathWorld {
+pub(crate) struct MathWorld {
     library: LazyHash<Library>,
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
@@ -85,7 +85,7 @@ thread_local! {
 }
 
 /// A Typst string literal holding `s`.
-fn typst_string(s: &str) -> String {
+pub(crate) fn typst_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -123,7 +123,7 @@ fn document(source: &str, display: bool, latex: bool, size: f32, color: u32) -> 
 }
 
 /// The baseline of the first line in `frame`, from its top.
-fn baseline(frame: &Frame, y: f64) -> Option<f64> {
+pub(crate) fn baseline(frame: &Frame, y: f64) -> Option<f64> {
     for (pos, item) in frame.items() {
         match item {
             FrameItem::Group(g) if g.frame.has_baseline() => {
@@ -145,15 +145,20 @@ fn baseline(frame: &Frame, y: f64) -> Option<f64> {
 /// (0xRRGGBBAA) at `scale` device pixels per pixel. `display` sets it as a
 /// block; `latex` converts it from LaTeX first.
 pub fn formula(source: &str, display: bool, latex: bool, size: f32, color: u32, scale: f32) -> Result<Pixels, String> {
-    let doc = document(source, display, latex, size, color)?;
+    render(document(source, display, latex, size, color)?, scale)
+}
+
+/// Compiles the Typst document `doc` (a page that fits its content) and
+/// renders it at `scale`.
+pub(crate) fn render(doc: String, scale: f32) -> Result<Pixels, String> {
     WORLD.with(|w| {
         let mut w = w.borrow_mut();
         let world = w.get_or_insert_with(MathWorld::new);
         world.main = Source::new(world.main.id(), doc);
         let compiled = typst::compile::<typst_layout::PagedDocument>(&*world).output;
         let doc = compiled
-            .map_err(|errors| errors.first().map_or_else(|| "formula error".to_string(), |e| e.message.to_string()))?;
-        let page = doc.pages().first().ok_or("empty formula")?;
+            .map_err(|errors| errors.first().map_or_else(|| "Typst error".to_string(), |e| e.message.to_string()))?;
+        let page = doc.pages().first().ok_or("empty page")?;
         let opts =
             typst_render::RenderOptions { pixel_per_pt: typst::utils::Scalar::new(scale as f64), render_bleed: false };
         let pixmap = typst_render::render(page, &opts);

@@ -31,6 +31,8 @@ pub struct MarkupContext<'a> {
     pub math_size: f32,
     pub math_color: Rgba,
     pub scale: f32,
+    /// The text's font family (tables are set in it).
+    pub family: &'a str,
 }
 
 impl MarkupContext<'_> {
@@ -46,6 +48,17 @@ impl MarkupContext<'_> {
             latex,
             size: (self.math_size * 100.0).round() as u32,
             color: self.math_color.0,
+            scale: (self.scale * 100.0).round() as u32,
+        };
+        Some(self.objects?.get(&key))
+    }
+
+    fn table(&self, table: &crate::markup::Table) -> Option<(u64, ObjectState)> {
+        let key = ObjectKey::Table {
+            table: table.clone(),
+            size: (self.math_size * 100.0).round() as u32,
+            color: self.math_color.0,
+            family: self.family.to_string(),
             scale: (self.scale * 100.0).round() as u32,
         };
         Some(self.objects?.get(&key))
@@ -83,6 +96,14 @@ impl MarkupContext<'_> {
                 _ => None,
             })
             .collect();
+        // A table being edited: its source in the code face, so the
+        // columns line up.
+        if let Some(t) = self.regions.table_at(char_start, end)
+            && self.revealed(t.line_start, t.line_end)
+        {
+            out.faces.insert(0, (0, text.len(), "markup.table".into()));
+            return out;
+        }
         if revealed {
             // The source shows; its pictures stay below it, so moving
             // through the text does not make it jump.
@@ -95,6 +116,26 @@ impl MarkupContext<'_> {
         }
         let LineMarkup { displays, blocks, collapse, .. } = &mut out;
         let byte_of = |c: usize| crate::view::char_to_byte_clamped(text, c.saturating_sub(char_start));
+        // A table: typeset on its first line, its other lines take no
+        // height.
+        if let Some(t) = self.regions.table_at(char_start, end) {
+            if self.revealed(t.line_start, t.line_end) {
+                return out;
+            }
+            let Some((id, ObjectState::Ready { width, height, ascent })) = self.table(&t.table) else {
+                return out;
+            };
+            if char_start <= t.line_start {
+                displays.push(Display {
+                    start: 0,
+                    end: text.len(),
+                    kind: DisplayKind::Object { id, width, height, ascent, centre: true },
+                });
+            } else {
+                out.collapse = true;
+            }
+            return out;
+        }
         // A formula over several lines.
         if let Some(m) = self.regions.math_at(char_start, end) {
             if self.revealed(m.line_start, m.line_end) {

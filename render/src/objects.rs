@@ -1,4 +1,4 @@
-//! Objects shown in the text: rendered formulas and images.
+//! Objects shown in the text: rendered formulas, tables and images.
 //!
 //! The layout asks the store for an object by key and gets its state at
 //! once. A new key is queued for the worker threads, which run the
@@ -21,6 +21,8 @@ pub enum ObjectKey {
     Math { source: String, display: bool, latex: bool, size: u32, color: u32, scale: u32 },
     /// A picture file.
     Image { path: PathBuf, scale: u32 },
+    /// A table, typeset in the text's size, ink colour and font family.
+    Table { table: crate::markup::Table, size: u32, color: u32, family: String, scale: u32 },
 }
 
 /// A renderer's result: straight-alpha RGBA pixels at device scale, and
@@ -76,7 +78,9 @@ impl ObjectStore {
                         let job = rx.lock().map(|r| r.recv());
                         let Ok(Ok((id, key))) = job else { return };
                         let scale = match &key {
-                            ObjectKey::Math { scale, .. } | ObjectKey::Image { scale, .. } => *scale as f32 / 100.0,
+                            ObjectKey::Math { scale, .. }
+                            | ObjectKey::Image { scale, .. }
+                            | ObjectKey::Table { scale, .. } => *scale as f32 / 100.0,
                         };
                         let result = renderer(&key);
                         let (state, image) = match result {
@@ -159,7 +163,7 @@ mod tests {
     fn objects_render_once_in_the_background() {
         let renderer: Renderer = Arc::new(|key| match key {
             ObjectKey::Image { .. } => Ok(Rendered { width: 4, height: 2, rgba: vec![255; 32], baseline: None }),
-            ObjectKey::Math { .. } => Err("bad formula".into()),
+            ObjectKey::Math { .. } | ObjectKey::Table { .. } => Err("bad formula".into()),
         });
         let store = ObjectStore::new(renderer, 1);
         let mut done = store.subscribe();

@@ -1,4 +1,4 @@
-//! The object renderer: pictures and formulas from `hubert-media`, run on
+//! The object renderer: pictures, formulas and tables from `hubert-media`, run on
 //! the object store's worker threads.
 
 use std::sync::Arc;
@@ -12,6 +12,10 @@ pub fn store() -> ObjectStore {
             ObjectKey::Image { path, scale } => hubert_media::picture(path, *scale as f32 / 100.0)?,
             ObjectKey::Math { source, display, latex, size, color, scale } => {
                 hubert_media::formula(source, *display, *latex, *size as f32 / 100.0, *color, *scale as f32 / 100.0)?
+            }
+            ObjectKey::Table { table, size, color, family, scale } => {
+                let t = hubert_media::Table { rows: &table.rows, align: &table.align, header: table.header, org: table.org };
+                hubert_media::table(&t, *size as f32 / 100.0, *color, family, *scale as f32 / 100.0)?
             }
         };
         Ok(Rendered { width: p.width, height: p.height, rgba: p.rgba, baseline: p.baseline })
