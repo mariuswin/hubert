@@ -155,7 +155,7 @@ The main procedures (docstrings in the sources):
 | `(define-option name default "doc" [choices])`, `(option 'name)`, `(set-option! 'name value)` | Options (Ctrl+Shift+P `set-option` changes them too) |
 | `(define-theme ...)`, `(define-palette-theme ...)`, `(apply-theme 'name)` | Colour schemes (`themes.scm`) |
 | `(set-status-line! context left right [separator])`, `(define-status-segment (name) body ...)` | The status line |
-| `(add-hook! 'after-command proc)`, `'option-changed`, `'dired-visit`, `'process-output`, `'process-exit` | Hooks |
+| `(add-hook! 'after-command proc)`, `'option-changed`, `'dired-visit`, `'process-output`, `'process-exit`, `'tick` (every 10 s) | Hooks |
 | `(run-command 'name)`, `(all-commands)`, `(keys-for-command 'name)` | The registry |
 
 **Flavours.** `(set-option! 'flavour 'paper)`, first thing in `init.scm`,

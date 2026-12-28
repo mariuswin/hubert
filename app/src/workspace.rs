@@ -130,6 +130,9 @@ enum StatusStyle {
 
 /// How long a message stays without a status bar.
 const MESSAGE_TIME: std::time::Duration = std::time::Duration::from_secs(4);
+/// How often Scheme gets the tick hook, so status segments such as a
+/// clock change without input.
+const TICK: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub struct Workspace {
     items: Vec<Item>,
@@ -182,6 +185,17 @@ impl Workspace {
                 if this.update_in(cx, |ws, window, cx| ws.handle_request(req, window, cx)).is_err() {
                     return;
                 }
+            }
+        })
+        .detach();
+        // Scheme's tick hook; the status segments are refreshed after it.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(TICK).await;
+            let tick = |ws: &mut Workspace, _: &mut Context<Workspace>| {
+                ws.link.send(Value::List(vec![Value::sym("hook"), Value::sym("tick")]));
+            };
+            if this.update(cx, tick).is_err() {
+                return;
             }
         })
         .detach();

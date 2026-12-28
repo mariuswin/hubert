@@ -286,7 +286,8 @@ dired-rename (the file browser while renaming)."
   "Run PROC when HOOK happens. Hooks: after-command (with the command
 name), option-changed (name, value), dired-visit (the folder shown),
 process-output (process id, a line it wrote), process-exit (process id,
-exit code or #f)."
+exit code or #f), tick (every ten seconds; status segments are refreshed
+after it)."
   (hashtable-update! *hooks* hook (lambda (l) (append l (list proc))) '()))
 
 (define (remove-hook! hook proc)
@@ -308,7 +309,8 @@ hidden."
   (%request (cons* 'status-line context left right separator)))
 
 ;; Segments computed in Scheme: a procedure of no arguments returning a
-;; string, run after every event (so keep it quick, and it must not wait).
+;; string, run after every event and every ten seconds (the tick hook), so
+;; a clock keeps time (keep it quick, and it must not wait).
 ;; Its text goes to the editor only when it changed.
 (define *status-segments* '())          ; ((name . proc) ...), in order
 (define *status-texts* '())
