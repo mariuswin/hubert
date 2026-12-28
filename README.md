@@ -308,6 +308,7 @@ or a regular expression, case-insensitive unless it has a capital) or fzf
 | Ctrl+Shift+F | File contents in the project (nearest folder with `.git`), like ripgrep; every word must match. `#term#filter` searches for `term` and filters the results by `filter` | orderless |
 | Ctrl+R (file browser), Alt+M F Z | zoxide's folders, then all others | orderless |
 | Alt+O B | Open buffers | orderless |
+| Alt+O A | Programs to start (the installed applications); a program runs on its own and its window opens beside Hubert's; one that needs a terminal runs in `(option 'terminal)` | orderless |
 | Ctrl+Shift+P | Command palette: every command with its docstring and key | orderless |
 
 The Emacs `M-m f` leader works too: Alt+M F R (recent), F G (project
