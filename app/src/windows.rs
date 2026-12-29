@@ -156,7 +156,10 @@ pub fn open(how: Open, cx: &mut App) {
         ws
     });
     cx.spawn(async move |cx| {
-        if let Err(e) = window.await {
+        let opened = window.await;
+        // The renderer has its Vulkan instance now.
+        crate::gpu::release();
+        if let Err(e) = opened {
             eprintln!("hubert: cannot open window: {e:#}");
             cx.update(|cx| {
                 if cx.global::<Windows>().open.is_empty() {

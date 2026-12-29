@@ -68,6 +68,16 @@ window (as `emacsclient -c` does). `--standalone` and the scroll benchmark
 start a process of their own. The process ends with its last window and
 removes the socket.
 
+Startup: Hubert's own part (Scheme boot and load included, on its thread)
+is done about 8 ms after launch; the rest of the ~120 ms to the first
+window is GPUI bringing up Vulkan. While the first window opens, the
+Vulkan loader loads only the driver of the GPU the console is on
+(`VK_LOADER_DRIVERS_SELECT`, unless something already chose; `app/src/gpu.rs`),
+which saved 90 ms of 205 on an Intel and NVIDIA laptop; the variable is
+removed once the window is up. Mesa's Intel driver still opens every GPU
+and so wakes a suspended discrete one (1.8 s); every Vulkan program pays
+that.
+
 All windows share the one Scheme thread. Each event carries its window's
 id; the requests and queries Scheme makes while it handles the event go
 back to that window. Requests that set something for every window (theme,

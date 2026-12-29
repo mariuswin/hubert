@@ -7,6 +7,7 @@ mod bench;
 mod builtins;
 mod dired;
 mod fsops;
+mod gpu;
 mod keys;
 mod media;
 mod picker;
@@ -142,6 +143,7 @@ pub fn debug() -> bool {
 }
 
 fn main() {
+    gpu::restrict();
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
