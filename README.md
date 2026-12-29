@@ -337,7 +337,7 @@ or a regular expression, case-insensitive unless it has a capital) or fzf
 | Keys | Search | Starts in |
 |---|---|---|
 | Ctrl+P | Recent files | fzf |
-| Ctrl+Shift+O | Folders: zoxide's first, then the folders of recent files, then every other folder under ~ (hidden and git-ignored ones skipped) | fzf |
+| Ctrl+Shift+O | Folders: your projects first (folders under `(option 'project-folders)`, default `~/Sync/Code`, with `.git` or `.jj`, the most recently worked on at the top), then zoxide's, then the folders of recent files, then every other folder under ~ (hidden and git-ignored ones skipped) | fzf |
 | Ctrl+F | Lines in this buffer; the cursor follows the selection, Escape returns | orderless |
 | Ctrl+O | Files below this folder, like fd (hidden and git-ignored skipped, up to 50,000) | orderless |
 | Ctrl+Shift+F | File contents in the project (nearest folder with `.git`), like ripgrep; every word must match. `#term#filter` searches for `term` and filters the results by `filter`. Up to 200,000 hits | orderless |

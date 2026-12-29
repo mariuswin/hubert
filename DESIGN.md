@@ -552,6 +552,11 @@ Records are alists, read with `title`, `tags`, `changed`, `record-path`
 and `record-ref`. This is the first q; the machine's shared `(sys kinds)`
 library (Schemium's design) should take it over.
 
+
+Projects are a kind (`project`: the folders under `project-folders` with
+`.git` or `.jj`, by last change) and need no key of their own: the folder
+search (Ctrl+Shift+O) shows them as its first group through the `dirs`
+picker source, and `(q 'project …)` finds them in Scheme.
 ## The agent
 
 The editor side of working with an AI agent is built; the agent process

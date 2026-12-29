@@ -169,6 +169,43 @@ folders skipped, at most max-walk."
                (size . ,(let ((st (false-if-exception (stat path)))) (if st (stat:size st) 0)))
                (changed . ,(mtime path)))))
 
+;; Projects: the folders under the project-folders with .git or .jj, the
+;; most recently worked on first (by .git/index, .jj's working copy or the
+;; folder itself). Symlinks are skipped so a project shows up once.
+(define-option project-folders '("~/Sync/Code")
+  "Folders whose subfolders with .git or .jj are projects.")
+
+(define (project-changed dir)
+  (max (mtime (string-append dir "/.git/index"))
+       (mtime (string-append dir "/.jj/working_copy"))
+       (mtime dir)))
+
+(define (project-paths)
+  "The projects, most recently changed first."
+  (let ((found
+         (apply append
+                (map (lambda (root)
+                       (let ((r (expand-home root)))
+                         (filter-map
+                          (lambda (name)
+                            (let ((d (string-append r "/" name)))
+                              (and (not (string-prefix? "." name))
+                                   (let ((st (false-if-exception (lstat d))))
+                                     (and st (eq? (stat:type st) 'directory)))
+                                   (or (file-exists? (string-append d "/.git"))
+                                       (file-exists? (string-append d "/.jj")))
+                                   d)))
+                          (or (false-if-exception (scandir r)) '()))))
+                     (option 'project-folders)))))
+    (map car (sort (map (lambda (d) (cons d (project-changed d))) found)
+                   (lambda (a b) (> (cdr a) (cdr b)))))))
+
+(define-kind 'project
+  #:paths project-paths
+  #:fields (lambda (path)
+             `((name . ,(path-last path))
+               (changed . ,(project-changed path)))))
+
 ;; Passwords: an encrypted .age file with a readable .scm record beside it.
 ;; The record holds host, user and tags, never the password.
 (define-kind 'pass

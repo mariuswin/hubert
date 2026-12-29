@@ -672,7 +672,7 @@ OPTIONS is a property list:
       (grep ROOT [literal] [LIMIT])  like ripgrep, live; literal: the
                                    whole term is one fixed string (rg -F);
                                    at most LIMIT hits (200000)
-      (zoxide [GROUP])  (recent-dirs [GROUP])
+      (zoxide [GROUP])  (recent-dirs [GROUP])  (dirs (PATH ...) [GROUP])
       (recent-files)  (buffer-lines)  (buffers)
   'dedupe #t                       drop entries an earlier source had
   'groups (list title ...)         group titles

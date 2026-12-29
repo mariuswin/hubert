@@ -10,12 +10,13 @@
     (when r (visit r))))
 
 (define-command (find-folder)
-  "Pick a folder: zoxide's first, then the folders of recent files, then
-every other folder under ~ (fzf matching), like consult-dir."
+  "Pick a folder: your projects (the project kind) first, then zoxide's,
+then the folders of recent files, then every other folder under ~ (fzf
+matching), like consult-dir."
   (let ((r (pick "Folder" 'mode 'fuzzy 'scheme 'path 'dedupe #t
-                 'groups '("zoxide" "Recent files' folders" "Other folders")
-                 'sources (list '(zoxide 0) '(recent-dirs 1)
-                                (list 'walk (home-directory) 'dirs 500000 2)))))
+                 'groups '("Projects" "zoxide" "Recent files' folders" "Other folders")
+                 'sources (list (list 'dirs (project-paths) 0) '(zoxide 1) '(recent-dirs 2)
+                                (list 'walk (home-directory) 'dirs 500000 3)))))
     (when r (visit r))))
 
 (define-command (zoxide-jump)

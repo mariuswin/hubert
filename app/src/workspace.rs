@@ -1895,6 +1895,14 @@ impl Workspace {
                     steps.push(Step::Ready(self.recent.dirs().iter().map(|d| dir_candidate(d, g)).collect()));
                 }
                 Some("zoxide") => steps.push(Step::Zoxide(group(1))),
+                Some("dirs") => {
+                    // (dirs (PATH ...) [GROUP]): these folders, as given.
+                    let g = group(2);
+                    let dirs = f.get(1).map(Value::items).unwrap_or_default();
+                    steps.push(Step::Ready(
+                        dirs.iter().filter_map(Value::as_str).map(|d| dir_candidate(Path::new(d), g)).collect(),
+                    ));
+                }
                 Some("walk") => {
                     let root = PathBuf::from(f.get(1).and_then(Value::as_str).unwrap_or("."));
                     let kind = if f.get(2).and_then(Value::as_str) == Some("dirs") { Kind::Dirs } else { Kind::Files };
