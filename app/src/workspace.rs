@@ -6,7 +6,9 @@
 //! Keys and commands come from Scheme. Every keystroke is looked up here in
 //! the keymaps Scheme published ([`crate::keys`]): a built-in command runs
 //! at once, a Scheme command is sent to the Scheme thread. While a Scheme
-//! command runs, later keys wait in a queue, so they keep their order. The
+//! command runs, later keys wait in a queue, so they keep their order, but
+//! for [`KEY_WAIT`] at most: a longer command runs on in the background,
+//! typing and built-in keys work again, and Ctrl+G stops it. The
 //! searches are Scheme commands (`scheme/hubert/search.scm`) that open
 //! pickers with candidate sources from [`crate::search`].
 
@@ -17,8 +19,8 @@ use std::sync::Arc;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, Keystroke, KeystrokeEvent, PathPromptOptions, PromptLevel,
-    SharedString, Subscription, Window, actions, div, prelude::*, px,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Keystroke, KeystrokeEvent, PathPromptOptions,
+    PromptLevel, SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 use hubert_core::fill::Syntax;
 use hubert_core::io::LoadedText;
@@ -67,16 +69,40 @@ struct OpenPicker {
 }
 
 /// Key dispatch state.
+/// How long keys wait for a Scheme command before it is left to run in
+/// the background.
+const KEY_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
 #[derive(Default)]
 struct Keys {
     /// Scheme has loaded its keymaps.
     ready: bool,
-    /// Events sent to Scheme and not yet finished (or suspended).
-    inflight: usize,
+    /// Events sent to Scheme and not yet finished (or suspended), oldest
+    /// first; Scheme finishes them in this order.
+    waited: VecDeque<Waited>,
+    /// Numbers the waited events.
+    next_wait: u64,
     /// Keys waiting for those events, with their physical key codes.
     queue: VecDeque<(Keystroke, Option<u32>)>,
     /// The prefix keys of a sequence typed so far ("Alt+KeyO").
     pending: Vec<String>,
+}
+
+/// An event Scheme has not finished yet.
+struct Waited {
+    id: u64,
+    /// The command's name, for the status line.
+    name: Option<String>,
+    /// It took longer than [`KEY_WAIT`]: keys no longer wait for it.
+    background: bool,
+}
+
+impl Keys {
+    /// Keys must wait: Scheme is not ready, or an event that has not gone
+    /// to the background is unfinished.
+    fn held(&self) -> bool {
+        !self.ready || self.waited.iter().any(|w| !w.background)
+    }
 }
 
 /// One part of a picker's candidate list, produced in order.
@@ -84,6 +110,12 @@ enum Step {
     Ready(Vec<Candidate>),
     Zoxide(usize),
     Walk { root: PathBuf, kind: Kind, limit: usize, group: usize },
+}
+
+/// Ctrl+G, which stops a Scheme command that runs too long.
+fn is_interrupt(ks: &Keystroke) -> bool {
+    let m = &ks.modifiers;
+    ks.key == "g" && m.control && !m.alt && !m.shift && !m.platform
 }
 
 fn dir_candidate(d: &Path, group: usize) -> Candidate {
@@ -146,6 +178,10 @@ pub struct Workspace {
     style: EditorStyle,
     pub soft_wrap: bool,
     message: Option<SharedString>,
+    /// `message_gen` of the "… is running" message, while it shows.
+    running_message: Option<u64>,
+    /// The window, for timers that run keys.
+    window: AnyWindowHandle,
     message_gen: u64,
     status_style: StatusStyle,
     /// Text column width in characters for every editor (None: full width).
@@ -213,6 +249,8 @@ impl Workspace {
             soft_wrap,
             message: None,
             message_gen: 0,
+            running_message: None,
+            window: window.window_handle(),
             status_style: StatusStyle::Bar,
             measure: None,
             auto_fill: None,
@@ -650,7 +688,11 @@ impl Workspace {
         }
         let Some(focus) = Focus::from_contexts(&ev.context_stack) else { return false };
         let physical = crate::physical_key();
-        if !self.keys.ready || self.keys.inflight > 0 || !self.keys.queue.is_empty() {
+        if !self.keys.waited.is_empty() && is_interrupt(&ev.keystroke) {
+            self.interrupt_scheme(cx);
+            return true;
+        }
+        if self.keys.held() || !self.keys.queue.is_empty() {
             self.keys.queue.push_back((ev.keystroke.clone(), physical));
             return true;
         }
@@ -735,18 +777,60 @@ impl Workspace {
     }
 
     /// Sends an event that Scheme finishes with `(done)`; keys typed until
-    /// then wait.
+    /// then wait, for [`KEY_WAIT`] at most.
     fn send_waited(&mut self, ev: Value, cx: &mut Context<Self>) {
-        if self.link.send(ev) {
-            self.keys.inflight += 1;
-        } else {
+        let name = match ev.items() {
+            [kind, name, ..] if kind == &Value::sym("command") => name.as_str().map(str::to_string),
+            _ => None,
+        };
+        if !self.link.send(ev) {
             self.set_message("Scheme is not running", cx);
+            return;
+        }
+        self.keys.next_wait += 1;
+        let id = self.keys.next_wait;
+        self.keys.waited.push_back(Waited { id, name, background: false });
+        let handle = self.window;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(KEY_WAIT).await;
+            let _ =
+                cx.update_window(handle, |_, window, cx| this.update(cx, |ws, cx| ws.to_background(id, window, cx)));
+        })
+        .detach();
+    }
+
+    /// The event `id` is still unfinished after [`KEY_WAIT`]: it and
+    /// everything sent before it run on without holding the keys.
+    fn to_background(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.keys.waited.iter().position(|w| w.id == id) else { return };
+        for w in self.keys.waited.iter_mut().take(i + 1) {
+            w.background = true;
+        }
+        self.show_running(cx);
+        self.drain_keys(window, cx);
+    }
+
+    /// Says in the status line which command runs in the background.
+    fn show_running(&mut self, cx: &mut Context<Self>) {
+        if let Some(w) = self.keys.waited.front().filter(|w| w.background) {
+            let what = w.name.as_deref().unwrap_or("Scheme");
+            self.set_message(format!("{what} is running … Ctrl+G stops it"), cx);
+            self.running_message = Some(self.message_gen);
         }
     }
 
-    /// Runs queued keys once nothing is in flight.
+    /// Ctrl+G while Scheme is busy: Scheme's handler for the signal stops
+    /// the running command at its next safe point (`scheme/hubert/core.scm`).
+    fn interrupt_scheme(&mut self, cx: &mut Context<Self>) {
+        // SAFETY: sends a signal to this process; Guile's handler only
+        // queues it for the Scheme thread.
+        unsafe { libc::kill(libc::getpid(), libc::SIGUSR2) };
+        self.set_message("Stopping …", cx);
+    }
+
+    /// Runs queued keys once nothing holds them.
     fn drain_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        while self.keys.ready && self.keys.inflight == 0 {
+        while !self.keys.held() {
             let Some((ks, physical)) = self.keys.queue.pop_front() else { break };
             let focus = self.focus_kind(cx);
             self.dispatch_key(&ks, focus, physical, true, window, cx);
@@ -772,7 +856,17 @@ impl Workspace {
                         self.drain_keys(window, cx);
                     }
                     "done" => {
-                        self.keys.inflight = self.keys.inflight.saturating_sub(1);
+                        let finished = self.keys.waited.pop_front();
+                        if finished.is_some_and(|w| w.background) {
+                            // Clear "… is running" unless something else was
+                            // said since; the next background command says so.
+                            if self.running_message == Some(self.message_gen) {
+                                self.message = None;
+                                cx.notify();
+                            }
+                            self.running_message = None;
+                            self.show_running(cx);
+                        }
                         self.drain_keys(window, cx);
                     }
                     "builtin" => match str_arg(1).as_deref().and_then(builtins::action) {

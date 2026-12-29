@@ -136,7 +136,10 @@ browser `(dired-map cua-map global-map)`; `set-keymap-stack!` changes them.
 publishes when they change. A key bound to a built-in command (motion,
 editing, clipboard, undo, picker movement) runs at once on the UI thread, even while Scheme is busy; Scheme hears about it afterwards for
 its hooks. A key bound to a Scheme command is sent to the Scheme thread;
-keys typed while that command runs wait and then run in order. Rendering
+keys typed while that command runs wait and then run in order, for 100 ms
+at most: a longer command runs on in the background, typing and built-in
+keys work again, and the status line says so. **Ctrl+G** stops a Scheme
+command that runs too long. Rendering
 never waits for Scheme. The built-in files are compiled to Guile bytecode at
 build time and load in under 10 ms; `init.scm` is evaluated without
 compiling. Commands over 50 ms are logged as slow.

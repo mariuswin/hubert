@@ -394,16 +394,29 @@ hidden."
 (define (now-ms)
   (/ (* 1000.0 (get-internal-real-time)) internal-time-units-per-second))
 
+(define (interrupted? c)
+  (and (exception? c) (false-if-exception (eq? (exception-kind c) 'interrupted))))
+
 (define (guarded what thunk)
   ;; Errors are reported, never fatal: the handler leaves the event being
   ;; handled (also after the command was suspended and resumed).
   (with-exception-handler
     (lambda (c)
-      (let ((msg (condition->string c)))
-        (log-line "error in ~a: ~a" what msg)
-        (message "Error in ~a: ~a" what msg)
-        (abort-to-prompt *event-prompt* #f #f)))
+      (if (interrupted? c)
+          (message "Stopped ~a" what)
+          (let ((msg (condition->string c)))
+            (log-line "error in ~a: ~a" what msg)
+            (message "Error in ~a: ~a" what msg)))
+      (abort-to-prompt *event-prompt* #f #f))
     thunk))
+
+;; Ctrl+G while an event runs too long: the UI thread sends SIGUSR2, and
+;; Guile runs this handler on the Scheme thread at the next safe point,
+;; inside the event, whose guard reports "Stopped". Between events the
+;; signal is ignored, so it cannot end the loop.
+(define *in-event* #f)
+(define (install-interrupt-handler!)
+  (sigaction SIGUSR2 (lambda (sig) (when *in-event* (throw 'interrupted)))))
 
 (define (run-command-event name)
   (let ((c (find-command name)))
@@ -419,7 +432,11 @@ hidden."
 
 (define (handle-event ev)
   (call-with-prompt *event-prompt*
-    (lambda () (dispatch-event ev))
+    (lambda ()
+      (dynamic-wind
+        (lambda () (set! *in-event* #t))
+        (lambda () (dispatch-event ev))
+        (lambda () (set! *in-event* #f))))
     (lambda (k id request)
       (when id
         (hashtable-set! *waiting* id k)
@@ -445,6 +462,7 @@ hidden."
     (else (log-line "unknown event ~s" ev))))
 
 (define (hubert-main-loop)
+  (install-interrupt-handler!)
   (publish-keymaps!)
   (%request '(ready))
   (let loop ()

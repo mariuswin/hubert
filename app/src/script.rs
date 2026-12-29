@@ -279,6 +279,13 @@ mod tests {
         assert!(v.items()[1].as_str().unwrap().contains("car"), "{v:?}");
         assert_eq!(head(&next(&answer)), "done");
 
+        // Ctrl+G's signal stops an event that runs on and on; the loop goes on.
+        assert!(link.send(Value::List(vec![Value::sym("eval"), Value::str("(let loop () (loop))")])));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        unsafe { libc::kill(libc::getpid(), libc::SIGUSR2) };
+        assert_eq!(next(&answer), Value::List(vec![Value::sym("message"), Value::str("Stopped eval")]));
+        assert_eq!(head(&next(&answer)), "done");
+
         // The file browser's trash: state query, a dialog, a background
         // job, then the report and a reload.
         let dired = |q: &Value| match head(q) {
