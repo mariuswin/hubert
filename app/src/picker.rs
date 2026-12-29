@@ -64,7 +64,8 @@ pub enum Source {
     /// a leading punctuation character, `#term#filter` searches for `term`
     /// and matches the results against `filter`; otherwise the whole input
     /// is the search term.
-    Grep { root: PathBuf },
+    /// `literal`: the whole term is one fixed string. At most `limit` hits.
+    Grep { root: PathBuf, literal: bool, limit: usize },
     /// No candidates: Enter returns the typed text ([`PickerEvent::Input`]).
     Input,
 }
@@ -100,7 +101,6 @@ pub enum PickerEvent {
 const ROWS: usize = 15;
 /// Lists up to this size are filtered synchronously (well under a frame).
 const SYNC_FILTER_MAX: usize = 5_000;
-const GREP_LIMIT: usize = 20_000;
 
 pub struct Picker {
     spec: Spec,
@@ -255,12 +255,12 @@ impl Picker {
     fn input_changed(&mut self, cx: &mut Context<Self>) {
         let text = self.input_text(cx);
         let (term, filter) = self.split(&text);
-        if let Source::Grep { root } = &self.spec.source
+        if let Source::Grep { root, literal, limit } = &self.spec.source
             && term != self.grep_term
         {
             self.grep_term = term.clone();
-            let root = root.clone();
-            self.start_grep(root, term, cx);
+            let (root, literal, limit) = (root.clone(), *literal, *limit);
+            self.start_grep(root, term, literal, limit, cx);
         }
         self.query_text = filter;
         self.query = Arc::new(Query::new(&self.query_text, self.mode));
@@ -269,7 +269,7 @@ impl Picker {
         self.refilter(cx);
     }
 
-    fn start_grep(&mut self, root: PathBuf, term: String, cx: &mut Context<Self>) {
+    fn start_grep(&mut self, root: PathBuf, term: String, literal: bool, limit: usize, cx: &mut Context<Self>) {
         if let Some(c) = self.grep_cancel.take() {
             c.store(true, Ordering::Relaxed);
         }
@@ -298,7 +298,7 @@ impl Picker {
             }
             let worker_cancel = cancel.clone();
             std::thread::spawn(move || {
-                let res = sources::grep(&root, &term, GREP_LIMIT, &worker_cancel, |batch| {
+                let res = sources::grep(&root, &term, literal, limit, &worker_cancel, |batch| {
                     tx.unbounded_send(Ok(batch)).is_ok()
                 });
                 if let Err(e) = res {
@@ -306,7 +306,7 @@ impl Picker {
                 }
             });
             let root_for_paths = this.update(cx, |p, _| match &p.spec.source {
-                Source::Grep { root } => root.clone(),
+                Source::Grep { root, .. } => root.clone(),
                 _ => PathBuf::new(),
             });
             let Ok(root) = root_for_paths else { return };
@@ -332,8 +332,8 @@ impl Picker {
             }
             let _ = this.update(cx, |p, cx| {
                 p.loading = false;
-                if p.cands.len() >= GREP_LIMIT {
-                    p.status = Some(format!("first {GREP_LIMIT} matches"));
+                if p.cands.len() >= limit {
+                    p.status = Some(format!("first {limit} matches"));
                 }
                 cx.notify();
             });

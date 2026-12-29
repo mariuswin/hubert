@@ -322,7 +322,8 @@ or a regular expression, case-insensitive unless it has a capital) or fzf
 | Ctrl+Shift+O | Folders: zoxide's first, then the folders of recent files, then every other folder under ~ (hidden and git-ignored ones skipped) | fzf |
 | Ctrl+F | Lines in this buffer; the cursor follows the selection, Escape returns | orderless |
 | Ctrl+O | Files below this folder, like fd (hidden and git-ignored skipped, up to 50,000) | orderless |
-| Ctrl+Shift+F | File contents in the project (nearest folder with `.git`), like ripgrep; every word must match. `#term#filter` searches for `term` and filters the results by `filter` | orderless |
+| Ctrl+Shift+F | File contents in the project (nearest folder with `.git`), like ripgrep; every word must match. `#term#filter` searches for `term` and filters the results by `filter`. Up to 200,000 hits | orderless |
+| Ctrl+Alt+F, Alt+M F S | The same, but the typed text is one fixed string, spaces and punctuation included, like `rg -F` | orderless |
 | Ctrl+R (file browser), Alt+M F Z | zoxide's folders, then all others | orderless |
 | Alt+O B | Open buffers | orderless |
 | Alt+O A | Programs to start (the installed applications); a program runs on its own and its window opens beside Hubert's; one that needs a terminal runs in `(option 'terminal)` | orderless |

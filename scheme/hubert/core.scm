@@ -653,7 +653,9 @@ OPTIONS is a property list:
   'items (list (candidate ...))    entries from Scheme
   'sources (list source ...)       entries from Rust, streamed:
       (walk ROOT files|dirs LIMIT [GROUP])  like fd
-      (grep ROOT)                  like ripgrep, live
+      (grep ROOT [literal] [LIMIT])  like ripgrep, live; literal: the
+                                   whole term is one fixed string (rg -F);
+                                   at most LIMIT hits (200000)
       (zoxide [GROUP])  (recent-dirs [GROUP])
       (recent-files)  (buffer-lines)  (buffers)
   'dedupe #t                       drop entries an earlier source had

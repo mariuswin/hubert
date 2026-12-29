@@ -41,6 +41,14 @@ punctuation character, #term#filter searches for term and filters the hits."
                   'mode 'orderless 'sources (list (list 'grep root)))))
     (when r (visit r))))
 
+(define-command (search-project-literal)
+  "Search the project's files for the typed text exactly, spaces and
+punctuation included, like rg -F. #term#filter works as in search-project."
+  (let* ((root (project-root (current-directory*)))
+         (r (pick (string-append "Search literally " (abbreviate root))
+                  'mode 'orderless 'sources (list (list 'grep root 'literal)))))
+    (when r (visit r))))
+
 (define-command (search-lines)
   "Search the lines of this buffer; the cursor follows the selection and
 Escape goes back, like consult-line."
@@ -77,6 +85,7 @@ Escape goes back, like consult-line."
   "Ctrl+Shift+KeyO" 'find-folder
   "Ctrl+KeyO" 'find-file
   "Ctrl+Shift+KeyF" 'search-project
+  "Ctrl+Alt+KeyF" 'search-project-literal
   "Ctrl+KeyF" 'search-lines
   "Alt+KeyO KeyB" 'switch-buffer
   "Ctrl+Shift+KeyP" 'command-palette
@@ -84,6 +93,7 @@ Escape goes back, like consult-line."
   "Alt+KeyM KeyF KeyR" 'recent-files
   "Alt+KeyM KeyF KeyF" 'open-dialog
   "Alt+KeyM KeyF KeyG" 'search-project
+  "Alt+KeyM KeyF KeyS" 'search-project-literal
   "Alt+KeyM KeyF KeyL" 'search-lines
   "Alt+KeyM KeyF KeyD" 'find-folder
   "Alt+KeyM KeyF KeyZ" 'zoxide-jump)

@@ -210,15 +210,27 @@ pub struct GrepHit {
 /// Lines under `root` matching every word of `query` (each a regular
 /// expression, smart case, any order), like consult-ripgrep with ripgrep's
 /// defaults: hidden and git-ignored files skipped, binary files skipped.
-/// Results go to `sink` in batches; stops at `limit` hits or on `cancel`.
+/// `literal`: all of `query`, spaces included, is one fixed string, as with
+/// `rg -F`. Results go to `sink` in batches; stops at `limit` hits or on
+/// `cancel`.
 pub fn grep(
     root: &Path,
     query: &str,
+    literal: bool,
     limit: usize,
     cancel: &AtomicBool,
     mut sink: impl FnMut(Vec<GrepHit>) -> bool,
 ) -> Result<usize, String> {
-    let words: Vec<&str> = query.split_whitespace().collect();
+    let escaped;
+    let words: Vec<&str> = if literal {
+        if query.trim().is_empty() {
+            return Ok(0);
+        }
+        escaped = regex::escape(query);
+        vec![&escaped]
+    } else {
+        query.split_whitespace().collect()
+    };
     if words.is_empty() {
         return Ok(0);
     }
@@ -393,7 +405,7 @@ mod tests {
         let d = tree();
         let cancel = AtomicBool::new(false);
         let mut hits = Vec::new();
-        grep(&d.0, "world hello", 100, &cancel, |b| {
+        grep(&d.0, "world hello", false, 100, &cancel, |b| {
             hits.extend(b);
             true
         })
@@ -404,14 +416,42 @@ mod tests {
         assert_eq!(got, vec![("src/deep/lib.rs".into(), 1, 34), ("src/main.rs".into(), 2, 20)]);
         // An upper-case letter makes the word case-sensitive.
         let mut hits = Vec::new();
-        grep(&d.0, "Hello", 100, &cancel, |b| {
+        grep(&d.0, "Hello", false, 100, &cancel, |b| {
             hits.extend(b);
             true
         })
         .unwrap();
         assert_eq!(hits.len(), 1);
         // Invalid regex falls back to a literal.
-        assert!(grep(&d.0, "fn(", 100, &cancel, |_| true).is_ok());
+        assert!(grep(&d.0, "fn(", false, 100, &cancel, |_| true).is_ok());
+    }
+
+    #[test]
+    fn literal_grep_is_one_fixed_string() {
+        let d = tree();
+        let cancel = AtomicBool::new(false);
+        let found = |q: &str| {
+            let mut hits = Vec::new();
+            grep(&d.0, q, true, 100, &cancel, |b| {
+                hits.extend(b);
+                true
+            })
+            .unwrap();
+            hits.into_iter().map(|h| (h.path.display().to_string(), h.col)).collect::<Vec<_>>()
+        };
+        // The space is part of the string, and `(` is no regex.
+        assert_eq!(found("world hello"), vec![("src/deep/lib.rs".into(), 34)]);
+        assert_eq!(found("hello()"), vec![("src/deep/lib.rs".into(), 7)]);
+        // `.` matches only a dot.
+        assert!(found("hell.").is_empty());
+        // The limit holds.
+        let mut n = 0;
+        grep(&d.0, "l", true, 1, &cancel, |b| {
+            n += b.len();
+            true
+        })
+        .unwrap();
+        assert_eq!(n, 1);
     }
 
     #[test]

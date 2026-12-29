@@ -346,7 +346,10 @@ a view in Rust.
 - Files and folders are listed with ripgrep's `ignore` crate and content is
   searched with `grep-searcher` (hidden, git-ignored and binary files
   skipped). Ctrl+O lists every file (up to 50,000) and filters in the
-  picker.
+  picker. A content search keeps up to 200,000 hits (about 300 bytes
+  each; the source's LIMIT changes it) and says so when it stops there;
+  `(grep ROOT literal)` takes the whole term as one fixed string, like
+  `rg -F`.
 - zoxide is the program: Hubert reads `zoxide query --list` and runs
   `zoxide add` for every visited folder, sharing the shell's database.
 - Recent files: `$XDG_STATE_HOME/hubert/recent-files` (300 entries).

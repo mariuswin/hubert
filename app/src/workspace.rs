@@ -70,6 +70,10 @@ struct OpenPicker {
 /// Key dispatch state.
 /// How long keys wait for a Scheme command before it is left to run in
 /// the background.
+/// A project search keeps at most this many hits unless Scheme says
+/// otherwise; past it the status says so. Each hit costs about 300 bytes.
+const GREP_LIMIT: usize = 200_000;
+
 const KEY_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[derive(Default)]
@@ -1740,8 +1744,12 @@ impl Workspace {
                     steps.push(Step::Walk { root, kind, limit, group: group(4) });
                 }
                 Some("grep") => {
+                    // (grep ROOT [literal] [LIMIT])
                     let root = PathBuf::from(f.get(1).and_then(Value::as_str).unwrap_or("."));
-                    source = Source::Grep { root };
+                    let rest = f.get(2..).unwrap_or_default();
+                    let literal = rest.iter().any(|v| v.as_str() == Some("literal"));
+                    let limit = rest.iter().find_map(Value::as_int).map_or(GREP_LIMIT, |n| n.max(1) as usize);
+                    source = Source::Grep { root, literal, limit };
                 }
                 Some("buffer-lines") => {
                     if let Some((cands, near)) = self.buffer_lines(cx) {
