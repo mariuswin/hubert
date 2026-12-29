@@ -7,8 +7,19 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// The built-in Scheme files, in load order.
-const SOURCES: &[&str] =
-    &["core.scm", "ui.scm", "markup.scm", "themes.scm", "flavours.scm", "keys.scm", "search.scm", "files.scm", "launch.scm"];
+const SOURCES: &[&str] = &[
+    "core.scm",
+    "kinds.scm",
+    "ai.scm",
+    "ui.scm",
+    "markup.scm",
+    "themes.scm",
+    "flavours.scm",
+    "keys.scm",
+    "search.scm",
+    "files.scm",
+    "launch.scm",
+];
 
 /// Defined by Rust (or the Rust bootstrap) before the Scheme files load.
 const FROM_RUST: &[&str] = &["%next-event", "%request", "%query", "%set-keymaps", "%log", "hubert-condition->string"];

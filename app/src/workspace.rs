@@ -189,13 +189,15 @@ impl Workspace {
         })
         .detach();
         // Scheme's tick hook; the status segments are refreshed after it.
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(TICK).await;
-            let tick = |ws: &mut Workspace, _: &mut Context<Workspace>| {
-                ws.link.send(Value::List(vec![Value::sym("hook"), Value::sym("tick")]));
-            };
-            if this.update(cx, tick).is_err() {
-                return;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let tick = |ws: &mut Workspace, _: &mut Context<Workspace>| {
+                    ws.link.send(Value::List(vec![Value::sym("hook"), Value::sym("tick")]));
+                };
+                if this.update(cx, tick).is_err() {
+                    return;
+                }
             }
         })
         .detach();
@@ -927,6 +929,24 @@ impl Workspace {
                     .collect(),
             ),
             Some("editor-context") => self.editor_context(cx),
+            // The text of the open buffer for a path, unsaved changes included.
+            Some("buffer-text") => match items.get(1).and_then(Value::as_str) {
+                Some(p) => {
+                    let p = Path::new(p);
+                    let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                    self.items
+                        .iter()
+                        .find_map(|it| match it {
+                            Item::Text(e) => {
+                                let b = &e.read(cx).buffer;
+                                b.path().filter(|bp| *bp == p || *bp == canon).map(|_| Value::Str(b.text().to_string()))
+                            }
+                            Item::Dir(_) => None,
+                        })
+                        .unwrap_or(Value::Bool(false))
+                }
+                None => Value::Bool(false),
+            },
             Some("theme") => Value::Str(self.theme.name.clone()),
             // The families in use: (text code ui size).
             Some("fonts") => {

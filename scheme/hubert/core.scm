@@ -68,17 +68,24 @@ there, as in Guile's (ice-9 format). Directives: ~a ~s ~d ~% ~,1f and more."
 
 ;;; ----- commands -----------------------------------------------------------
 
-;; A command is a procedure of no arguments with a name and a docstring.
-;; Built-in commands are carried out by Rust; when a key is bound to one,
-;; the Rust dispatcher runs it without waiting for this thread.
+;; A command is a procedure with a name, a docstring and named string
+;; arguments (most have none). Built-in commands are carried out by Rust;
+;; when a key is bound to one, the Rust dispatcher runs it without waiting
+;; for this thread. AI says how far the agent may go with it: free (runs
+;; at once), ask (you confirm first) or never (the agent does not know it
+;; exists).
 (define-record-type command
-  (fields name doc proc kind))          ; kind: scheme or builtin
+  (fields name doc proc kind params ai))
 
 (define *commands* (make-eq-hashtable))
 
-(define (register-command! name doc proc kind)
-  (hashtable-set! *commands* name (make-command name doc proc kind))
-  (keymaps-changed!))
+(define (register-command! name doc proc kind . opt)
+  (let ((params (if (pair? opt) (car opt) '()))
+        (ai (if (and (pair? opt) (pair? (cdr opt))) (cadr opt) 'never)))
+    (unless (memq ai '(free ask never))
+      (error 'define-command "#:ai must be 'free, 'ask or 'never" ai))
+    (hashtable-set! *commands* name (make-command name doc proc kind params ai))
+    (keymaps-changed!)))
 
 (define (find-command name) (hashtable-ref *commands* name #f))
 
@@ -88,13 +95,19 @@ there, as in Guile's (ice-9 format). Directives: ~a ~s ~d ~% ~,1f and more."
                                        (symbol->string (command-name b))))
                (vector->list vals))))
 
-;; (define-command (name) "Docstring." body ...)
+;; (define-command (name arg ...) "Docstring." [#:ai 'free|'ask|'never] body ...)
+;; Without #:ai a command is never offered to the agent. Run from a key or
+;; the palette, a command with arguments asks for each one.
 (define-syntax define-command
   (syntax-rules ()
-    ((_ (name) doc body ...)
+    ((_ (name param ...) doc #:ai level body ...)
      (begin
-       (define (name) body ...)
-       (register-command! 'name doc name 'scheme)))))
+       (define (name param ...) body ...)
+       (register-command! 'name doc name 'scheme '(param ...) level)))
+    ((_ (name param ...) doc body ...)
+     (begin
+       (define (name param ...) body ...)
+       (register-command! 'name doc name 'scheme '(param ...) 'never)))))
 
 ;; (define-builtin name "Docstring.") declares a command carried out in Rust.
 ;; Calling it from Scheme sends the request; it applies to whatever has the
@@ -106,11 +119,19 @@ there, as in Guile's (ice-9 format). Directives: ~a ~s ~d ~% ~,1f and more."
        (define (name) (%request '(builtin name)))
        (register-command! 'name doc name 'builtin)))))
 
+(define (call-interactively c)
+  ;; Asks for each argument; #f if one was cancelled.
+  (let loop ((params (command-params c)) (args '()))
+    (if (null? params)
+        (begin (apply (command-proc c) (reverse args)) #t)
+        (let ((v (read-string (symbol->string (car params)))))
+          (and v (loop (cdr params) (cons v args)))))))
+
 (define (run-command name)
-  "Run the command called NAME (a symbol)."
+  "Run the command called NAME (a symbol), asking for its arguments."
   (let ((c (find-command name)))
     (if c
-        ((command-proc c))
+        (call-interactively c)
         (message "No command ~a" name))))
 
 ;;; ----- keymaps ------------------------------------------------------------
@@ -390,7 +411,7 @@ hidden."
         (message "No command ~a" name)
         (let ((t0 (now-ms)))
           (set! *waited* #f)
-          (guarded name (command-proc c))
+          (guarded name (lambda () (call-interactively c)))
           (let ((ms (- (now-ms) t0)))
             (when (and (> ms slow-command-ms) (not *waited*))
               (log-line "slow command ~a: ~,1f ms" name ms)))

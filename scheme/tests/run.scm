@@ -1,0 +1,124 @@
+;;; Tests for the built-in Scheme that runs without the editor: kinds and
+;;; q, and what the agent may do (ai.scm). The boundary to Rust is played
+;;; by stubs. Run: guile --no-auto-compile -s scheme/tests/run.scm
+;;; (cargo test runs it too, app/tests/scheme.rs).
+
+(use-modules (srfi srfi-64))
+
+(define here (dirname (current-filename)))
+(define tmp (string-append (or (getenv "TMPDIR") "/tmp") "/hubert-scheme-test-" (number->string (getpid))))
+(define home (string-append tmp "/home"))
+(define project (string-append home "/projects/demo"))
+
+(define (mkdir-p d) (unless (file-exists? d) (mkdir-p (dirname d)) (mkdir d)))
+(define (write-file path text)
+  (mkdir-p (dirname path))
+  (call-with-output-file path (lambda (p) (display text p))))
+
+(write-file (string-append home "/notes/picker.md")
+            "# Moving the picker to Guile\ntags: guix, hubert\n\nThe preview does not work yet.\n")
+(write-file (string-append home "/notes/old.org")
+            "#+title: An old note\n#+filetags: :archive:\nNothing here.\n")
+(utime (string-append home "/notes/old.org") 1000000000 1000000000)
+(write-file (string-append home "/pass/bank.age") "encrypted")
+(write-file (string-append home "/pass/bank.scm") "((host . \"bank.example\") (user . \"me\") (tags . (money)))")
+(write-file (string-append project "/.git/HEAD") "ref: refs/heads/main\n")
+(write-file (string-append project "/main.scm") "(display \"hello\")\n")
+(symlink (string-append home "/pass/bank.scm") (string-append project "/link.scm"))
+
+;; The editor, played by stubs.
+(define requests '())
+(define open-buffers (list (cons (string-append project "/main.scm") "(display \"unsaved\")\n")))
+(define root project)
+(define (%request d) (set! requests (cons d requests)))
+(define (%query q)
+  (case (car q)
+    ((home) home)
+    ((current-directory) project)
+    ((project-root) root)
+    ((buffer-text) (let ((b (assoc (cadr q) open-buffers))) (if b (cdr b) #f)))
+    (else #f)))
+(define (%log s) #t)
+(define (%set-keymaps d) #t)
+(define (hubert-condition->string c)     ; as in guile/src/lib.rs
+  (string-trim-right
+   (call-with-output-string
+     (lambda (p)
+       (if (exception? c)
+           (print-exception p #f (exception-kind c) (exception-args c))
+           (write c p))))))
+
+(for-each (lambda (f) (load (string-append here "/../hubert/" f)))
+          '("core.scm" "kinds.scm" "ai.scm"))
+
+(define (ok? r) (eq? (car r) 'ok))
+(define (text r) (cdr r))
+
+(test-begin "hubert-scheme")
+
+(test-group "q"
+  (test-equal "a word finds a note by its text" '("Moving the picker to Guile")
+    (map title (q 'note "preview")))
+  (test-equal "fields and ages" '("Moving the picker to Guile")
+    (map title (q 'note (field 'tags "guix") (since "30d"))))
+  (test-equal "before" '("An old note") (map title (q 'note (before "2020-01-01"))))
+  (test-equal "org titles and tags" '("archive") (tags (car (q 'note "old"))))
+  (test-equal "sort and limit" 1 (length (q 'note (sort-by 'changed >) (limit 1))))
+  (test-equal "you see the pass kind" '("bank.example") (map (lambda (r) (record-ref r 'host)) (q 'pass)))
+  (test-assert "files of the project" (pair? (q 'file "main"))))
+
+(test-group "tools"
+  (let ((names (map car (ai-tools))))
+    (test-assert "eval-scheme is a tool" (member "eval-scheme" names))
+    (test-assert "read-file is a tool" (member "read-file" names))
+    (test-assert "a command without #:ai is not" (not (member "save" names))))
+  (define-command (archive-mail query) "Archive all mail matching QUERY." #:ai 'ask query)
+  (test-equal "a command's arguments go with it" '("archive-mail" "Archive all mail matching QUERY." ("query"))
+    (assoc "archive-mail" (ai-tools)))
+  (define-command (wipe-disk) "Erase everything." 'wiped)
+  (test-assert "a command without #:ai is not offered" (not (assoc "wipe-disk" (ai-tools))))
+  (test-equal "and does not exist for the agent"
+    '(error . "There is no tool named wipe-disk.") (ai-call "wipe-disk" '()))
+  (test-equal "missing arguments are an error" 'error (car (ai-call "read-file" '()))))
+
+(test-group "ask"
+  (let* ((answer #f) (shown #f) (resume #f))
+    (call-with-prompt *event-prompt*
+      (lambda () (set! answer (ai-call "archive-mail" '(("query" . "from:anna")))))
+      (lambda (k id request) (set! resume k) (set! shown request)))
+    (test-equal "'ask waits for a confirmation" 'confirm (car shown))
+    (test-assert "which shows the real call" (string-contains (cadddr shown) "query = \"from:anna\""))
+    (resume 0)
+    (test-equal "and runs it after yes" '(ok . "from:anna") answer)))
+
+(define (ev code) (ai-call "eval-scheme" (list (cons "code" code))))
+(define (rd path) (ai-call "read-file" (list (cons "path" path))))
+
+(test-group "eval-scheme"
+  (let ((r (ev "(map title (q 'note \"picker\"))")))
+    (test-assert "it finds a note" (and (ok? r) (string-contains (text r) "Moving the picker to Guile"))))
+  (let ((r (ev "(q 'pass)")))
+    (test-equal "it cannot find a password" 'error (car r))
+    (test-assert "the pass kind does not exist" (string-contains (text r) "no kind pass"))
+    (test-assert "nothing about the bank" (not (string-contains (text r) "bank"))))
+  (test-assert "kinds leave out pass" (not (string-contains (text (ev "(kinds)")) "pass")))
+  (test-equal "no files" 'error (car (ev "(open-input-file \"/etc/passwd\")")))
+  (test-equal "no editor" 'error (car (ev "(%request '(message \"hi\"))")))
+  (set! eval-time-limit 0.5)
+  (test-equal "endless loops end" 'error (car (ev "(let loop () (loop))")))
+  (test-equal "bad code is an error" 'error (car (ev "(+ 1")))
+  (set! root home)
+  (test-assert "the file kind hides ~/pass from the agent"
+    (not (string-contains (text (ev "(map record-path (q 'file \"bank\"))")) "/pass/")))
+  (set! root project))
+
+(test-group "read-file"
+  (test-equal "an open buffer with unsaved text" '(ok . "(display \"unsaved\")\n") (rd "main.scm"))
+  (test-equal "~/pass is not available" 'error (car (rd "~/pass/bank.scm")))
+  (test-equal "nor through a symlink" 'error (car (rd "link.scm")))
+  (test-equal "a missing file" 'error (car (rd "nope.txt"))))
+
+(define failures (test-runner-fail-count (test-runner-current)))
+(test-end "hubert-scheme")
+(system* "rm" "-rf" tmp)
+(exit (zero? failures))
