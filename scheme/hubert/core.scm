@@ -681,6 +681,9 @@ OPTIONS is a property list:
                                    (with the 'window style only for 'items)
   'initial N                       entry selected first
   'input #t                        no entries: return (input TEXT)
+  'free #t                         entries, but the typed text may be the
+                                   answer: Enter with nothing matching, or
+                                   Alt+Enter, returns (input TEXT)
   'layout 'bottom | 'floating      default: (option 'picker-layout)
   'preview-style 'editor | 'window | 'off
                                    default: (option 'picker-preview)

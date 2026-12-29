@@ -1861,6 +1861,7 @@ impl Workspace {
             initial,
             floating: spec.get_str("layout").as_deref() == Some("floating"),
             pane: spec.get_str("preview-style").as_deref() == Some("window"),
+            free: spec.get("free").is_some_and(|v| v.truthy()),
         };
         let p = self.open_picker(spec, id, window, cx);
         if steps.iter().all(|s| matches!(s, Step::Ready(_))) {

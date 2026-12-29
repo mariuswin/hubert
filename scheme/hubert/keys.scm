@@ -76,6 +76,7 @@
 (define-builtin picker-page-down "Move the selection one page down.")
 (define-builtin picker-page-up "Move the selection one page up.")
 (define-builtin picker-accept "Take the selected entry.")
+(define-builtin picker-accept-input "Take the typed text as it is (pickers that allow it).")
 (define-builtin picker-cancel "Close the picker and go back to where you were.")
 (define-builtin picker-toggle-fuzzy "Switch between orderless and fzf matching.")
 (define-builtin picker-preview "Open the selected entry without closing the picker.")
@@ -147,6 +148,7 @@
   ;; The input is one line: these would add line breaks to it.
   "Ctrl+Enter" 'picker-accept      "Ctrl+Shift+Enter" 'picker-accept
   "Escape" 'picker-cancel          "Ctrl+KeyG" 'picker-cancel
+  "Alt+Enter" 'picker-accept-input
   "Alt+KeyZ" 'picker-toggle-fuzzy
   "Alt+Period" 'picker-preview)
 

@@ -30,7 +30,7 @@ use hubert_render::theme::Theme;
 use crate::search::matcher::{Chunk, Haystack, Mode, Query, Ranker, Scheme};
 use crate::search::sources::{self, GrepHit};
 
-actions!(picker, [SelectNext, SelectPrev, PageNext, PagePrev, Accept, Cancel, ToggleFuzzy, Preview]);
+actions!(picker, [SelectNext, SelectPrev, PageNext, PagePrev, Accept, AcceptInput, Cancel, ToggleFuzzy, Preview]);
 
 /// What accepting a candidate does.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +86,9 @@ pub struct Spec {
     pub floating: bool,
     /// Show the selected entry in a pane next to the list.
     pub pane: bool,
+    /// The typed text is an answer too: Enter returns it when nothing
+    /// matches, [`AcceptInput`] always ([`PickerEvent::Input`]).
+    pub free: bool,
 }
 
 pub enum PickerEvent {
@@ -474,6 +477,15 @@ impl Picker {
             cx.emit(PickerEvent::Input(text));
         } else if let Some(a) = self.selected_action() {
             cx.emit(PickerEvent::Accept(a));
+        } else if self.spec.free {
+            let text = self.input_text(cx);
+            cx.emit(PickerEvent::Input(text));
+        }
+    }
+    fn accept_input(&mut self, _: &AcceptInput, _: &mut Window, cx: &mut Context<Self>) {
+        if self.spec.free || matches!(self.spec.source, Source::Input) {
+            let text = self.input_text(cx);
+            cx.emit(PickerEvent::Input(text));
         }
     }
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
@@ -637,6 +649,7 @@ impl Render for Picker {
             .on_action(cx.listener(Self::page_next))
             .on_action(cx.listener(Self::page_prev))
             .on_action(cx.listener(Self::accept))
+            .on_action(cx.listener(Self::accept_input))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::toggle_fuzzy))
             .on_action(cx.listener(Self::preview))

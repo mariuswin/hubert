@@ -509,6 +509,13 @@ so its page has no staging; describe and new take its place. Staging
 everything is Shift+S, never S on a heading line: a page opened from a
 buffer without a file once landed in Hubert's own working folder.
 
+`compile.scm` is the second: a command's output streams in, and the lines
+are kept in Scheme as well, so F8 walks the `file:line[:col]` places
+without asking the buffer for its text; a place counts only when the file
+exists, which filters out times and URLs. Its prompt uses `'free` pickers
+(entries, but the typed text may be the answer: Enter when nothing
+matches, Alt+Enter always), the `completing-read` without require-match.
+
 The agenda and the project overview are the next pages of this kind.
 
 ## Kinds and q

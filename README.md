@@ -308,7 +308,9 @@ scroll, drag the scrollbar on the right.
 ### Searches
 
 Each search opens a picker: Up/Down or Ctrl+N/Ctrl+P move, PageUp/PageDown
-page, Enter accepts, Escape cancels, Alt+. previews in the editor.
+page, Enter accepts, Escape cancels, Alt+. previews in the editor. Where
+typed text is an answer too (the compile command), Alt+Enter takes it as
+written.
 
 Two options set how pickers look (Ctrl+Shift+P runs the commands in
 brackets):
@@ -360,6 +362,18 @@ with everything it started (with a selection, Ctrl+C copies);
 programs see no terminal (no colours, no full-screen programs: those run
 in a terminal). The page is an output buffer and a buffer keymap,
 `scheme/hubert/shell.scm`, a hundred lines.
+
+### Compile page
+
+**Alt+O C** (`compile`) asks for a command to run in the project (the
+nearest folder with `.git` or `.jj`): it offers the project's earlier
+commands and what its files suggest (`cargo test`, `make`, `nix build`,
+`guix build -f guix.scm` …); write any other and press Enter, or
+**Alt+Enter** to take the text as written. The output streams into the
+`*compile*` page and ends with `[done in 3.2 s]` or `[exit N …]`. **Enter**
+on a line that names `file:line` or `file:line:col` opens it there;
+**F8** and **Shift+F8** go to the next and previous one from anywhere.
+On the page, **G** runs the command again and **Ctrl+C** stops it.
 
 ### Changes page (git and jj)
 
