@@ -261,7 +261,10 @@ through the input method.
   `(cua-map global-map)`, picker `(picker-map cua-map global-map)`, file
   browser `(dired-map cua-map global-map)`, renaming
   `(dired-rename-map cua-map global-map)`; `set-keymap-stack!` changes
-  them. *Planned:* minor-mode, major-mode and editor-state layers.
+  them. A buffer without a file may have its own keymap, searched before
+  the text stack (`set-buffer-keymap!`, published with the stacks): the
+  shell page binds Enter that way. *Planned:* minor-mode, major-mode and
+  editor-state layers.
 - Keys bound to built-in commands skip the Scheme thread: Scheme publishes
   its keymaps to Rust whenever they change, and a key bound to a built-in
   runs at once, even while Scheme is busy; Scheme is told afterwards
@@ -471,7 +474,21 @@ talks in lines; its output reaches Scheme through the `process-output` and
 without a file that grows as text streams in, read-only or with room to
 type below (the text above is protected; output goes in above what you
 type). `editor-context` gives the file, cursor, selection and open buffers.
-These are the pieces for the agent below and, later, the shell buffer.
+A process runs in its own process group, and `process-stop` kills the
+group, so a shell's commands end with it instead of holding its output
+open. These are the pieces for the agent below and for the shell page.
+
+## The shell page
+
+`shell.scm` builds `*shell*` from those pieces and a buffer keymap: a
+prompt with the page's folder, Enter takes what you typed and runs
+`sh -c "cd FOLDER && exec 2>&1 && COMMAND"`, output lines are appended
+above the input, `process-exit` writes `[exit N]` or `[stopped]` and the
+next prompt. `cd` is handled in Scheme (the page's folder, not Hubert's).
+While a command runs, Enter sends the line to its stdin. Line-based on
+purpose: programs that want a terminal (colours, full screen, password
+prompts without a newline) belong in a terminal; a pty would be the step
+after this one. Ctrl+R picks from the page's history.
 
 ## Kinds and q
 
@@ -598,8 +615,7 @@ milestone ends with something usable.
 
 Beyond the milestones, built: searches and the file browser, the paper
 flavour, processes and output buffers, kinds and q, the editor side of the
-agent. Planned for Schemium: one process with many windows, and the shell
-buffer (see Schemium's design).
+agent, one process with many windows, the shell page.
 
 ## Risks
 

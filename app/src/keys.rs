@@ -339,6 +339,9 @@ struct Keymap {
 pub struct Keymaps {
     stacks: HashMap<String, Vec<String>>,
     maps: HashMap<String, Keymap>,
+    /// Buffers without a file that have a keymap of their own (the shell
+    /// page), searched before the stack: buffer name -> keymap name.
+    buffers: HashMap<String, String>,
     /// Match code names ("KeyZ") by physical position (the default), or by
     /// the layout's label (`(set-key-positions! 'layout)`).
     pub layout_positions: bool,
@@ -367,6 +370,11 @@ impl Keymaps {
                 let e = entry.items();
                 let Some(name) = e.first().and_then(Value::as_str) else { continue };
                 match kind {
+                    "buffers" => {
+                        if let Some(map) = e.get(1).and_then(Value::as_str) {
+                            km.buffers.insert(name.to_string(), map.to_string());
+                        }
+                    }
                     "stacks" => {
                         km.stacks.insert(
                             name.to_string(),
@@ -401,10 +409,13 @@ impl Keymaps {
         (km, bad)
     }
 
-    /// Looks `seq` up in the keymap stack of `focus`. The first keymap with
-    /// a binding or a prefix for it decides.
-    pub fn lookup(&self, focus: Focus, seq: &[String]) -> Lookup {
-        for name in self.stacks.get(focus.name()).into_iter().flatten() {
+    /// Looks `seq` up in the keymap of `buffer` (the name of a buffer
+    /// without a file, when an editor has the focus), then in the keymap
+    /// stack of `focus`. The first keymap with a binding or a prefix for it
+    /// decides.
+    pub fn lookup(&self, focus: Focus, buffer: Option<&str>, seq: &[String]) -> Lookup {
+        let own = buffer.filter(|_| focus == Focus::Text).and_then(|b| self.buffers.get(b));
+        for name in own.into_iter().chain(self.stacks.get(focus.name()).into_iter().flatten()) {
             let Some(map) = self.maps.get(name) else { continue };
             if let Some(b) = map.bindings.get(seq) {
                 return Lookup::Bound(b.clone());
@@ -473,12 +484,36 @@ mod tests {
         assert!(bad.is_empty());
         let s = |x: &str| parse_sequence(x).unwrap();
         assert!(
-            matches!(km.lookup(Focus::Dired, &s("Ctrl+KeyC")), Lookup::Bound(b) if b.command == "dired-copy" && b.builtin)
+            matches!(km.lookup(Focus::Dired, None, &s("Ctrl+KeyC")), Lookup::Bound(b) if b.command == "dired-copy" && b.builtin)
         );
-        assert!(matches!(km.lookup(Focus::Dired, &s("Alt+KeyO")), Lookup::Prefix));
+        assert!(matches!(km.lookup(Focus::Dired, None, &s("Alt+KeyO")), Lookup::Prefix));
         assert!(
-            matches!(km.lookup(Focus::Dired, &s("Alt+KeyO KeyB")), Lookup::Bound(b) if b.command == "switch-buffer" && !b.builtin)
+            matches!(km.lookup(Focus::Dired, None, &s("Alt+KeyO KeyB")), Lookup::Bound(b) if b.command == "switch-buffer" && !b.builtin)
         );
-        assert!(matches!(km.lookup(Focus::Text, &s("Ctrl+KeyC")), Lookup::None));
+        assert!(matches!(km.lookup(Focus::Text, None, &s("Ctrl+KeyC")), Lookup::None));
+    }
+
+    #[test]
+    fn a_buffer_keymap_comes_first() {
+        let map = |name: &str, cmd: &str| {
+            Value::List(vec![
+                Value::sym(name),
+                Value::List(vec![Value::str("Enter"), Value::sym(cmd), Value::sym("builtin")]),
+            ])
+        };
+        let v = Value::List(vec![
+            Value::List(vec![Value::sym("stacks"), Value::List(vec![Value::sym("text"), Value::sym("cua-map")])]),
+            Value::List(vec![Value::sym("maps"), map("cua-map", "newline"), map("shell-map", "shell-run")]),
+            Value::List(vec![Value::sym("buffers"), Value::List(vec![Value::str("*shell*"), Value::sym("shell-map")])]),
+        ]);
+        let (km, _) = Keymaps::from_value(&v);
+        let enter = parse_sequence("Enter").unwrap();
+        let cmd = |focus, buffer| match km.lookup(focus, buffer, &enter) {
+            Lookup::Bound(b) => b.command,
+            _ => String::new(),
+        };
+        assert_eq!(cmd(Focus::Text, Some("*shell*")), "shell-run");
+        assert_eq!(cmd(Focus::Text, Some("*agent*")), "newline");
+        assert_eq!(cmd(Focus::Text, None), "newline");
     }
 }

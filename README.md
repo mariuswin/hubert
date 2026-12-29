@@ -145,6 +145,9 @@ layout's labels.
 Keymaps are searched in order for the focused part: text
 `(cua-map global-map)`, picker `(picker-map cua-map global-map)`, file
 browser `(dired-map cua-map global-map)`; `set-keymap-stack!` changes them.
+A buffer without a file can have a keymap of its own, searched first:
+`(set-buffer-keymap! "*shell*" 'shell-map)` is how the shell page's Enter
+runs a command while Enter stays a line break everywhere else.
 
 **Speed.** Every key is looked up in Rust, in a copy of the keymaps Scheme
 publishes when they change. A key bound to a built-in command (motion,
@@ -165,7 +168,7 @@ The main procedures (docstrings in the sources):
 | `(define-command (name arg ...) "doc" [#:ai 'free\|'ask\|'never] body ...)` | A command, listed in Ctrl+Shift+P; arguments are asked for when run by a key. `#:ai` makes it a tool for the agent: free runs at once, ask confirms with you first, never (the default) hides it |
 | `(q 'note "word" (field 'tags "guix") (since "30d") (sort-by 'changed >) (limit 10))`, `(define-kind 'name #:paths ... #:fields ...)` | Search your things by kind (note, file, pass); records are alists, read with `title`, `tags`, `changed`, `record-path`, `record-ref` |
 | `(define-keymap name)`, `(bind! km keys command)`, `(bind-all! km keys command ...)` | Keymaps |
-| `(set-keymap-stack! context keymaps)`, `(set-key-positions! 'physical/'layout)` | Lookup |
+| `(set-keymap-stack! context keymaps)`, `(set-buffer-keymap! name keymap)`, `(set-key-positions! 'physical/'layout)` | Lookup |
 | `(pick prompt 'items ... 'sources ... 'mode 'fuzzy ...)`, `(candidate text value [detail])`, `(read-string prompt)` | Pickers and prompts (wait for the answer) |
 | `(open-file path [line col])`, `(open-folder path [focus])`, `(goto-char pos)`, `(insert text)` | Act on the editor |
 | `(current-file)`, `(current-directory*)`, `(project-root dir)`, `(home-directory)`, `(buffer-list)` | Ask the editor |
@@ -344,6 +347,19 @@ the file browser at the current file.
 File lists come from `fd` and content search from `rg`, which must be on
 `PATH` (the dev shell has both); your `~/.config/fd/ignore` and
 `RIPGREP_CONFIG_PATH` apply.
+
+### Shell page
+
+**Alt+O S** (`shell`) turns to the `*shell*` page, which starts in the
+folder you are looking at. Write a command after the prompt; **Enter** runs
+it with `sh` there and its output (stderr too) goes in above, with
+`[exit N]` when it fails. `cd` changes the page's folder. While a command
+runs, Enter sends the line you wrote to its input; **Ctrl+C** stops it
+with everything it started (with a selection, Ctrl+C copies);
+**Ctrl+R** picks an earlier command. Output arrives in whole lines, and
+programs see no terminal (no colours, no full-screen programs: those run
+in a terminal). The page is an output buffer and a buffer keymap,
+`scheme/hubert/shell.scm`, a hundred lines.
 
 ### File browser
 

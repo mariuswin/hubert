@@ -19,6 +19,7 @@ const SOURCES: &[&str] = &[
     "search.scm",
     "files.scm",
     "launch.scm",
+    "shell.scm",
 ];
 
 /// Defined by Rust (or the Rust bootstrap) before the Scheme files load.

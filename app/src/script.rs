@@ -293,15 +293,19 @@ mod tests {
         let km = link.keymaps();
         let seq = |s: &str| parse_sequence(s).unwrap();
         assert!(
-            matches!(km.lookup(Focus::Text, &seq("Ctrl+KeyS")), Lookup::Bound(b) if b.builtin && b.command == "save")
+            matches!(km.lookup(Focus::Text, None, &seq("Ctrl+KeyS")), Lookup::Bound(b) if b.builtin && b.command == "save")
         );
-        assert!(matches!(km.lookup(Focus::Text, &seq("Ctrl+KeyP")), Lookup::Bound(b) if !b.builtin));
+        assert!(matches!(km.lookup(Focus::Text, None, &seq("Ctrl+KeyP")), Lookup::Bound(b) if !b.builtin));
         assert!(
-            matches!(km.lookup(Focus::Picker, &seq("Ctrl+KeyP")), Lookup::Bound(b) if b.command == "picker-previous")
+            matches!(km.lookup(Focus::Picker, None, &seq("Ctrl+KeyP")), Lookup::Bound(b) if b.command == "picker-previous")
         );
-        assert!(matches!(km.lookup(Focus::Dired, &seq("Ctrl+KeyC")), Lookup::Bound(b) if b.command == "dired-copy"));
-        assert!(matches!(km.lookup(Focus::Dired, &seq("(")), Lookup::Bound(b) if b.command == "dired-toggle-details"));
-        assert!(matches!(km.lookup(Focus::Text, &seq("Alt+KeyO")), Lookup::Prefix));
+        assert!(
+            matches!(km.lookup(Focus::Dired, None, &seq("Ctrl+KeyC")), Lookup::Bound(b) if b.command == "dired-copy")
+        );
+        assert!(
+            matches!(km.lookup(Focus::Dired, None, &seq("(")), Lookup::Bound(b) if b.command == "dired-toggle-details")
+        );
+        assert!(matches!(km.lookup(Focus::Text, None, &seq("Alt+KeyO")), Lookup::Prefix));
 
         // A command that opens a picker suspends: the loop says done while
         // the picker is open...

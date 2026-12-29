@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -42,6 +43,9 @@ impl Processes {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
+            // Its own process group, so `stop` ends what it started too
+            // (a shell's commands), which would hold stdout open.
+            .process_group(0)
             .spawn()
             .map_err(|e| format!("{prog}: {e}"))?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
@@ -81,11 +85,17 @@ impl Processes {
         stdin.write_all(text.as_bytes()).and_then(|_| stdin.flush()).map_err(|e| e.to_string())
     }
 
-    /// Closes the stdin of process `id` and kills it.
+    /// Closes the stdin of process `id` and kills it with its process
+    /// group.
     pub fn stop(&mut self, id: i64) {
         if let Some(mut p) = self.procs.remove(&id) {
             drop(p.stdin.take());
-            let _ = p.child.lock().unwrap().kill();
+            let mut child = p.child.lock().unwrap();
+            if let Ok(pid) = i32::try_from(child.id()) {
+                // SAFETY: kill(2) with the group our own child leads.
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+            }
+            let _ = child.kill();
         }
     }
 }
@@ -119,6 +129,18 @@ mod tests {
         ps.stop(7);
         assert!(matches!(recv(&rx), Value::List(l) if l[1] == Value::sym("process-exit")));
         assert!(ps.send(7, "x").is_err());
+    }
+
+    #[test]
+    fn stop_ends_what_a_shell_started() {
+        // sleep keeps the shell's stdout open; the exit event comes only
+        // once it is gone too.
+        let (tx, rx) = mpsc::channel();
+        let mut ps = Processes::default();
+        ps.start(8, &["sh".into(), "-c".into(), "sleep 30; echo late".into()], move |v| tx.send(v).is_ok()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        ps.stop(8);
+        assert!(matches!(recv(&rx), Value::List(l) if l[1] == Value::sym("process-exit")));
     }
 
     #[test]

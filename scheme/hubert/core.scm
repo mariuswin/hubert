@@ -146,6 +146,7 @@ there, as in Guile's (ice-9 format). Directives: ~a ~s ~d ~% ~,1f and more."
 
 (define *keymaps* '())                  ; name -> keymap
 (define *keymap-stacks* '())            ; context -> list of keymap names
+(define *buffer-keymaps* '())           ; buffer name -> keymap name
 (define *keymaps-dirty* #t)
 
 (define *key-positions* 'physical)
@@ -192,6 +193,15 @@ dired-rename (the file browser while renaming)."
   (set! *keymap-stacks* (cons (cons context names) (remq (assq context *keymap-stacks*) *keymap-stacks*)))
   (keymaps-changed!))
 
+(define (set-buffer-keymap! name keymap)
+  "Search KEYMAP (a keymap's name; #f for none) first while the buffer
+without a file called NAME (an output buffer) has the focus, before the
+text stack."
+  (set! *buffer-keymaps*
+        (let ((rest (remp (lambda (e) (string=? (car e) name)) *buffer-keymaps*)))
+          (if keymap (cons (list name keymap) rest) rest)))
+  (keymaps-changed!))
+
 (define (keymap-stack context)
   (let ((s (assq context *keymap-stacks*))) (if s (cdr s) '())))
 
@@ -217,6 +227,7 @@ dired-rename (the file browser while renaming)."
       (list
         (list 'positions *key-positions*)
         (cons 'stacks *keymap-stacks*)
+        (cons 'buffers *buffer-keymaps*)
         (cons 'maps
               (map (lambda (entry)
                      (cons (car entry)

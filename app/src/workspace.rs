@@ -841,10 +841,18 @@ impl Workspace {
                 focus.name()
             );
         }
+        // A buffer without a file may have a keymap of its own.
+        let own = match (focus, self.items.get(self.active)) {
+            (Focus::Text, Some(Item::Text(e))) => {
+                let b = &e.read(cx).buffer;
+                b.path().is_none().then(|| b.name().map(str::to_string)).flatten()
+            }
+            _ => None,
+        };
         for name in &names {
             let mut seq = self.keys.pending.clone();
             seq.push(name.clone());
-            match keymaps.lookup(focus, &seq) {
+            match keymaps.lookup(focus, own.as_deref(), &seq) {
                 Lookup::Bound(b) => {
                     if !self.keys.pending.is_empty() {
                         self.keys.pending.clear();
