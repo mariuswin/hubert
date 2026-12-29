@@ -170,7 +170,7 @@ The main procedures (docstrings in the sources):
 | Procedure | Does |
 |---|---|
 | `(define-command (name arg ...) "doc" [#:ai 'free\|'ask\|'never] body ...)` | A command, listed in Ctrl+Shift+P; arguments are asked for when run by a key. `#:ai` makes it a tool for the agent: free runs at once, ask confirms with you first, never (the default) hides it |
-| `(q 'note "word" (field 'tags "guix") (since "30d") (sort-by 'changed >) (limit 10))`, `(define-kind 'name #:paths ... #:fields ...)` | Search your things by kind (note, file, pass); records are alists, read with `title`, `tags`, `changed`, `record-path`, `record-ref` |
+| `(q 'note "word" (field 'tags "guix") (since "30d") (sort-by 'changed >) (limit 10))`, `(define-kind 'name #:paths ... #:fields ...)` | Search your things by kind (note, file, project, site, pass); records are alists, read with `title`, `tags`, `changed`, `record-path`, `record-ref` |
 | `(define-keymap name)`, `(bind! km keys command)`, `(bind-all! km keys command ...)` | Keymaps |
 | `(set-keymap-stack! context keymaps)`, `(set-buffer-keymap! name keymap)`, `(set-key-positions! 'physical/'layout)` | Lookup |
 | `(pick prompt 'items ... 'sources ... 'mode 'fuzzy ...)`, `(candidate text value [detail])`, `(read-string prompt)` | Pickers and prompts (wait for the answer) |
