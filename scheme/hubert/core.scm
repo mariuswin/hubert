@@ -318,7 +318,8 @@ text stack."
   "Run PROC when HOOK happens. Hooks: after-command (with the command
 name), option-changed (name, value), dired-visit (the folder shown),
 process-output (process id, a line it wrote), process-exit (process id,
-exit code or #f), proposal-answered (a note for the agent), tick (every ten seconds; status segments are refreshed
+exit code or #f), proposal-answered (a note for the agent),
+current-changed (the path or buffer name you now look at), tick (every ten seconds; status segments are refreshed
 after it)."
   (hashtable-update! *hooks* hook (lambda (l) (append l (list proc))) '()))
 

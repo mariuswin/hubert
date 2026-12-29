@@ -248,6 +248,8 @@ pub struct Workspace {
     disk: HashMap<gpui::EntityId, DiskStamp>,
     /// Buffers being written now, which `check_disk` leaves alone.
     saving: HashSet<gpui::EntityId>,
+    /// What `current-changed` last told Scheme.
+    current: Option<String>,
     link: Link,
     keys: Keys,
     /// Child processes Scheme talks to (the agent's harness).
@@ -299,6 +301,7 @@ impl Workspace {
             recovery: Default::default(),
             disk: HashMap::new(),
             saving: HashSet::new(),
+            current: None,
             link,
             keys: Keys::default(),
             processes: Default::default(),
@@ -846,6 +849,24 @@ impl Workspace {
     /// The window number Scheme knows this window by.
     pub fn window_id(&self) -> crate::script::WindowId {
         self.link.id()
+    }
+
+    /// Runs Scheme's current-changed hook when the buffer or folder you
+    /// look at is another one than last time: its path, or the name of a
+    /// buffer without a file.
+    fn tell_current(&mut self, cx: &App) {
+        let now = match self.items.get(self.active) {
+            Some(Item::Text(e)) => {
+                let b = &e.read(cx).buffer;
+                b.path().map_or_else(|| b.display_name(), |p| p.display().to_string())
+            }
+            Some(Item::Dir(b)) => b.read(cx).dir.display().to_string(),
+            None => return,
+        };
+        if self.current.as_deref() != Some(now.as_str()) {
+            self.link.send(Value::List(vec![Value::sym("hook"), Value::sym("current-changed"), now.clone().into()]));
+            self.current = Some(now);
+        }
     }
 
     /// Sends Scheme's tick hook for this window.
@@ -2551,6 +2572,7 @@ impl Render for Workspace {
             window.set_window_title(&title);
             self.title = title;
         }
+        self.tell_current(cx);
         let ui = self.theme.ui;
         let picker = self.picker.as_ref().map(|p| p.picker.clone());
         let is_floating = picker.as_ref().is_some_and(|p| p.read(cx).floating());
