@@ -540,6 +540,16 @@ hidden."
 (define (process-send id text)
   "Write TEXT to the stdin of process ID (add the newline yourself)."
   (%request (list 'process-send id text)))
+(define (process-start-json id program . args)
+  "Start PROGRAM with ARGS under ID as a JSON-RPC process (a language
+server): each message it writes runs the process-output hook with the
+message as data, objects as alists with symbol keys, arrays as vectors,
+null as the symbol null."
+  (%request (cons* 'process-start-json id program args)))
+(define (process-send-json id message)
+  "Send MESSAGE (data as process-start-json describes; write arrays as
+vectors) to the JSON process ID."
+  (%request (list 'process-send-json id message)))
 (define (process-stop id)
   "Close the stdin of process ID and end it."
   (%request (list 'process-stop id)))
@@ -563,6 +573,11 @@ protected; later output goes in above what you type."
 (define (output-take-input name)
   "Return what you typed in output buffer NAME and protect it too."
   (await 'output-take-input name))
+
+(define (window-id)
+  "The number of the window of what Scheme handles now. A process belongs
+to the window that started it."
+  (%query '(window-id)))
 
 (define (editor-context)
   "What you are looking at: an alist with (file path-or-#f), (name n),

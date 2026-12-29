@@ -23,6 +23,7 @@ const SOURCES: &[&str] = &[
     "changes.scm",
     "compile.scm",
     "agenda.scm",
+    "lsp.scm",
 ];
 
 /// Defined by Rust (or the Rust bootstrap) before the Scheme files load.

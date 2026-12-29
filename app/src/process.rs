@@ -3,6 +3,11 @@
 //! event `(hook process-output ID LINE)`; when it ends,
 //! `(hook process-exit ID CODE)` follows (CODE is #f after a signal).
 //! Scheme writes to the child's stdin with `(process-send ID TEXT)`.
+//!
+//! A JSON process (a language server) talks in JSON-RPC messages with
+//! `Content-Length` headers instead: each message it writes reaches Scheme
+//! as data (see `json.rs`) in the same event, and `send_json` frames what
+//! Scheme sends.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -14,6 +19,7 @@ use std::time::Duration;
 use hubert_guile::Value;
 
 struct Proc {
+    json: bool,
     stdin: Option<ChildStdin>,
     child: Arc<Mutex<Child>>,
 }
@@ -34,6 +40,7 @@ impl Processes {
         &mut self,
         id: i64,
         argv: &[String],
+        json: bool,
         events: impl Fn(Value) -> bool + Send + 'static,
     ) -> Result<(), String> {
         let (prog, rest) = argv.split_first().ok_or("no program given")?;
@@ -55,10 +62,19 @@ impl Processes {
         std::thread::Builder::new()
             .name(format!("process {id}"))
             .spawn(move || {
-                for line in BufReader::new(stdout).lines() {
-                    let Ok(line) = line else { break };
-                    if !events(hook("process-output", id, Value::Str(line))) {
-                        return;
+                let mut reader = BufReader::new(stdout);
+                if json {
+                    while let Some(message) = read_message(&mut reader) {
+                        if !events(hook("process-output", id, message)) {
+                            return;
+                        }
+                    }
+                } else {
+                    for line in reader.lines() {
+                        let Ok(line) = line else { break };
+                        if !events(hook("process-output", id, Value::Str(line))) {
+                            return;
+                        }
                     }
                 }
                 // Poll, so `stop` never waits for the lock while the child
@@ -74,7 +90,7 @@ impl Processes {
                 events(hook("process-exit", id, code));
             })
             .map_err(|e| e.to_string())?;
-        self.procs.insert(id, Proc { stdin, child });
+        self.procs.insert(id, Proc { json, stdin, child });
         Ok(())
     }
 
@@ -83,6 +99,20 @@ impl Processes {
         let p = self.procs.get_mut(&id).ok_or_else(|| format!("no process {id}"))?;
         let stdin = p.stdin.as_mut().ok_or("stdin is closed")?;
         stdin.write_all(text.as_bytes()).and_then(|_| stdin.flush()).map_err(|e| e.to_string())
+    }
+
+    /// Writes `message` to the JSON process `id` as one framed JSON-RPC
+    /// message.
+    pub fn send_json(&mut self, id: i64, message: &Value) -> Result<(), String> {
+        let p = self.procs.get_mut(&id).ok_or_else(|| format!("no process {id}"))?;
+        if !p.json {
+            return Err("not a JSON process".into());
+        }
+        let stdin = p.stdin.as_mut().ok_or("stdin is closed")?;
+        let body = crate::json::from_value(message).to_string();
+        write!(stdin, "Content-Length: {}\r\n\r\n{body}", body.len())
+            .and_then(|_| stdin.flush())
+            .map_err(|e| e.to_string())
     }
 
     /// Closes the stdin of process `id` and kills it with its process
@@ -98,6 +128,33 @@ impl Processes {
             let _ = child.kill();
         }
     }
+}
+
+/// One `Content-Length` framed message as Scheme data; None at the end.
+/// A body that is not JSON comes as a string.
+fn read_message(r: &mut impl BufRead) -> Option<Value> {
+    let mut length = None;
+    loop {
+        let mut line = String::new();
+        if r.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+        {
+            length = v.trim().parse::<usize>().ok();
+        }
+    }
+    let mut body = vec![0; length?];
+    r.read_exact(&mut body).ok()?;
+    Some(match serde_json::from_slice(&body) {
+        Ok(j) => crate::json::to_value(&j),
+        Err(_) => Value::Str(String::from_utf8_lossy(&body).into_owned()),
+    })
 }
 
 impl Drop for Processes {
@@ -122,7 +179,7 @@ mod tests {
     fn lines_go_both_ways() {
         let (tx, rx) = mpsc::channel();
         let mut ps = Processes::default();
-        ps.start(7, &["cat".into()], move |v| tx.send(v).is_ok()).unwrap();
+        ps.start(7, &["cat".into()], false, move |v| tx.send(v).is_ok()).unwrap();
         ps.send(7, "hello\nworld\n").unwrap();
         assert_eq!(recv(&rx), hook("process-output", 7, Value::str("hello")));
         assert_eq!(recv(&rx), hook("process-output", 7, Value::str("world")));
@@ -137,14 +194,31 @@ mod tests {
         // once it is gone too.
         let (tx, rx) = mpsc::channel();
         let mut ps = Processes::default();
-        ps.start(8, &["sh".into(), "-c".into(), "sleep 30; echo late".into()], move |v| tx.send(v).is_ok()).unwrap();
+        ps.start(8, &["sh".into(), "-c".into(), "sleep 30; echo late".into()], false, move |v| tx.send(v).is_ok())
+            .unwrap();
         std::thread::sleep(Duration::from_millis(200));
         ps.stop(8);
         assert!(matches!(recv(&rx), Value::List(l) if l[1] == Value::sym("process-exit")));
     }
 
     #[test]
+    fn json_messages_are_framed_both_ways() {
+        // cat echoes the framed message back.
+        let (tx, rx) = mpsc::channel();
+        let mut ps = Processes::default();
+        ps.start(9, &["cat".into()], true, move |v| tx.send(v).is_ok()).unwrap();
+        let msg = Value::List(vec![
+            Value::Dotted(vec![Value::sym("id")], Box::new(Value::Int(1))),
+            Value::Dotted(vec![Value::sym("method")], Box::new(Value::str("über"))),
+        ]);
+        ps.send_json(9, &msg).unwrap();
+        assert_eq!(recv(&rx), hook("process-output", 9, msg));
+        assert!(ps.send(9, "x").is_ok() && ps.send_json(7, &Value::Nil).is_err());
+        ps.stop(9);
+    }
+
+    #[test]
     fn a_missing_program_is_an_error() {
-        assert!(Processes::default().start(1, &["/no/such/program".into()], |_| true).is_err());
+        assert!(Processes::default().start(1, &["/no/such/program".into()], false, |_| true).is_err());
     }
 }

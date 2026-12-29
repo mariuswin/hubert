@@ -15,10 +15,12 @@ hubert-render.workspace = true
 hubert-media = { path = "../media" }
 hubert-guile = { path = "../guile" }
 futures.workspace = true
-# Searches: fzf-compatible matching (the matcher helix uses), walking
-# directories and searching files with ripgrep's crates.
+# Searches: fzf-compatible matching (the matcher helix uses); fd and rg
+# themselves walk and search.
 nucleo-matcher = "0.3"
 regex = "1"
+# Language servers speak JSON-RPC.
+serde_json = "1"
 # File browser: modification times, getuid for the trash.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 libc = "0.2"

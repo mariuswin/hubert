@@ -2948,6 +2948,7 @@ dependencies = [
  "libc",
  "nucleo-matcher",
  "regex",
+ "serde_json",
 ]
 
 [[package]]

@@ -101,6 +101,14 @@ stop the command."
          (at (and l compile-root (compile-location (cadr l)))))
     (if at (apply open-file at) (message "No file:line on this line"))))
 
+(define (set-places! root lines)
+  "Make F8 and Shift+F8 walk the file:line places in LINES (strings),
+relative paths from ROOT. The *compile* and *problems* pages call this."
+  (set! compile-root root)
+  (set! compile-lines (list->vector lines))
+  (set! compile-count (length lines))
+  (set! compile-at -1))
+
 (define (compile-step! direction)
   (let loop ((i (+ compile-at direction)))
     (cond ((or (< i 0) (>= i compile-count))

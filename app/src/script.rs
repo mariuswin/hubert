@@ -262,11 +262,14 @@ mod tests {
         // SAFETY: the only test in this binary that reads the environment.
         unsafe { std::env::set_var("XDG_CONFIG_HOME", &config) };
         let (link, mut rx) = start();
-        fn next_from(rx: &mut UnboundedReceiver<Request>, answer: &dyn Fn(&Value) -> Value) -> Value {
+        // Status segments (the built-in ones change as files open) are
+        // skipped unless `segments`.
+        fn next_from(rx: &mut UnboundedReceiver<Request>, answer: &dyn Fn(&Value) -> Value, segments: bool) -> Value {
             loop {
                 match futures::executor::block_on(rx.next()).expect("Scheme thread gone") {
                     Request::Query(_, q, reply) => reply.send(answer(&q)).unwrap(),
                     Request::Do(_, v) if head(&v) == "status-line" => {}
+                    Request::Do(_, v) if head(&v) == "status-segments" && !segments => {}
                     Request::Do(_, v) if head(&v) == "markup-rules" => {
                         // The built-in rules must all compile.
                         let (rules, bad) = crate::workspace::parse_rules(v.items().get(2));
@@ -277,7 +280,8 @@ mod tests {
                 }
             }
         }
-        let mut next = |answer: &dyn Fn(&Value) -> Value| next_from(&mut rx, answer);
+        let segments = std::cell::Cell::new(false);
+        let mut next = |answer: &dyn Fn(&Value) -> Value| next_from(&mut rx, answer, segments.get());
         let answer = |q: &Value| match head(q) {
             "current-directory" => Value::str("/tmp/proj"),
             "home" => Value::str("/home/u"),
@@ -465,10 +469,13 @@ mod tests {
         assert!(
             link.send(Value::List(vec![Value::sym("eval"), Value::str("(define-status-segment (hello) \"hi\")"),]))
         );
+        segments.set(true);
         let v = next(&answer);
         assert_eq!(head(&v), "status-segments", "{v:?}");
-        assert_eq!(v.items()[1], Value::List(vec![Value::List(vec![Value::sym("hello"), Value::str("hi")])]));
+        let hello = Value::List(vec![Value::sym("hello"), Value::str("hi")]);
+        assert!(v.items()[1].items().contains(&hello), "{v:?}");
         assert_eq!(head(&next(&answer)), "done");
+        segments.set(false);
 
         // Every declared built-in exists in Rust.
         assert!(link.send(Value::List(vec![

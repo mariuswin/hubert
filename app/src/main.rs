@@ -8,6 +8,7 @@ mod builtins;
 mod dired;
 mod fsops;
 mod gpu;
+mod json;
 mod keys;
 mod media;
 mod picker;

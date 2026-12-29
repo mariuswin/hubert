@@ -539,6 +539,24 @@ is the overview across projects too: Schemer's notebooks under `~/chats`
 each have a `tasks.org` and an `inbox.org`, so every project's open work
 and unread notes are on one page without a new mechanism.
 
+## Language servers
+
+LSP is built like the pages, with one new primitive: a JSON process
+(`process-start-json`) whose `Content-Length` framed messages Rust
+decodes with serde_json and hands to Scheme as data, guile-json style
+(objects alists with symbol keys, arrays vectors, null the symbol `null`),
+and encodes the same way back. `lsp.scm` is the client: a server per
+(window, project, command), started when you look at a file of its
+language and the program is on `PATH`; documents are sent whole (on open,
+before a request when modified, on save; the editor has no change stream
+yet, and full text is cheap at file sizes people edit); positions are
+negotiated as UTF-32, so columns are characters as everywhere else in
+Hubert. Diagnostics fill `*problems*` as `file:line:col: severity:
+message` lines, which `set-places!` hands to F8 like the compile page;
+definition is `open-file`, hover a message. Requests from the server get
+null (configuration: one null per item). Not yet: inline underlines,
+completion, rename, formatting.
+
 ## Kinds and q
 
 `kinds.scm` defines kinds and `q` over the note, file and pass kinds:

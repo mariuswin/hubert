@@ -1161,13 +1161,14 @@ impl Workspace {
                             }
                         }
                     }
-                    "process-start" => {
+                    "process-start" | "process-start-json" => {
+                        let json = kind == "process-start-json";
                         let argv: Vec<String> =
                             items[2..].iter().filter_map(Value::as_str).map(str::to_string).collect();
                         if let Some(id) = int_arg(1)
                             && let Err(e) = {
                                 let events = self.link.sender();
-                                self.processes.start(id, &argv, move |v| events.send(v))
+                                self.processes.start(id, &argv, json, move |v| events.send(v))
                             }
                         {
                             self.set_message(e, cx);
@@ -1182,6 +1183,13 @@ impl Workspace {
                     "process-send" => {
                         if let (Some(id), Some(t)) = (int_arg(1), str_arg(2))
                             && let Err(e) = self.processes.send(id, &t)
+                        {
+                            self.set_message(format!("Process {id}: {e}"), cx);
+                        }
+                    }
+                    "process-send-json" => {
+                        if let (Some(id), Some(msg)) = (int_arg(1), arg(2))
+                            && let Err(e) = self.processes.send_json(id, msg)
                         {
                             self.set_message(format!("Process {id}: {e}"), cx);
                         }
@@ -1398,6 +1406,8 @@ impl Workspace {
                     .collect(),
             ),
             Some("editor-context") => self.editor_context(cx),
+            // The number of this window (processes belong to their window).
+            Some("window-id") => Value::Int(self.window_id() as i64),
             // Whether the cursor is in a proposal (of the active buffer).
             Some("proposal-here") => Value::Bool(self.active_editor().is_some_and(|e| {
                 let b = &e.read(cx).buffer;

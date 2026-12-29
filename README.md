@@ -182,6 +182,7 @@ The main procedures (docstrings in the sources):
 | `(set-clipboard! text)`, `(run-detached program arg ...)` | Clipboard, start a program |
 | `(add-agent-path-guard! proc)`, `(agent-blocked-path? path)` | Keep paths from the agent (as `~/pass` always is) |
 | `(process-start id program arg ...)`, `(process-send id text)`, `(process-stop id)` | A child process that talks in lines: its output runs the `process-output` hook, its end `process-exit` |
+| `(process-start-json id program arg ...)`, `(process-send-json id data)`, `(window-id)` | A JSON-RPC child (a language server): messages arrive as data, objects as alists, arrays as vectors |
 | `(output-buffer name [show])`, `(output-append name text)`, `(output-clear name)`, `(output-input name)`, `(output-take-input name)`, `(editor-context)` | Buffers that Scheme writes to, read-only or with room to type below (the text above is protected, output goes in above what you type); the file, cursor and selection you are looking at |
 | `(propose path old new)`, `(answer-proposal accept?)`, `(proposal-here?)`, `(set-agent-cursor! path [pos])` | Proposed edits: in the text and the undo history at once, as one step, marked (face `proposal`, the old text below in `proposal.old`) until you answer; accepting drops the marks, so one undo takes the change back; rejecting puts the old text back. Commands `accept-proposal`, `reject-proposal`, `next-proposal`. The agent's cursor shows where it reads or writes, in its own colour (`agent-cursor`) |
 | `(dired-state)`, `(dired-entries)`, `(dired-do op arg ...)` | The file browser's state and view (see `files.scm`) |
@@ -389,6 +390,18 @@ commands and what its files suggest (`cargo test`, `make`, `nix build`,
 on a line that names `file:line` or `file:line:col` opens it there;
 **F8** and **Shift+F8** go to the next and previous one from anywhere.
 On the page, **G** runs the command again and **Ctrl+C** stops it.
+
+### Language servers
+
+Opening a file starts its language server when the program is on `PATH`
+(`(option 'language-servers)`: rust-analyzer, pyright, gopls, nil,
+clangd, typescript-language-server, guile-lsp-server), one per project
+and language. **Alt+O P** (`problems`) shows what it reports on the
+`*problems*` page, errors first, and fills in as you save; Enter or **F8**
+/ **Shift+F8** go there. **F12** or **Alt+.** goes to the definition at
+the cursor (several: a picker), **Ctrl+K Ctrl+I** shows what the server
+knows about it in the status line. The `problems-count` status segment
+gives `E2 W5`.
 
 ### Changes page (git and jj)
 
