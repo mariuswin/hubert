@@ -1,8 +1,8 @@
-;;; Guix development environment for Hubert, as named in ARCHITECTURE.md:
+;;; Guix development environment for Hubert:
 ;;;
 ;;;   guix shell -m manifest.scm
 ;;;
-;;; Not tested yet: the primary dev shell is flake.nix (see DEVIATIONS.md).
+;;; Not tested yet: the primary dev shell is flake.nix (see DESIGN.md).
 ;;; GPUI 0.3.0 needs Rust >= 1.100 (rust-toolchain.toml); if Guix's rust is
 ;;; older, use rustup inside this shell or a newer Guix channel.
 

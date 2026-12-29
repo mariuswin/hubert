@@ -7,16 +7,17 @@ Can be used in conjuction with Gliver in Guix for a fully configured Guile Schem
 A native GUI text editor in Rust with [GPUI](https://crates.io/crates/gpui),
 programmable in Scheme ([Guile](https://www.gnu.org/software/guile/)).
 Proportional fonts, soft wrap by pixels, smooth at 4K and high refresh rates.
-The design is in [ARCHITECTURE.md](ARCHITECTURE.md); where Hubert differs
-from it is in [DEVIATIONS.md](DEVIATIONS.md).
+How it is built, and what is still open, is in [DESIGN.md](DESIGN.md).
 
-**Status: milestones 1 to 3 of 8** (core and view; styling; Scheme). Hubert
-opens, edits and saves plain-text files, highlights them with tree-sitter
-(mixed font sizes, variable line heights), browses folders in a text buffer
+**Status: milestones 1, 2, 3 and 5 of 8** (core and view; styling; Scheme;
+pictures, formulas and tables). Hubert opens, edits and saves plain-text
+files, highlights them with tree-sitter (mixed font sizes, variable line
+heights), renders Markdown and Org markup, browses folders in a text buffer
 like dired, and has the search commands of an Emacs vertico/consult setup.
 Commands and keymaps are defined in Scheme and keys match physical key
-positions. Self-documentation, media, LSP and large-file mode come in later
-milestones. Linux only (Wayland and X11).
+positions. The editor side of an AI agent (commands as tools, edits as
+proposals) is built; the agent itself, self-documentation, LSP, large-file
+mode, video and modal editing come later. Linux only (Wayland and X11).
 
 ## Build and run
 
@@ -39,8 +40,9 @@ runtime directory. The dev shell sets `HELIX_RUNTIME` to the runtime of
 nixpkgs' helix 25.07.1 (the same version as the pinned helix-core). Outside
 the dev shell, set `HELIX_RUNTIME` yourself; without it files open
 unhighlighted.
-A Guix manifest (`guix shell -m manifest.scm`) is included as the spec
-asks, but it is untested (see [DEVIATIONS.md](DEVIATIONS.md)).
+A Guix manifest (`guix shell -m manifest.scm`) is included, but it is
+untested; the Guix package is in
+[Schemium](https://github.com/mariuswin/schemium) (`my/packages.scm`).
 
 ### Install `hubert` on PATH
 
@@ -171,7 +173,7 @@ characters with hard wrap while you type in Markdown, Org and text files,
 warm paper colours (`paper-light`, `paper-dark`), a quiet
 running head instead of a status line, floating pickers with a preview
 pane. `hubert` is the default. A flavour only sets options, so settings
-after it win; the plan for the paper flavour is in [PAPER.md](PAPER.md).
+after it win; the paper flavour is described in [DESIGN.md](DESIGN.md#the-paper-flavour).
 The pieces work alone too: `(set-option! 'measure 80)` (Ctrl+Shift+P
 `toggle-measure`), `(set-option! 'auto-fill '("md" "org" "txt"))` with
 `(set-option! 'fill-column 72)` (Ctrl+Shift+P `toggle-auto-fill`; Alt+Q

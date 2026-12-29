@@ -1,0 +1,552 @@
+# Hubert: design
+
+A native GUI text editor, programmable in Guile Scheme, that stays smooth
+on 4K displays and with large files. This document describes Hubert as it
+is and, marked as such, what is still to come. It is kept up to date with
+the code; how it got here is in the git history.
+
+## Goals
+
+| Requirement | How the design meets it | State |
+|---|---|---|
+| Real GUI, not a terminal | GPUI window with a custom editor element; no character grid anywhere | Done |
+| Proportional fonts | Shaped text and x-offset layout; no column assumptions | Done |
+| Mixed font sizes and styles | Styled ranges; variable line heights | Done |
+| Inline images | Inline and block objects anchored to buffer positions | Pictures, formulas and tables done |
+| Inline video | GStreamer decoding into textures, visible items only | Planned (milestone 7) |
+| Physical key codes | xkb keycodes passed through to keymaps | Done |
+| Smooth 4K at high refresh rates | GPU rendering, viewport-only layout, rendering never waits | Done; measured on a virtual 4K output |
+| Cross-platform | Linux first; portable boundaries so macOS can follow | Linux (Wayland and X11) |
+| Modal editing | Optional keymap packages over a CUA default | Planned (milestone 8) |
+| Full programmability | Guile defines commands, keymaps, hooks and options | Done; modes planned |
+| Large files | Memory-mapped large-file mode with a lazy line index | Planned (milestone 6) |
+| Multiple cursors | Selection sets from helix-core; every command acts on all selections | Selections done; commands to add cursors planned |
+| Self-documenting | Registry with docstrings, source locations and describe commands | Registry and command palette; describe commands planned |
+| Working with an AI agent | Commands are its tools; its edits are proposals you answer | Editor side done; the agent itself planned |
+
+## Scope and principles
+
+Version 1 targets Linux (Wayland and X11); macOS follows after v1, so
+every interface stays portable.
+
+- Files are plain text. Styling and media are derived at display time and
+  never saved into the file.
+- Rust owns the process, the main thread, all data and the hot paths. Guile
+  owns behaviour: everything a user might want to change.
+- CUA keys are the default. Vim- and Kakoune-style modal editing are
+  optional packages.
+- Rendering never waits on Guile, disk or network.
+- The Rust–Guile boundary is small and plain data, so the extension
+  language could be replaced later.
+
+Non-goals for v1: Windows and macOS builds, rich documents saved with
+formatting, collaborative editing, a terminal UI.
+
+## System overview
+
+The UI thread owns the buffers (in GPUI entities), lays out and paints.
+Guile runs on its own thread. File reads and writes, tree-sitter parsing,
+filtering long lists and decoding pictures and formulas run on background
+threads. They share immutable snapshots and talk through queues.
+
+One keypress end to end: GPUI receives the physical key and any text; Rust
+looks the key up in a copy of the keymaps Scheme published. A key bound to
+a built-in command runs at once on the UI thread and Scheme hears about it
+afterwards; a key bound to a Scheme command goes to the Scheme thread,
+which sends requests back. The UI thread applies the edit as a
+transaction, re-lays out only the changed lines and paints.
+
+There is no separate core thread: requests from Scheme are applied by the
+UI thread between frames. The UI thread never waits for Scheme; a Scheme
+query waits for the UI thread.
+
+## Text core
+
+The core uses helix-core directly, on top of ropey, pinned to a release tag
+(25.07.1).
+
+- Selection and Range: a set of ranges with one primary. Zero-width ranges
+  are plain cursors.
+- Transaction and ChangeSet: every edit is one change set applied to all
+  selections. Position mapping moves selections, styled ranges and objects
+  through edits.
+- History: undo tree. Consecutive typing, Backspace or Delete within one
+  second and without cursor motion in between form one undo step.
+- Text objects and the tree-sitter syntax integration.
+
+Not used: the visual-position, doc-formatter and text-annotation code. It
+assumes a character grid; the layout engine replaces it.
+
+- A buffer holds a rope, the selections of its views, its history and
+  metadata (path, line endings). Buffers publish immutable snapshots
+  (`Buffer::snapshot`).
+- Files are UTF-8, with or without BOM. Other encodings are refused with an
+  error instead of being guessed, so saving can never corrupt a file.
+- A buffer can have no file: output buffers that Scheme writes to (see
+  Processes), read-only or with room to type below protected text.
+- Commands are mode-agnostic primitives (move, extend, insert, delete,
+  replace), each applied to every selection. *Planned:* add cursor above or
+  below, add next match, split selection into lines.
+
+helix-core is not a stable public library. If updates cost too much, vendor
+it; MPL-2.0 allows that with file-level source disclosure.
+
+## Styling
+
+Styling is a layer of styled ranges over the rope, like Emacs text
+properties. The text itself never holds formatting.
+
+- Face: font family, size, weight, slant, foreground, background,
+  underline, strikethrough.
+- Styled range: start, end, face, priority, owner. Ranges are a vector
+  sorted by start with a running maximum of their ends, so an overlap query
+  is a binary search plus a short scan; n stays small because tree-sitter
+  ranges are kept only for the visible region.
+- Tree-sitter highlights cover the visible region plus two screens. After
+  each frame the editor asks the worker for that window; lines scrolled far
+  away show without highlighting for a frame or two. Where captures nest,
+  the innermost capture's face is used.
+- Grammars and queries come from helix's runtime (`$HELIX_RUNTIME`).
+- Higher priority wins per attribute; unset attributes fall through to the
+  default face.
+
+The face names, sizes and families come from a built-in theme in Rust
+(`render/src/theme.rs`). Scheme themes lay colours over it, and a theme
+face may set a size (`(scale 1.35)`). Markdown and Org heading sizes come
+from helix's `markup.heading.N` scopes (1.6×, 1.4×, 1.25×, 1.15×, 1.05×,
+1×). *Planned:* faces defined in Scheme that Rust uses, and mode styling
+rules in Guile.
+
+### Colour schemes
+
+`themes.scm` defines `light`, `dark`, `solarized-light`, `solarized-dark`,
+`gruvbox-dark`, `nord`, `paper-light` and `paper-dark`, each from a palette
+of 13 colours that `palette->theme` expands into chrome colours and every
+face; `define-theme` gives colours and faces directly and can inherit.
+Loading sends one `theme` request; Rust merges the faces over the built-in
+theme by name, so face ids and highlights stay valid. The window draws the
+built-in light theme until Scheme has loaded (about 100 ms). *Planned:*
+following the desktop's dark-mode setting.
+
+### Rendered markup
+
+Hidden markup comes from rules, not the parse tree: per syntax, a regular
+expression with an action per capture group (hide, replace, lay a face,
+render as formula, picture or table), run on each visible line
+(`render/src/markup.rs`, rules in `markup.scm`). The tree-sitter grammars
+arrive late and incomplete for this (helix's Org query marks only
+single-word emphasis), and a rule list is easy to change from Scheme.
+Multi-line constructs (code blocks, formulas over several lines, tables)
+come from one scan of the buffer per version, only for files with rendered
+markup. The lines with a cursor show their source.
+
+## Inline objects
+
+Images and formulas are display objects anchored to buffer positions. The
+file keeps only the text that refers to them.
+
+- Inline object: sits inside a line like a large glyph; the row grows to it.
+- Block object: sits below its line, centred, scaled down to the text width.
+
+**Pictures** (`![…](path)`, `[[file:x.png]]`: PNG, JPEG, GIF, WebP, BMP,
+SVG) decode on a small pool of object workers (`hubert-media`), at their
+size times the scale factor, capped at 2400 pixels a side. They are cached
+by path for the session (`reload-pictures` drops the cache). The size is
+known only once a picture is decoded, so the text below moves down then.
+Pictures load when their line is laid out. *Planned:* a memory cap,
+modification-time checks, placeholders of the known size, and
+`add-block-image!` from Scheme.
+
+**Formulas** are compiled by Typst as a library, each as a page that fits
+it, with Typst's bundled New Computer Modern Math, on the object workers.
+`$…$` sits in the line on the baseline; `$$…$$` and `\[…\]` are displayed.
+LaTeX (or any formula with a backslash) is converted to Typst by the
+`mitex` crate; the Typst definitions its output needs are vendored from
+`@preview/mitex` (Apache-2.0) with its GPL-3.0 `xarrow` import replaced
+(`vendor/mitex/README.md`). A formula that does not compile shows its
+source. Cost: a clean release build takes about four minutes longer, and
+the binary grows by the bundled fonts.
+
+**Tables**, Markdown and Org, are typeset by Typst like a table in a paper:
+rules above, below and under the header, no vertical lines, columns aligned
+as the `:--:` row says (in Org, numbers to the right), with emphasis, code,
+links and formulas in the cells. With the cursor in a table its source
+shows in the code font.
+
+*Planned (milestone 7):* video, decoded with GStreamer on a worker thread
+into textures; only visible videos play. Large-file mode turns all media
+off.
+
+## Layout and rendering
+
+The editor view is a custom GPUI element that lays out only visible lines
+and redraws only what changed, within an 8.3 ms frame at 120 Hz.
+
+- Shaping: GPUI's text system shapes each line as runs of one face each.
+  The layout engine talks to GPUI only through the `TextShaper` trait
+  (`render/src/layout.rs`); the GPUI-specific code is `gpui_shaper.rs`,
+  `element.rs` and `editor.rs`.
+- Line cache: per visible line, the shaped runs, glyph x-offsets, line
+  height, baseline and object boxes; only edited or restyled lines are
+  invalidated.
+- Variable heights: row height is 1.45× the font size of the tallest piece
+  in the row, or the tallest object.
+- Height index: line heights in chunks of up to 512, with a Fenwick tree
+  over chunk sums. Lookups and updates are O(log n); splices rebuild the
+  Fenwick tree in O(n / 512). Lines not yet laid out use an estimate.
+- Soft wrap by pixel width, not by columns.
+- Cursor motion and hit-testing by x-position; up and down keep a goal x.
+- Left-to-right text only: right-to-left and bidirectional text render, but
+  cursor placement in them is wrong.
+- Async inputs (styles, syntax, decoded objects) are used when ready;
+  layout never waits.
+- HiDPI: layout in logical pixels; glyph atlas and textures at device scale.
+
+## Input and keymaps
+
+Shortcuts bind to physical key positions, while typed text still goes
+through the input method.
+
+- Physical keys: on Linux the xkb keycode is the physical key. GPUI's
+  `Keystroke` has no field for it, so the vendored `gpui_platform_linux`
+  (`vendor/`) stores the keycode of the event being built and Hubert reads
+  it while dispatching that event. The patch is ten lines.
+- Key names follow the W3C `KeyboardEvent.code` standard: `"Ctrl+KeyZ"`
+  stays in the same place on QWERTZ or Dvorak; sequences are
+  space-separated (`"Ctrl+KeyX Ctrl+KeyS"`) and have no timeout.
+- A binding written as one character (`"."`, `"Ctrl+z"`) matches the
+  produced character; it wins over a position binding in the same keymap.
+  `(set-key-positions! 'layout)` makes code names follow the layout's
+  labels.
+- Named keys (Enter, Escape, arrows, F-keys, Tab, Backspace) are taken from
+  the key's name, not its keycode, and a keycode is used only if it is a
+  character position on a character key. Virtual keyboards such as wtype
+  (used for dictation) make up their own keycodes; without this a dictated
+  "a" could arrive as Enter.
+- Text input (characters, dead keys, IME composition) is inserted as text
+  and never matched against keymaps.
+- Keymaps are Guile data. Each part of the window has a stack: text
+  `(cua-map global-map)`, picker `(picker-map cua-map global-map)`, file
+  browser `(dired-map cua-map global-map)`, renaming
+  `(dired-rename-map cua-map global-map)`; `set-keymap-stack!` changes
+  them. *Planned:* minor-mode, major-mode and editor-state layers.
+- Keys bound to built-in commands skip the Scheme thread: Scheme publishes
+  its keymaps to Rust whenever they change, and a key bound to a built-in
+  runs at once, even while Scheme is busy; Scheme is told afterwards
+  (`builtin-ran`). Keys typed while a Scheme command runs queue behind it,
+  so they keep their order.
+- CUA by default (`scheme/hubert/keys.scm`): the usual CUA keys plus the
+  word and line keys of VS Code (delete by word or to the line edge, delete,
+  move and duplicate lines, open a line, outdent, select lines, Escape drops
+  cursors). Ctrl+O searches files below the current folder; the portal Open
+  dialog is in the command palette and on Alt+M F F.
+- GPUI's fallback dialog on Linux works only with the mouse, so Hubert has
+  its own confirmation dialog (`app/src/prompt.rs`): Enter, Tab/arrows,
+  Escape.
+
+## Extension layer (Guile)
+
+Guile 3 is embedded on its own thread and defines the editor's behaviour;
+Rust provides the primitives. The built-in files (`scheme/hubert/`) are
+compiled at build time by `app/build.rs` with `guild compile` as one unit
+(failing the build on unbound variables and wrong argument counts) and
+embedded in the binary: Guile boots in about 25 ms and loads them in under
+10 ms, while the window opens. `~/.config/hubert/init.scm` (and
+`$HUBERT_SCHEME_DIR`) is evaluated form by form, not compiled, because
+Guile's auto-compilation cache is not renewed when the macros a file uses
+change. Everything runs in `(guile-user)` with the R6RS hashtables,
+records, sorting and list procedures; `(format "~a" x)` returns a string.
+
+Guile is the language after a detour through Chez Scheme: on 2026-12-26 a
+spike measured logic written in Scheme 3–5 times faster in Chez
+(`bench/results/2026-12-26-chez-vs-guile.txt`), and Guile was chosen anyway
+so Hubert shares code with the rest of the machine (Guix, `(my settings)`).
+
+- Commands: `(define-command (name arg ...) "doc" [#:ai ...] body ...)`,
+  registered with name, docstring and arguments (asked for when run by a
+  key); listed in the command palette (Ctrl+Shift+P).
+- Options: `define-option` with a default, a docstring and an optional list
+  of allowed values (checked by `set-option!`); one `option-changed` hook.
+  *Planned:* typed and buffer-local options.
+- Hooks: `after-command`, `option-changed`, `dired-visit`, `process-output`,
+  `process-exit`, `proposal-answered`, `tick` (every ten seconds).
+  *Planned:* edit, open, save, mode change, focus, idle.
+- Waiting commands (`pick`, `read-string`, `confirm`, file jobs) suspend
+  through delimited continuations: the command aborts to a prompt around the
+  event being handled and the editor's answer resumes it. *Planned:* Fibers
+  for background work (timers, LSP).
+- Errors: a failing command shows its error in the status line and on
+  stderr; the editor keeps running. Commands over 50 ms are logged as slow
+  (a command that waited for a picker or dialog is not timed).
+- *Planned:* major and minor modes; packages from a user directory and Guix
+  profiles beyond `init.scm`.
+
+## Rust–Guile boundary
+
+Scheme talks to Rust through five procedures: `%request` (do something;
+returns at once, applied in order), `%query` (answer something),
+`%next-event`, `%set-keymaps` and `%log`. Requests, queries and events are
+plain data (lists, strings, numbers, symbols), copied both ways, e.g.
+`(open "/path" 12 0)`. Adding a primitive means a new request name, not a
+new C function.
+
+- Errors stop in C: the shim (70 lines over `libguile.h`'s macros) catches
+  everything and returns a result, so Guile's non-local exits never jump
+  over Rust frames. Exported Rust functions catch panics.
+- Rust never holds a Guile object by accident. Procedures do not cross: a
+  picker's preview procedure stays in a Scheme table and Rust refers to it
+  by id. Guile's collector does not move objects and scans the Scheme
+  thread's stack, so Rust may keep a procedure it protects
+  (`Runtime::procedure`).
+- Handles are opaque ids; a stale id is an error, never a crash.
+- Queries go to the UI thread, which answers between frames: 10–16 µs per
+  query while idle, up to a frame while it paints. The answer reflects every
+  request sent before, so a command that edits and then reads sees its edit.
+  Bulk queries (a whole listing, every buffer) keep the count low.
+- libguile is linked as a shared library (`guile-sys/`, found with
+  pkg-config).
+
+## Searches and the file browser
+
+The search commands of an Emacs vertico/orderless/consult/consult-dir/
+zoxide/fzf setup, and a file browser as a text buffer like dired. The
+commands are Scheme (`search.scm`, `files.scm`) over candidate sources and
+a view in Rust.
+
+- Pickers: orderless and fuzzy matching in process with nucleo (fzf's
+  syntax, including `a | b`; ranked by score, then length). nucleo 0.3
+  finds no case-sensitive `^`, `$` or exact matches, so those match
+  case-insensitively and are checked against the text afterwards.
+- Up to 5,000 candidates filter on the UI thread per keystroke; longer lists
+  filter in parallel chunks in the background, keystrokes typed meanwhile
+  coalesced. 50k candidates in 2.4 ms (orderless) / 6.9 ms (fuzzy), 500k in
+  12 / 77 ms.
+- Files and folders are listed with ripgrep's `ignore` crate and content is
+  searched with `grep-searcher` (hidden, git-ignored and binary files
+  skipped). Ctrl+O lists every file (up to 50,000) and filters in the
+  picker.
+- zoxide is the program: Hubert reads `zoxide query --list` and runs
+  `zoxide add` for every visited folder, sharing the shell's database.
+- Recent files: `$XDG_STATE_HOME/hubert/recent-files` (300 entries).
+- Picker layout and preview are options (`picker-layout`,
+  `picker-preview`): under the text, previewing in the editor (like
+  consult), or floating over a dimmed editor with a preview pane (like VS
+  Code). The pane is filled in Rust: open buffers from memory, files and
+  folders read in the background (not files over 4 MB or with a NUL byte in
+  their first 8 KiB).
+- The file browser is Scheme over a Rust view. Rust reads folders, draws
+  the listing, the cursor, type-to-select, editing names during a rename,
+  and runs file operations on a background thread. Every command is Scheme:
+  open, up, history, marks, the file clipboard, trash and delete with their
+  dialog, rename, create, copy path, open with the system app (`xdg-open`).
+  File jobs suspend the command until they finish, so keys go on working
+  during a long copy.
+- Alt+O A lists the installed applications and starts one (`launch.scm`).
+- Not carried over from the Emacs setup: embark actions and wgrep, preview
+  buffers (Alt+. opens the file for real), narrowing keys, editing the path
+  in a find-file prompt, dirvish icons and git columns, the side bar,
+  opening in another window, the dispatch menu on `?` (the command palette
+  lists the commands instead).
+
+## The status line
+
+The status line is a layout drawn by Rust. Scheme sends, per context
+(`text` or `dired`), lists of segment names, strings and groups
+(`set-status-line!`); Rust fills the built-in segments from its own state
+every frame, so drawing never waits for Scheme. Segments written in Scheme
+(`define-status-segment`) are computed after every event and after `tick`,
+and sent only when their text changes.
+
+## The paper flavour
+
+A flavour is a set of options (`flavours.scm`), not a fork:
+`(set-option! 'flavour 'paper)` makes Hubert look like a typeset
+scientific article. Every primitive it uses is part of Hubert, so any
+flavour can use it, and settings after it win.
+
+| Question | Decision |
+|---|---|
+| Column width | Configurable (`measure`), 80 characters to start |
+| Hard wrap | Real line breaks, automatically while typing (auto-fill) |
+| Fonts | New Computer Modern and Libertinus for text; Cascadia Code for code |
+| Math | Typst syntax, and LaTeX converted to Typst (mitex) |
+| Markup | Hidden outside the cursor's line (`**bold**` shows as bold) |
+| Status line | None: a running head and passing messages |
+
+- A centred column: `measure` sets the text width in characters (the width
+  of "0" in the text face, the CSS `ch` unit); soft wrap follows it. Applies
+  to text and the file browser.
+- `status-style`: `bar`, `running-head` (a small centred header: file name
+  and an unsaved dot, `set-running-head!`) or `none`; without the bar,
+  messages appear in the bottom margin for four seconds.
+- `paper-light` and `paper-dark`: warm paper, near-black ink, quiet syntax
+  colours, headings in the ink colour at 1.35, 1.18, 1.06× size.
+  `set-fonts!` chooses text, code and UI families at run time and rebuilds
+  the built-in theme.
+- Hard wrap: auto-fill breaks lines at `fill-column` (80) as you type, in
+  the file types listed in `auto-fill` (the flavour lists md, markdown, org,
+  txt); Alt+Q `fill-paragraph` refills. By character count; a list item
+  continues with a hanging indent, a quote repeats its `>`. Headings,
+  tables, Org keywords and code blocks are never filled. An edit inside a
+  paragraph reflows it downwards like a word processor; lines are never
+  joined by deleting (Alt+Q joins). The break runs in Rust
+  (`core/src/fill.rs`) on every keystroke inside the typing undo step: a
+  round trip to Scheme per key would let typed keys queue behind it.
+- Rendered markup (`render-markup`, on for md, markdown and org): emphasis
+  markers, heading marks, link targets and code backticks hidden, bullets as
+  "•", task boxes as ☐ and ☑, Org's `#+title:`, pictures, formulas and
+  tables as above.
+
+To settle: code files in the paper flavour (probably set in the code face
+as a whole), the picker's sizes with serif faces, hiding the scrollbar.
+Set aside on 2026-12-26: virtual folders (`git:/`, `processes:/`) and tags
+kept in file names.
+
+## Processes and output buffers
+
+`process-start`, `process-send` and `process-stop` run a child process that
+talks in lines; its output reaches Scheme through the `process-output` and
+`process-exit` hooks. `output-buffer` and `output-append` keep a buffer
+without a file that grows as text streams in, read-only or with room to
+type below (the text above is protected; output goes in above what you
+type). `editor-context` gives the file, cursor, selection and open buffers.
+These are the pieces for the agent below and, later, the shell buffer.
+
+## Kinds and q
+
+`kinds.scm` defines kinds and `q` over the note, file and pass kinds:
+
+```scheme
+(q 'note "word" (field 'tags "guix") (since "30d") (sort-by 'changed >) (limit 10))
+(define-kind 'name #:paths ... #:fields ...)
+```
+
+Records are alists, read with `title`, `tags`, `changed`, `record-path`
+and `record-ref`. This is the first q; the machine's shared `(sys kinds)`
+library (Schemium's design) should take it over.
+
+## The agent
+
+The editor side of working with an AI agent is built; the agent process
+that talks to a model is not.
+
+- Commands are its tools. `#:ai 'free` makes a command a tool that runs at
+  once, `'ask` one that shows you the real call first; without `#:ai`
+  (`'never`) the agent does not know the command exists. `ai.scm` lists the
+  tools in a fixed order (so the model's prompt cache keeps working) and
+  checks every call itself (`ai-call`): an unknown or `'never` command gets
+  the same answer as one that does not exist.
+- Built-in tools: `eval-scheme` (short Guile programs in Guile's sandbox,
+  with q and the record accessors, 5 s and 50 MB), `read-file` (a buffer
+  with your unsaved text, or a file) and `propose-edit`.
+- While the agent calls, the pass kind does not exist and nothing under
+  `~/pass` is listed.
+- Its edits are proposals: in the text and the undo history at once, as one
+  step, marked (face `proposal`, the old text struck through below) until
+  you answer. You may change it first. Accepting drops the marks, so one
+  undo takes the change back; rejecting puts the old text back.
+  `accept-proposal`, `reject-proposal`, `next-proposal`; the
+  `proposal-answered` hook tells the agent what you did.
+- The agent's cursor shows where it reads or writes, in its own colour
+  (`agent-cursor`), moved through edits.
+
+## Services
+
+Heavy work runs on background threads and reports back to the UI thread.
+
+- Syntax: tree-sitter through helix-core's syntax layer, reparsed
+  incrementally on its own worker thread.
+- Search: content and project search stream from ripgrep's crates (above).
+- Files: open and save on background threads, atomic writes (temp file,
+  then rename).
+- *Planned:* LSP (a client on lsp-types; diagnostics as styled ranges,
+  completion and hover in Guile), file watching, encoding detection.
+
+## Planned: large-file mode
+
+Files above a threshold (default 256 MB) open in large-file mode: memory
+mapped, a line index built in background chunks, the first screen shown
+before indexing finishes, edits in a piece table over the mapped file,
+tree-sitter, styling, objects, LSP and soft wrap turned off, search
+streaming over the mapped bytes, lines over 10,000 characters laid out
+lazily. Open question: helix-core runs on ropey, so either large-file
+buffers get an adapter that loads chunks into ropes on demand, or they use
+a reduced editing model. Decide after the milestone 6 benchmarks.
+
+## Planned: self-documentation
+
+Every command, option, face, keymap, hook and mode is a registry entry the
+editor can describe: describe-key (which command, which keymap layer
+matched), describe-command, -option, -face, -mode with jump to source,
+apropos, a command log with timings, an inspector (buffers, views, the
+keymap stack, styled ranges at the cursor, objects, queue depths, frame
+times), and a Guile REPL server on a local socket plus an in-editor REPL
+buffer. Built so far: the registry with docstrings and the command palette.
+
+## Plugins
+
+v1 supports Guile packages: modules with commands, keymaps and faces, with
+the same power as built-in features. Later, and only if a real need
+appears: native Rust modules for hot paths (cdylib crates with an
+`extern "C"` interface, loaded through Guile's FFI, given a versioned host
+API table, never unloaded) and WASM modules for untrusted plugins.
+
+## Build, packaging and tooling
+
+- A Cargo workspace (core, render, guile-sys, guile, app, media) plus the
+  `scheme/` tree.
+- Pinned: GPUI 0.3.0 (`gpui` and its Linux backend `gpui_platform`, both
+  `=0.3.0`; rendering through wgpu and Vulkan), helix-core by tag, Rust
+  1.100.1 (`rust-toolchain.toml`; GPUI tracks the latest stable Rust).
+- Dev shell: a Nix flake (`flake.nix`), because the development machine
+  runs NixOS: Rust through rust-overlay, Guile, GStreamer, tree-sitter,
+  pkg-config, the Wayland, X11 and Vulkan libraries, and `HELIX_RUNTIME`
+  pointing at nixpkgs' helix 25.07.1 runtime. `manifest.scm` lists the
+  Guix equivalents and is untested.
+- Guix package: in [Schemium](https://github.com/mariuswin/schemium)'s
+  `my/packages.scm` (Rust 1.100 built from Guix's 1.98, the crates, and the
+  tree-sitter grammars of helix's `languages.toml`).
+- CI: fmt, build, clippy and tests in the Nix dev shell on every push
+  (`.github/workflows/ci.yml`).
+- Tests: Rust unit tests; the Scheme tests (`scheme/tests/run.scm`) and
+  `script::tests` drive the real Scheme thread under `cargo test`.
+  *Planned:* golden-image rendering tests.
+- Benchmark: scrolling at 4K runs in a nested headless sway with a
+  3840×2160 @ 120 Hz output (`bench/scroll-4k-headless.sh`); that checks
+  the CPU cost per frame and the frame rate GPUI presents, not scan-out on
+  real hardware. `--bench-scroll` turns off GPUI's throttling of inactive
+  windows. *Planned:* a run on a real 4K/120 Hz monitor, opening a 1 GB
+  log, typing at 120 Hz.
+
+## Milestones
+
+The riskiest piece, the proportional layout engine, came first; each
+milestone ends with something usable.
+
+| | Milestone | State |
+|---|---|---|
+| 1 | Core and view: buffers, GPUI window, proportional text, CUA keys, open and save; a 100,000-line file scrolls at 120 Hz at 4K | Done |
+| 2 | Styling: faces, styled ranges, mixed sizes, variable line heights, tree-sitter highlights | Done |
+| 3 | Guile: embedding, the boundary, commands and keymaps in Scheme, physical keys | Done |
+| 4 | Self-documentation: describe commands, apropos, command log, REPL server | Open (registry and command palette exist) |
+| 5 | Images: inline and block objects; Markdown and Org image rules | Done, with formulas and tables |
+| 6 | Services and big files: LSP, project search, large-file mode with benchmarks | Project search done; the rest open |
+| 7 | Video: GStreamer element and frame-upload measurements | Open |
+| 8 | Modal editing: a modal keymap package | Open |
+
+Beyond the milestones, built: searches and the file browser, the paper
+flavour, processes and output buffers, kinds and q, the editor side of the
+agent. Planned for Schemium: one process with many windows, and the shell
+buffer (see Schemium's design).
+
+## Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| GPUI breaking changes (pre-1.0) | Rework in the view layer | Pinned version; the layout engine is behind `TextShaper` |
+| helix-core API churn | Merge work on every update | Pinned tag; vendor it if updates cost too much |
+| Physical-key patch to GPUI | Maintaining a vendored backend | Ten lines; offer it upstream |
+| Video frame upload at 4K | Dropped frames | Measure in milestone 7; fall back to lower-resolution decoding |
+| Guile GC pauses on a large heap | Delayed commands (rendering unaffected) | Keep the Guile heap small; bulk data stays in Rust |
+| Guile slower than Chez for Scheme logic | Slower Scheme commands | Hot paths in Rust; keys bound to built-ins skip Scheme |
+| Large-file editing vs helix-core | Two buffer kinds to maintain | Decide after the milestone 6 benchmarks |

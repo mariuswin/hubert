@@ -8,7 +8,7 @@ change is `gpui-platform-linux-keycode.patch`: `keystroke_from_xkb`, which
 builds every key event on Wayland and X11, stores the event's xkb keycode,
 and `gpui_platform_linux::last_key_code()` returns it. Hubert reads it while
 dispatching the key, so shortcuts can match physical key positions
-(ARCHITECTURE.md, "Input and keymaps").
+(DESIGN.md, "Input and keymaps").
 
 GPUI's `Keystroke` has no field for the keycode, and adding one would mean
 patching `gpui` itself, so the code travels beside the event. Both backends
