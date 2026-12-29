@@ -81,6 +81,10 @@ running, `hubert FILE` opens FILE in a new window of it and returns at once
 closes FILE: set `EDITOR="hubert --wait"` and git's commit messages open in
 Hubert.
 
+Unsaved text survives a crash: modified buffers are copied every 5 seconds
+to `~/.local/state/hubert/recover/`, and after a crash the next start says
+so; `recover-files` opens that folder.
+
 Without `--font`, Hubert uses the first installed family of Inter, Noto Sans,
 IBM Plex Sans, Cantarell, Source Sans 3, Ubuntu, DejaVu Sans, Liberation Sans,
 FreeSans.

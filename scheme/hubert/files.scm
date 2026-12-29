@@ -399,3 +399,11 @@ details, renaming, typeahead (a type-to-select query is running)."
 
 (set-keymap-stack! 'dired '(dired-map cua-map global-map))
 (set-keymap-stack! 'dired-rename '(dired-rename-map cua-map global-map))
+
+(define-command (recover-files)
+  "Show the copies of unsaved text an earlier Hubert left after a crash
+($XDG_STATE_HOME/hubert/recover). Each is named after its file, slashes as
+!; open one to take its text back, delete it when done."
+  (open-folder (string-append (or (getenv "XDG_STATE_HOME")
+                                  (string-append (getenv "HOME") "/.local/state"))
+                              "/hubert/recover")))

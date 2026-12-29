@@ -86,6 +86,7 @@ pub fn init(link: Link, requests: UnboundedReceiver<Request>, defaults: Defaults
         let gone: Vec<WindowId> =
             windows.open.iter().filter(|(_, e)| e.handle.window_id() == closed).map(|(id, _)| *id).collect();
         for id in gone {
+            crate::recover::forget_window(id);
             if let Some(Entry { waiter: Some(mut w), .. }) = windows.open.remove(&id) {
                 let _ = w.write_all(b"done\n");
             }

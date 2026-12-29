@@ -184,6 +184,12 @@ impl Buffer {
         self.version
     }
 
+    /// The history revision of the current text: equal revisions, equal
+    /// text.
+    pub fn revision(&self) -> usize {
+        self.history.current_revision()
+    }
+
     pub fn is_modified(&self) -> bool {
         self.pending.is_some() || self.saved_revision != Some(self.history.current_revision())
     }

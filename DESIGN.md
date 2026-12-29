@@ -447,6 +447,18 @@ as a whole), the picker's sizes with serif faces, hiding the scrollbar.
 Set aside on 2026-12-26: virtual folders (`git:/`, `processes:/`) and tags
 kept in file names.
 
+## Unsaved text after a crash
+
+Every 5 s each modified buffer is copied to
+`$XDG_STATE_HOME/hubert/recover/`, named after its file with slashes as `!`
+(`!home!me!notes.md`, `untitled` without a file), behind `PID-WINDOW-N~`
+while its Hubert runs (`app/src/recover.rs`). A copy goes when its buffer is
+saved or closed and when its window closes. After a crash the copies stay:
+the next start gives them their plain name and says how many there are, and
+`recover-files` opens the folder. There is no restore dialog: the copies are
+files, opened, compared and deleted like any other. One process holds every
+window, so this matters more than it did with one process per window.
+
 ## Processes and output buffers
 
 `process-start`, `process-send` and `process-stop` run a child process that

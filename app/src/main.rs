@@ -14,6 +14,7 @@ mod picker;
 mod preview;
 mod process;
 mod prompt;
+mod recover;
 mod script;
 mod search;
 mod status;

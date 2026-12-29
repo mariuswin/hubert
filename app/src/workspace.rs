@@ -241,6 +241,8 @@ pub struct Workspace {
     /// The project (folder with `.git`) of each folder a title was asked
     /// for, so a frame does not look at the disk.
     projects: std::cell::RefCell<HashMap<PathBuf, Option<String>>>,
+    /// Copies of the modified buffers, for after a crash.
+    recovery: crate::recover::Recovery,
     link: Link,
     keys: Keys,
     /// Child processes Scheme talks to (the agent's harness).
@@ -288,18 +290,57 @@ impl Workspace {
             on_loaded: None,
             close_window_with: None,
             projects: Default::default(),
+            recovery: Default::default(),
             link,
             keys: Keys::default(),
             processes: Default::default(),
             _subs: Vec::new(),
         };
+        let first = settings.is_none();
         if let Some(s) = settings {
             ws.apply_settings(s, cx);
         }
         let e = ws.new_editor(Buffer::default(), cx);
         ws.items.push(Item::Text(e));
         ws.focus_active(window, cx);
+        // The process's first window tells about text an earlier one left.
+        if first {
+            let n = crate::recover::collect_leftovers();
+            if n > 0 {
+                ws.set_message(
+                    format!("Unsaved text from an earlier Hubert: {n} file(s); recover-files shows them"),
+                    cx,
+                );
+            }
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(crate::recover::EVERY).await;
+                if this.update(cx, |ws, cx| ws.save_recovery(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         ws
+    }
+
+    /// Copies the modified buffers for after a crash (see `recover.rs`).
+    fn save_recovery(&mut self, cx: &mut Context<Self>) {
+        let modified = self
+            .all_editors()
+            .iter()
+            .filter_map(|e| {
+                let b = &e.read(cx).buffer;
+                b.is_modified().then(|| crate::recover::Modified {
+                    id: e.entity_id(),
+                    revision: b.revision(),
+                    path: b.path().map(Path::to_path_buf),
+                    text: b.text().clone(),
+                })
+            })
+            .collect();
+        self.recovery.sweep(self.link.id(), modified);
     }
 
     fn new_editor(&mut self, buffer: Buffer, cx: &mut Context<Self>) -> Entity<Editor> {
