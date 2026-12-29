@@ -82,8 +82,17 @@ static int hs_static_roots(const char *name, void *start, size_t size) {
          strstr(name, "libgc") != NULL;
 }
 
+/* gc.h declares this only with GC_THREADS, which would also redirect
+   pthread_create here. */
+GC_API void GC_CALL GC_set_markers_count(unsigned);
+
 void hs_init(void) {
   GC_register_has_static_roots_callback(hs_static_roots);
+  /* libgc starts a marker thread per core. Hubert's heap is small: on 12
+     cores, 12 markers saved 4% of a collection-heavy loop over 2. Two
+     unless GC_MARKERS (or GC_NPROCS) says otherwise. */
+  if (getenv("GC_MARKERS") == NULL && getenv("GC_NPROCS") == NULL)
+    GC_set_markers_count(2);
   scm_init_guile();
 }
 SCM hs_eval_string(const char *src) { return scm_c_eval_string(src); }

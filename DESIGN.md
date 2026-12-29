@@ -327,6 +327,9 @@ new C function.
   Bulk queries (a whole listing, every buffer) keep the count low.
 - libguile is linked as a shared library (`guile-sys/`, found with
   pkg-config).
+- The collector scans only Hubert's and Guile's static data (graphics
+  drivers load and unload libraries while it runs) and marks with two
+  threads, not one per core (`GC_MARKERS` overrides).
 
 ## Searches and the file browser
 
