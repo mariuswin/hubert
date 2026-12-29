@@ -556,7 +556,11 @@ library (Schemium's design) should take it over.
 Projects are a kind (`project`: the folders under `project-folders` with
 `.git` or `.jj`, by last change) and need no key of their own: the folder
 search (Ctrl+Shift+O) shows them as its first group through the `dirs`
-picker source, and `(q 'project …)` finds them in Scheme.
+picker source, and `(q 'project …)` finds them in Scheme. Sites are a kind
+too (`site`: a project folder, or one a level down, with a wrangler
+config; fields name, title from `SITE_NAME`, domains from routes and
+custom domains, project), so `(q 'site)` answers "which sites do I run"
+for you and for the agent.
 ## The agent
 
 The editor side of working with an AI agent is built; the agent process

@@ -206,6 +206,53 @@ folders skipped, at most max-walk."
              `((name . ,(path-last path))
                (changed . ,(project-changed path)))))
 
+;; Sites: folders of a project (itself or one level down) with a wrangler
+;; config, Cloudflare's: name, title (a SITE_NAME var), domains (route
+;; patterns and custom domains) and the project they belong to.
+(define (site-config dir)
+  (find file-exists?
+        (map (lambda (n) (string-append dir "/" n))
+             '("wrangler.toml" "wrangler.jsonc" "wrangler.json"))))
+
+(define (site-paths)
+  (apply append
+         (map (lambda (p)
+                (filter site-config
+                        (cons p (filter-map
+                                 (lambda (n)
+                                   (let ((d (string-append p "/" n)))
+                                     (and (not (string-prefix? "." n))
+                                          (not (member n '("node_modules" "target")))
+                                          (file-is-directory? d)
+                                          d)))
+                                 (or (false-if-exception (scandir p)) '())))))
+              (project-paths))))
+
+(define (config-values lines key)
+  ;; The quoted values of KEY = "v" (toml) or "KEY": "v" (json) in LINES.
+  (filter-map (lambda (l)
+                (let ((m (string-match (string-append "\"?" key "\"? *[=:] *\"([^\"]*)\"") l)))
+                  (and m (match:substring m 1))))
+              lines))
+
+(define-kind 'site
+  #:paths site-paths
+  #:fields (lambda (dir)
+             (let* ((lines (read-lines (site-config dir) 400))
+                    (name (let ((v (config-values lines "name"))) (if (pair? v) (car v) (path-last dir))))
+                    (title (let ((v (config-values lines "SITE_NAME"))) (if (pair? v) (car v) name))))
+               `((name . ,name)
+                 (title . ,title)
+                 (domains . ,(append (config-values lines "pattern")
+                                     (config-values lines "custom_domain")))
+                 (project . ,(path-last (let loop ((d dir))
+                                          (if (or (file-exists? (string-append d "/.git"))
+                                                  (file-exists? (string-append d "/.jj"))
+                                                  (string=? d "/"))
+                                              d
+                                              (loop (path-parent d))))))
+                 (changed . ,(mtime (site-config dir)))))))
+
 ;; Passwords: an encrypted .age file with a readable .scm record beside it.
 ;; The record holds host, user and tags, never the password.
 (define-kind 'pass
