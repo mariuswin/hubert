@@ -136,6 +136,9 @@ impl Element for EditorElement {
                         math_color,
                         scale,
                         family: &family,
+                        // In steps of 32 px, so resizing the window does
+                        // not typeset every table again for every pixel.
+                        table_width: ((avail - (left - pad)) / 32.0).floor() * 32.0,
                     });
                 }
                 ed.view.configure(&rope, row_height, wrap, style_key, text_h);

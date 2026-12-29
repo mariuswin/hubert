@@ -172,6 +172,20 @@ Multi-line constructs (code blocks, formulas over several lines, tables)
 come from one scan of the buffer per version, only for files with rendered
 markup. The lines with a cursor show their source.
 
+The page is laid out as a browser would, within the text column where it
+can and past it where it must. A table keeps its natural width when that
+fits between the text's left edge and the window's right edge; a wider one
+is set by Typst in exactly that room, its auto columns sharing it and
+wrapping their cells, like an HTML table (the room is rounded down to 32
+px, so resizing does not typeset it again for every pixel). Code blocks
+are set in the code font (also under their syntax colours, so the text
+font's TeX ligatures never turn two backticks into a quote) with their
+fences hidden, and their lines may run as wide as a table before they wrap
+(a line's own wrap width in its `LineStyle`). HTML pictures as READMEs
+write them work too: `<img src="…" width="120">` shows the picture at that
+width, and the `<picture>` and `<source>` around it are hidden; a line that
+held only hidden markup takes no height.
+
 ## Inline objects
 
 Images and formulas are display objects anchored to buffer positions. The

@@ -59,6 +59,11 @@ flag 'opaque. See markup.scm for the actions."
    formula-rules
    (list
     (markup-rule "!\\[[^\\]]*\\]\\(([^)\\s]+)(?:\\s+\"[^\"]*\")?\\)" '(image) 'opaque)
+    ;; HTML pictures, as READMEs write them: <img src="…" width="120">
+    ;; shows the picture (at that width); the <picture> and <source> around
+    ;; it go.
+    (markup-rule "<img\\s[^>]*?src=\"([^\"]+)\"[^>]*>" '(image) 'opaque)
+    (markup-rule "(</?picture>|<source\\s[^>]*>)" '(hide) 'opaque)
     ;; Links keep their text.
     (markup-rule "(\\[)[^\\]]+(\\]\\([^)]*\\))" '(hide hide))
     (markup-rule "(<)(?:https?|mailto):[^>\\s]+(>)" '(hide hide))

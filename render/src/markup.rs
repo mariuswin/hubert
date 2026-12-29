@@ -57,6 +57,16 @@ pub struct Found {
     pub end: usize,
     pub action: Action,
     pub text: String,
+    /// For a picture: the width the match asks for (an HTML `width="N"`
+    /// attribute), in pixels.
+    pub width: Option<f32>,
+}
+
+/// `width="N"` (or `width=N`) in an HTML tag.
+fn width_attribute(tag: &str) -> Option<f32> {
+    let at = tag.find("width=")? + "width=".len();
+    let digits: String = tag[at..].trim_start_matches(['"', '\'']).chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok().filter(|w: &f32| *w > 0.0)
 }
 
 impl Rules {
@@ -75,8 +85,9 @@ impl Rules {
                         Action::Hide | Action::Replace(_) | Action::Face(_) => (m.start(), m.end(), String::new()),
                         Action::Math { .. } | Action::Image => (whole.start(), whole.end(), m.as_str().to_string()),
                     };
+                    let width = if *action == Action::Image { width_attribute(whole.as_str()) } else { None };
                     if start < end {
-                        items.push(Found { start, end, action: action.clone(), text });
+                        items.push(Found { start, end, action: action.clone(), text, width });
                     }
                 }
                 if items.is_empty() {
@@ -403,7 +414,10 @@ mod tests {
         // Code (two hidden backticks) and math; nothing inside either.
         assert!(found.iter().all(|f| f.action != Action::Hide || f.end - f.start == 1));
         let img = markdown().find("![fig](pics/a.png)");
-        assert_eq!(img, vec![Found { start: 0, end: 18, action: Action::Image, text: "pics/a.png".into() }]);
+        assert_eq!(
+            img,
+            vec![Found { start: 0, end: 18, action: Action::Image, text: "pics/a.png".into(), width: None }]
+        );
     }
 
     #[test]

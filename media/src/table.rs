@@ -135,8 +135,10 @@ fn inline(text: &str, org: bool) -> String {
     out
 }
 
-/// The Typst document for a table.
-fn document(t: &Table, size: f32, color: u32, family_name: &str) -> String {
+/// The Typst document for a table at most `max_width` wide (1 pt is one
+/// pixel here): like an HTML table, it keeps its natural width when that
+/// fits, else its columns share `max_width` and their cells wrap.
+fn document(t: &Table, size: f32, color: u32, family_name: &str, max_width: f32) -> String {
     let (r, g, b) = (color >> 24, (color >> 16) & 0xff, (color >> 8) & 0xff);
     let columns = t.align.len().max(1);
     let align: Vec<&str> = t
@@ -153,7 +155,7 @@ fn document(t: &Table, size: f32, color: u32, family_name: &str) -> String {
          #set page(width: auto, height: auto, margin: (x: 1pt, y: 2pt), fill: none)\n\
          #let ink = rgb({r}, {g}, {b})\n\
          #set text(size: {size}pt, fill: ink, font: {})\n\
-         #table(columns: {columns}, align: ({},), stroke: none, inset: (x: 0.6em, y: 0.38em),\n\
+         #let t = table(columns: {columns}, align: ({},), stroke: none, inset: (x: 0.6em, y: 0.38em),\n\
          table.hline(stroke: 0.07em + ink),\n",
         typst_string(family(family_name)),
         align.join(", "),
@@ -183,13 +185,26 @@ fn document(t: &Table, size: f32, color: u32, family_name: &str) -> String {
         doc.push('\n');
     }
     doc.push_str("table.hline(stroke: 0.07em + ink),\n)\n");
+    // Less the page's margin of 1pt on each side.
+    let room = (max_width - 2.0).max(40.0);
+    doc.push_str(&format!(
+        "#context {{ if measure(t).width > {room}pt {{ block(width: {room}pt, t) }} else {{ t }} }}\n"
+    ));
     doc
 }
 
 /// Renders a table in text `size` pixels, `color` (0xRRGGBBAA) and the
-/// editor's text family, at `scale` device pixels per pixel.
-pub fn table(t: &Table, size: f32, color: u32, family_name: &str, scale: f32) -> Result<Pixels, String> {
-    let mut p = render(document(t, size, color, family_name), scale)?;
+/// editor's text family, at `scale` device pixels per pixel, at most
+/// `max_width` pixels wide (its cells wrap to fit).
+pub fn table(
+    t: &Table,
+    size: f32,
+    color: u32,
+    family_name: &str,
+    scale: f32,
+    max_width: f32,
+) -> Result<Pixels, String> {
+    let mut p = render(document(t, size, color, family_name, max_width), scale)?;
     p.baseline = None;
     Ok(p)
 }
@@ -220,10 +235,24 @@ mod tests {
             vec!["$x^2$".into(), r"$\frac{1}{2}$".into()],
         ];
         let t = Table { rows: &rows, align: &['l', 'r'], header: 1, org: false };
-        let p = table(&t, 20.0, 0x151515ff, "NewComputerModern", 1.0).unwrap();
+        let p = table(&t, 20.0, 0x151515ff, "NewComputerModern", 1.0, 2000.0).unwrap();
         assert!(p.width > 100 && p.height > 60, "{}x{}", p.width, p.height);
         assert!(p.rgba.chunks(4).any(|px| px[3] > 0), "some ink");
         let bad = vec![vec!["$x^$".to_string()]];
-        assert!(table(&Table { rows: &bad, align: &['l'], header: 0, org: false }, 20.0, 0, "", 1.0).is_err());
+        assert!(table(&Table { rows: &bad, align: &['l'], header: 0, org: false }, 20.0, 0, "", 1.0, 2000.0).is_err());
+    }
+
+    #[test]
+    fn a_wide_table_wraps_to_the_room_it_has() {
+        let long = "words that make a long cell ".repeat(12);
+        let rows = vec![vec!["File".to_string(), "Does".into()], vec![], vec!["`a.scm`".into(), long]];
+        let t = Table { rows: &rows, align: &['l', 'l'], header: 1, org: false };
+        let natural = table(&t, 16.0, 0x151515ff, "NewComputerModern", 1.0, 100_000.0).unwrap();
+        let narrow = table(&t, 16.0, 0x151515ff, "NewComputerModern", 1.0, 600.0).unwrap();
+        assert!(natural.width > 600, "{}", natural.width);
+        assert!(narrow.width <= 600 && narrow.height > natural.height, "{}x{}", narrow.width, narrow.height);
+        let small = vec![vec!["a".to_string(), "b".into()]];
+        let t = Table { rows: &small, align: &['l', 'l'], header: 0, org: false };
+        assert!(table(&t, 16.0, 0x151515ff, "NewComputerModern", 1.0, 600.0).unwrap().width < 200, "natural width");
     }
 }

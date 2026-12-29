@@ -220,8 +220,8 @@ impl<L: Clone> ViewLayout<L> {
         shaper: &mut S,
     ) -> (Arc<LineLayout<L>>, Arc<str>) {
         let text = Self::line_text(rope, line);
-        let wrap = self.wrap_width;
         let style: LineStyle = shaper.style_line(rope.line_to_char(line), &text);
+        let wrap = self.wrap_width.map(|w| style.wrap.map_or(w, |own| own.max(w)));
         let key = style.key ^ self.style_key.rotate_left(17);
         let (layout, text) =
             self.cache.get_or_build(&text, key, wrap, || LineLayout::build(&text, &style, shaper, wrap));

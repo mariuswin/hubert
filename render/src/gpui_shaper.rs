@@ -34,6 +34,9 @@ pub struct MarkupContext<'a> {
     pub scale: f32,
     /// The text's font family (tables are set in it).
     pub family: &'a str,
+    /// The room a table has, from the text's left edge to the window's
+    /// right edge (px): a wider table wraps its cells to fit.
+    pub table_width: f32,
 }
 
 impl MarkupContext<'_> {
@@ -61,6 +64,7 @@ impl MarkupContext<'_> {
             color: self.math_color.0,
             family: self.family.to_string(),
             scale: (self.scale * 100.0).round() as u32,
+            width: self.table_width.max(1.0) as u32,
         };
         Some(self.objects?.get(&key))
     }
@@ -86,6 +90,22 @@ impl MarkupContext<'_> {
         let end = char_start + chars;
         let mut out = LineMarkup::default();
         if self.regions.in_code(char_start, end) {
+            // Code keeps the code font under its colours (and no text
+            // ligatures such as TeX's `` and --), and may run as wide as a
+            // table before it wraps. Its fences go, as in a browser.
+            out.faces.push((0, text.len(), "markup.code".into()));
+            out.wrap = Some(self.table_width);
+            let fence = text.trim_start();
+            let lower = fence.to_ascii_lowercase();
+            if (fence.starts_with("```")
+                || fence.starts_with("~~~")
+                || lower.starts_with("#+begin_")
+                || lower.starts_with("#+end_"))
+                && !self.revealed(char_start, end)
+            {
+                out.displays.push(Display { start: 0, end: text.len(), kind: DisplayKind::Hide });
+                out.collapse = true;
+            }
             return out;
         }
         let revealed = self.revealed(char_start, end);
@@ -183,6 +203,10 @@ impl MarkupContext<'_> {
                 }
                 Action::Image => match self.image(&f.text) {
                     Some((id, ObjectState::Ready { width, height, .. })) => {
+                        let (width, height) = match f.width {
+                            Some(w) if width > 0.0 => (w, height * w / width),
+                            _ => (width, height),
+                        };
                         blocks.push(Block { id, width, height });
                         DisplayKind::Hide
                     }
@@ -201,7 +225,9 @@ impl MarkupContext<'_> {
         }
         rest.push_str(&text[at..]);
         let blank = only_hidden && rest.trim().is_empty();
-        *collapse = !blocks.is_empty() && blank;
+        // A line that held only hidden markup (a picture link, an HTML
+        // wrapper such as <picture>) takes no height either.
+        *collapse = !displays.is_empty() && blank;
         out
     }
 }
@@ -214,6 +240,8 @@ struct LineMarkup {
     blocks: Vec<Block>,
     collapse: bool,
     faces: Vec<(usize, usize, String)>,
+    /// A wrap width of its own (see [`LineStyle::wrap`]).
+    wrap: Option<f32>,
 }
 
 #[derive(Clone)]
@@ -441,13 +469,15 @@ impl TextShaper for GpuiShaper<'_> {
                 }
                 runs.last().map_or(0, |r| r.1)
             };
-            let LineMarkup { displays, blocks, collapse, faces } = m.line(char_start, text, style_at);
+            let LineMarkup { displays, blocks, collapse, faces, wrap } = m.line(char_start, text, style_at);
             if !faces.is_empty() {
                 style.runs = self.lay_faces(&style.runs, &faces);
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 style.runs.hash(&mut h);
+                wrap.map(f32::to_bits).hash(&mut h);
                 style.key = h.finish() | 1;
             }
+            style.wrap = wrap;
             if !displays.is_empty() || !blocks.is_empty() || collapse {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 style.key.hash(&mut h);

@@ -22,7 +22,8 @@ pub enum ObjectKey {
     /// A picture file.
     Image { path: PathBuf, scale: u32 },
     /// A table, typeset in the text's size, ink colour and font family.
-    Table { table: crate::markup::Table, size: u32, color: u32, family: String, scale: u32 },
+    /// `width`: the most the table may take (px); a wider one wraps.
+    Table { table: crate::markup::Table, size: u32, color: u32, family: String, scale: u32, width: u32 },
 }
 
 /// A renderer's result: straight-alpha RGBA pixels at device scale, and
