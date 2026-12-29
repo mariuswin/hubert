@@ -17,7 +17,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::StreamExt;
-use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Keystroke, KeystrokeEvent, PathPromptOptions,
     PromptLevel, SharedString, Subscription, Window, actions, div, prelude::*, px,
@@ -148,6 +147,43 @@ fn action_value(a: &Action) -> Value {
 pub struct CurrentTheme(pub Arc<Theme>);
 impl gpui::Global for CurrentTheme {}
 
+/// What Scheme set for every window, copied into a new one.
+pub struct Settings {
+    status_line: StatusLine,
+    theme: Arc<Theme>,
+    base_theme: Arc<Theme>,
+    style: EditorStyle,
+    soft_wrap: bool,
+    status_style: StatusStyle,
+    measure: Option<usize>,
+    auto_fill: Option<(usize, Vec<String>)>,
+    markup_rules: HashMap<String, Arc<Rules>>,
+    render_markup: Vec<String>,
+    objects: ObjectStore,
+    last_theme: Option<Vec<Value>>,
+    ui_font: SharedString,
+    ready: bool,
+}
+
+/// Requests that set something for every window, not only the one whose
+/// event Scheme was handling.
+pub fn is_global(kind: &str) -> bool {
+    matches!(
+        kind,
+        "ready"
+            | "theme"
+            | "fonts"
+            | "measure"
+            | "auto-fill"
+            | "markup-rules"
+            | "reload-objects"
+            | "render-markup"
+            | "status-style"
+            | "status-line"
+            | "status-segments"
+    )
+}
+
 /// What sits around the text (`status-style` in Scheme).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StatusStyle {
@@ -162,9 +198,6 @@ enum StatusStyle {
 
 /// How long a message stays without a status bar.
 const MESSAGE_TIME: std::time::Duration = std::time::Duration::from_secs(4);
-/// How often Scheme gets the tick hook, so status segments such as a
-/// clock change without input.
-const TICK: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub struct Workspace {
     items: Vec<Item>,
@@ -207,36 +240,19 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// A workspace for one window. Requests from Scheme reach it through
+    /// [`crate::windows`]; `settings` come from a window already open (the
+    /// first one gets Scheme's).
     pub fn new(
         theme: Arc<Theme>,
         style: EditorStyle,
         soft_wrap: bool,
         ui_font: SharedString,
-        (link, mut requests): (Link, UnboundedReceiver<Request>),
+        link: Link,
+        settings: Option<Settings>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.spawn_in(window, async move |this, cx| {
-            while let Some(req) = requests.next().await {
-                if this.update_in(cx, |ws, window, cx| ws.handle_request(req, window, cx)).is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
-        // Scheme's tick hook; the status segments are refreshed after it.
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(TICK).await;
-                let tick = |ws: &mut Workspace, _: &mut Context<Workspace>| {
-                    ws.link.send(Value::List(vec![Value::sym("hook"), Value::sym("tick")]));
-                };
-                if this.update(cx, tick).is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
         let mut ws = Self {
             items: Vec::new(),
             active: 0,
@@ -266,6 +282,9 @@ impl Workspace {
             processes: Default::default(),
             _subs: Vec::new(),
         };
+        if let Some(s) = settings {
+            ws.apply_settings(s, cx);
+        }
         let e = ws.new_editor(Buffer::default(), cx);
         ws.items.push(Item::Text(e));
         ws.focus_active(window, cx);
@@ -665,6 +684,56 @@ impl Workspace {
         })
     }
 
+    // ----- windows ---------------------------------------------------------------
+
+    /// This window's settings, for a new window.
+    pub fn settings(&self) -> Settings {
+        Settings {
+            status_line: self.status_line.clone(),
+            theme: self.theme.clone(),
+            base_theme: self.base_theme.clone(),
+            style: self.style.clone(),
+            soft_wrap: self.soft_wrap,
+            status_style: self.status_style,
+            measure: self.measure,
+            auto_fill: self.auto_fill.clone(),
+            markup_rules: self.markup_rules.clone(),
+            render_markup: self.render_markup.clone(),
+            objects: self.objects.clone(),
+            last_theme: self.last_theme.clone(),
+            ui_font: self.ui_font.clone(),
+            ready: self.keys.ready,
+        }
+    }
+
+    fn apply_settings(&mut self, s: Settings, cx: &mut Context<Self>) {
+        self.status_line = s.status_line;
+        self.theme = s.theme;
+        self.base_theme = s.base_theme;
+        self.style = s.style;
+        self.soft_wrap = s.soft_wrap;
+        self.status_style = s.status_style;
+        self.measure = s.measure;
+        self.auto_fill = s.auto_fill;
+        self.markup_rules = s.markup_rules;
+        self.render_markup = s.render_markup;
+        self.objects = s.objects;
+        self.last_theme = s.last_theme;
+        self.ui_font = s.ui_font;
+        self.keys.ready = s.ready;
+        cx.notify();
+    }
+
+    /// The window number Scheme knows this window by.
+    pub fn window_id(&self) -> crate::script::WindowId {
+        self.link.id()
+    }
+
+    /// Sends Scheme's tick hook for this window.
+    pub fn tick(&self) {
+        self.link.send(Value::List(vec![Value::sym("hook"), Value::sym("tick")]));
+    }
+
     // ----- keys ------------------------------------------------------------------
 
     /// Where the keyboard focus is, from the workspace's own state (for keys
@@ -839,12 +908,12 @@ impl Workspace {
 
     // ----- requests from Scheme ---------------------------------------------------
 
-    fn handle_request(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn handle_request(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
         match req {
-            Request::Query(q, reply) => {
+            Request::Query(_, q, reply) => {
                 let _ = reply.send(self.query(&q, cx));
             }
-            Request::Do(v) => {
+            Request::Do(_, v) => {
                 let items = v.items();
                 let Some(kind) = items.first().and_then(Value::as_str) else { return };
                 let arg = |i: usize| items.get(i);
@@ -948,7 +1017,10 @@ impl Workspace {
                         let argv: Vec<String> =
                             items[2..].iter().filter_map(Value::as_str).map(str::to_string).collect();
                         if let Some(id) = int_arg(1)
-                            && let Err(e) = self.processes.start(id, &argv, self.link.sender())
+                            && let Err(e) = {
+                                let events = self.link.sender();
+                                self.processes.start(id, &argv, move |v| events.send(v))
+                            }
                         {
                             self.set_message(e, cx);
                             self.link.send(Value::List(vec![

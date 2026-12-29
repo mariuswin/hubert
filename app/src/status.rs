@@ -47,6 +47,7 @@ fn names(list: &[&str]) -> Vec<Segment> {
     list.iter().map(|n| Segment::Named((*n).into())).collect()
 }
 
+#[derive(Clone)]
 pub struct StatusLine {
     /// context -> (left, right)
     layouts: HashMap<String, (Vec<Segment>, Vec<Segment>)>,

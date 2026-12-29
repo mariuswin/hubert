@@ -6,6 +6,10 @@
 //! workspace handles in order on the UI thread. The UI thread never waits
 //! for Scheme; a Scheme query waits for the UI thread's answer.
 //!
+//! One Scheme thread serves every window. Each event carries the number of
+//! the window it came from, and the requests Scheme makes while it handles
+//! that event go back to that window.
+//!
 //! Scheme sources: the built-in files in `scheme/hubert/`, compiled at build
 //! time and embedded in the binary (or loaded from `$HUBERT_SCHEME_DIR` when
 //! set, for working on them without rebuilding), then
@@ -13,6 +17,7 @@
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
@@ -25,38 +30,75 @@ use crate::keys::Keymaps;
 // SOURCES (the built-in file names) and COMPILED (their compiled code).
 include!(concat!(env!("OUT_DIR"), "/scheme.rs"));
 
-/// From Scheme to the UI thread.
+/// A window's number, for routing.
+pub type WindowId = u64;
+
+/// From Scheme to the UI thread, for the window whose event Scheme was
+/// handling.
 pub enum Request {
     /// Something to do, e.g. `(open "/path")`.
-    Do(Value),
+    Do(WindowId, Value),
     /// Something to answer; the reply goes back on the sender.
-    Query(Value, mpsc::Sender<Value>),
+    Query(WindowId, Value, mpsc::Sender<Value>),
+}
+
+/// The window of the event Scheme handles now (0 before the first).
+static CURRENT: AtomicU64 = AtomicU64::new(0);
+
+fn current() -> WindowId {
+    CURRENT.load(Ordering::Relaxed)
 }
 
 struct Host {
-    events: Mutex<mpsc::Receiver<Value>>,
+    events: Mutex<mpsc::Receiver<(WindowId, Value)>>,
     requests: UnboundedSender<Request>,
     keymaps: Arc<Mutex<Arc<Keymaps>>>,
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
 
-/// The UI thread's end of the link.
+/// One window's end of the link.
+#[derive(Clone)]
 pub struct Link {
-    events: mpsc::Sender<Value>,
+    id: WindowId,
+    events: mpsc::Sender<(WindowId, Value)>,
     /// The keymaps Scheme published last.
     pub keymaps: Arc<Mutex<Arc<Keymaps>>>,
 }
 
+/// Sends events for one window from other threads (child process output).
+#[derive(Clone)]
+pub struct EventSender {
+    id: WindowId,
+    events: mpsc::Sender<(WindowId, Value)>,
+}
+
+impl EventSender {
+    /// False if the Scheme thread is gone.
+    pub fn send(&self, event: Value) -> bool {
+        self.events.send((self.id, event)).is_ok()
+    }
+}
+
 impl Link {
+    /// This window's number.
+    pub fn id(&self) -> WindowId {
+        self.id
+    }
+
+    /// The same link for another window.
+    pub fn for_window(&self, id: WindowId) -> Link {
+        Link { id, ..self.clone() }
+    }
+
     /// Sends an event; false if the Scheme thread is gone.
     pub fn send(&self, event: Value) -> bool {
-        self.events.send(event).is_ok()
+        self.events.send((self.id, event)).is_ok()
     }
 
     /// A sender for events from other threads (child process output).
-    pub fn sender(&self) -> mpsc::Sender<Value> {
-        self.events.clone()
+    pub fn sender(&self) -> EventSender {
+        EventSender { id: self.id, events: self.events.clone() }
     }
 
     pub fn keymaps(&self) -> Arc<Keymaps> {
@@ -64,7 +106,8 @@ impl Link {
     }
 }
 
-/// Starts the Scheme thread. Requests arrive on the returned receiver.
+/// Starts the Scheme thread, with a link for window 1. Requests arrive on
+/// the returned receiver.
 pub fn start() -> (Link, UnboundedReceiver<Request>) {
     let (ev_tx, ev_rx) = mpsc::channel();
     let (req_tx, req_rx) = unbounded();
@@ -74,7 +117,7 @@ pub fn start() -> (Link, UnboundedReceiver<Request>) {
         panic!("the Scheme thread was started twice");
     }
     std::thread::Builder::new().name("scheme".into()).spawn(run).expect("cannot start the Scheme thread");
-    (Link { events: ev_tx, keymaps }, req_rx)
+    (Link { id: 1, events: ev_tx, keymaps }, req_rx)
 }
 
 fn host() -> &'static Host {
@@ -83,7 +126,9 @@ fn host() -> &'static Host {
 
 fn message(text: String) {
     eprintln!("hubert: {text}");
-    let _ = host().requests.unbounded_send(Request::Do(Value::List(vec![Value::sym("message"), Value::Str(text)])));
+    let _ = host()
+        .requests
+        .unbounded_send(Request::Do(current(), Value::List(vec![Value::sym("message"), Value::Str(text)])));
 }
 
 fn run() {
@@ -146,7 +191,10 @@ extern "C" fn next_event() -> ptr {
     guard(
         || Value::List(vec![Value::sym("quit")]).to_scheme(),
         || {
-            let ev = host().events.lock().unwrap().recv().unwrap_or(Value::List(vec![Value::sym("quit")]));
+            let Ok((id, ev)) = host().events.lock().unwrap().recv() else {
+                return Value::List(vec![Value::sym("quit")]).to_scheme();
+            };
+            CURRENT.store(id, Ordering::Relaxed);
             ev.to_scheme()
         },
     )
@@ -155,7 +203,7 @@ extern "C" fn next_event() -> ptr {
 /// `(%request data)`.
 extern "C" fn request(x: ptr) -> ptr {
     guard(unspecified, || {
-        let _ = host().requests.unbounded_send(Request::Do(unsafe { Value::from_scheme(x) }));
+        let _ = host().requests.unbounded_send(Request::Do(current(), unsafe { Value::from_scheme(x) }));
         unspecified()
     })
 }
@@ -166,7 +214,8 @@ extern "C" fn query(x: ptr) -> ptr {
         || Value::Bool(false).to_scheme(),
         || {
             let (tx, rx) = mpsc::channel();
-            if host().requests.unbounded_send(Request::Query(unsafe { Value::from_scheme(x) }, tx)).is_err() {
+            if host().requests.unbounded_send(Request::Query(current(), unsafe { Value::from_scheme(x) }, tx)).is_err()
+            {
                 return Value::Bool(false).to_scheme();
             }
             rx.recv().unwrap_or(Value::Bool(false)).to_scheme()
@@ -216,15 +265,15 @@ mod tests {
         fn next_from(rx: &mut UnboundedReceiver<Request>, answer: &dyn Fn(&Value) -> Value) -> Value {
             loop {
                 match futures::executor::block_on(rx.next()).expect("Scheme thread gone") {
-                    Request::Query(q, reply) => reply.send(answer(&q)).unwrap(),
-                    Request::Do(v) if head(&v) == "status-line" => {}
-                    Request::Do(v) if head(&v) == "markup-rules" => {
+                    Request::Query(_, q, reply) => reply.send(answer(&q)).unwrap(),
+                    Request::Do(_, v) if head(&v) == "status-line" => {}
+                    Request::Do(_, v) if head(&v) == "markup-rules" => {
                         // The built-in rules must all compile.
                         let (rules, bad) = crate::workspace::parse_rules(v.items().get(2));
                         assert!(bad.is_empty(), "{bad:?}");
                         assert!(rules.rules.len() > 10);
                     }
-                    Request::Do(v) => return v,
+                    Request::Do(_, v) => return v,
                 }
             }
         }

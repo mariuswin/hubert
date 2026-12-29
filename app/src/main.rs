@@ -16,16 +16,15 @@ mod prompt;
 mod script;
 mod search;
 mod status;
+mod windows;
 mod workspace;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{App, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, SharedString, px};
 use hubert_render::editor::EditorStyle;
 use hubert_render::theme::Theme;
-
-use workspace::Workspace;
 
 /// Proportional families tried in order when --font is not given.
 pub(crate) const FONT_CANDIDATES: &[&str] = &[
@@ -54,11 +53,16 @@ struct Args {
     bench_scale: f32,
     size: Option<(f32, f32)>,
     fullscreen: bool,
+    standalone: bool,
 }
 
 const USAGE: &str = "usage: hubert [FILE] [--font FAMILY] [--font-size PX] [--no-wrap]
-              [--size WxH] [--fullscreen]
+              [--size WxH] [--fullscreen] [--standalone]
               [--bench-scroll [--bench-out FILE] [--bench-frames-scale F]]
+
+A Hubert already running on this display opens FILE in a new window that
+looks like its others (--font, --size and --no-wrap apply to a new process
+only); --standalone starts a process of its own instead.
 
 Keys and commands are defined in Scheme (scheme/hubert/*.scm, then
 ~/.config/hubert/init.scm). Ctrl+Shift+P lists every command.";
@@ -74,6 +78,7 @@ fn parse_args() -> Result<Args, String> {
         bench_scale: 1.0,
         size: None,
         fullscreen: false,
+        standalone: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -89,6 +94,7 @@ fn parse_args() -> Result<Args, String> {
                 a.bench_scale = val("--bench-frames-scale")?.parse().map_err(|e| format!("{e}"))?
             }
             "--fullscreen" => a.fullscreen = true,
+            "--standalone" => a.standalone = true,
             "--size" => {
                 let v = val("--size")?;
                 let (w, h) = v.split_once('x').ok_or("--size takes WxH")?;
@@ -147,93 +153,35 @@ fn main() {
         }
     };
 
+    // One process for every window: a running Hubert takes the file.
+    let shared = !args.standalone && !args.bench;
+    if shared && windows::hand_over(args.file.as_deref(), args.fullscreen) {
+        return;
+    }
+
     gpui_platform::application().run(move |cx: &mut App| {
         cx.set_prompt_builder(prompt::build);
         // Scheme starts loading while the window opens; keys typed before
         // it is ready wait in the workspace's queue.
-        let scheme = script::start();
+        let (link, requests) = script::start();
 
         let family = pick_font(cx, args.font.as_deref(), FONT_CANDIDATES);
         let mono = pick_font(cx, None, MONO_CANDIDATES);
-        let ui_font: SharedString = family.clone().into();
-        let style = EditorStyle::new(px(args.font_size));
         let theme = Arc::new(Theme::light(&family, &mono, args.font_size));
         cx.set_global(workspace::CurrentTheme(theme.clone()));
-
-        let (w, h) = args.size.unwrap_or((1100.0, 800.0));
-        let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
-        let window_bounds =
-            if args.fullscreen { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) };
-        let file = args.file.clone();
+        let defaults = windows::Defaults {
+            theme,
+            style: EditorStyle::new(px(args.font_size)),
+            wrap: args.wrap,
+            ui_font: SharedString::from(family),
+            size: args.size.unwrap_or((1100.0, 800.0)),
+        };
+        windows::init(link, requests, defaults, cx);
         let bench = args.bench.then(|| bench::ScrollBench::new(args.bench_out.clone(), args.bench_scale));
-        let wrap = args.wrap;
-        let bench_mode = args.bench;
-
-        let window = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(window_bounds),
-                titlebar: Some(TitlebarOptions { title: Some("Hubert".into()), ..Default::default() }),
-                app_id: Some("hubert".into()),
-                // The benchmark measures the editor, not GPUI's power
-                // policy (about 30 fps for inactive windows and in
-                // low-power mode, 60 under thermal pressure).
-                inactive_frame_interval: if bench_mode {
-                    None
-                } else {
-                    WindowOptions::default().inactive_frame_interval
-                },
-                low_power_frame_interval: if bench_mode {
-                    None
-                } else {
-                    WindowOptions::default().low_power_frame_interval
-                },
-                thermal_frame_interval: if bench_mode { None } else { WindowOptions::default().thermal_frame_interval },
-                ..Default::default()
-            },
-            move |window, cx| {
-                let ws = cx.new(|cx| {
-                    let mut ws = Workspace::new(theme, style, wrap, ui_font, scheme, window, cx);
-                    if let Some(bench) = bench {
-                        ws.on_loaded = Some(Box::new(move |ws, window, cx| {
-                            if let Some(e) = ws.active_editor() {
-                                e.update(cx, |e, _| e.driver = Some(bench.into_driver()));
-                            }
-                            window.refresh();
-                        }));
-                    }
-                    if let Some(path) = file {
-                        ws.open_path(path, None, window, cx);
-                    }
-                    ws
-                });
-                // Every key goes through Hubert's dispatcher first.
-                let keys_target = ws.downgrade();
-                cx.intercept_keystrokes(move |ev, window, cx| {
-                    let Some(ws) = keys_target.upgrade() else { return };
-                    if ws.update(cx, |ws, cx| ws.on_keystroke(ev, window, cx)) {
-                        cx.stop_propagation();
-                    }
-                })
-                .detach();
-                let quit_target = ws.downgrade();
-                window.on_window_should_close(cx, move |window, cx| {
-                    let Some(ws) = quit_target.upgrade() else { return true };
-                    if !ws.read(cx).any_modified(cx) {
-                        return true;
-                    }
-                    ws.update(cx, |ws, cx| ws.quit(&workspace::Quit, window, cx));
-                    false
-                });
-                ws
-            },
-        );
-        cx.spawn(async move |cx| {
-            if let Err(e) = window.await {
-                eprintln!("hubert: cannot open window: {e:#}");
-                cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
+        windows::open(windows::Open { file: args.file.clone(), fullscreen: args.fullscreen, bench }, cx);
+        if shared {
+            windows::serve(cx);
+        }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

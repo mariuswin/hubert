@@ -68,8 +68,14 @@ Options:
 
 ```
 hubert [FILE] [--font FAMILY] [--font-size PX] [--no-wrap] [--size WxH] [--fullscreen]
-       [--bench-scroll [--bench-out FILE] [--bench-frames-scale F]]
+       [--standalone] [--bench-scroll [--bench-out FILE] [--bench-frames-scale F]]
 ```
+
+One Hubert process serves every window on a display: when one is already
+running, `hubert FILE` opens FILE in a new window of it and returns at once
+(like `emacsclient -c`). The new window looks like the others; `--font`,
+`--size` and `--no-wrap` apply only when a new process starts.
+`--standalone` starts a separate process, for example to measure startup.
 
 Without `--font`, Hubert uses the first installed family of Inter, Noto Sans,
 IBM Plex Sans, Cantarell, Source Sans 3, Ubuntu, DejaVu Sans, Liberation Sans,

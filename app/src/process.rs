@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hubert_guile::Value;
@@ -28,7 +28,13 @@ fn hook(name: &str, id: i64, arg: Value) -> Value {
 
 impl Processes {
     /// Starts `argv` under `id` (stopping an earlier process with that id).
-    pub fn start(&mut self, id: i64, argv: &[String], events: mpsc::Sender<Value>) -> Result<(), String> {
+    /// `events` passes an event on to Scheme; false once Scheme is gone.
+    pub fn start(
+        &mut self,
+        id: i64,
+        argv: &[String],
+        events: impl Fn(Value) -> bool + Send + 'static,
+    ) -> Result<(), String> {
         let (prog, rest) = argv.split_first().ok_or("no program given")?;
         self.stop(id);
         let mut child = Command::new(prog)
@@ -47,7 +53,7 @@ impl Processes {
             .spawn(move || {
                 for line in BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
-                    if events.send(hook("process-output", id, Value::Str(line))).is_err() {
+                    if !events(hook("process-output", id, Value::Str(line))) {
                         return;
                     }
                 }
@@ -61,7 +67,7 @@ impl Processes {
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 };
-                let _ = events.send(hook("process-exit", id, code));
+                events(hook("process-exit", id, code));
             })
             .map_err(|e| e.to_string())?;
         self.procs.insert(id, Proc { stdin, child });
@@ -96,6 +102,7 @@ impl Drop for Processes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     fn recv(rx: &mpsc::Receiver<Value>) -> Value {
         rx.recv_timeout(Duration::from_secs(5)).expect("no event")
@@ -105,7 +112,7 @@ mod tests {
     fn lines_go_both_ways() {
         let (tx, rx) = mpsc::channel();
         let mut ps = Processes::default();
-        ps.start(7, &["cat".into()], tx).unwrap();
+        ps.start(7, &["cat".into()], move |v| tx.send(v).is_ok()).unwrap();
         ps.send(7, "hello\nworld\n").unwrap();
         assert_eq!(recv(&rx), hook("process-output", 7, Value::str("hello")));
         assert_eq!(recv(&rx), hook("process-output", 7, Value::str("world")));
@@ -116,7 +123,6 @@ mod tests {
 
     #[test]
     fn a_missing_program_is_an_error() {
-        let (tx, _rx) = mpsc::channel();
-        assert!(Processes::default().start(1, &["/no/such/program".into()], tx).is_err());
+        assert!(Processes::default().start(1, &["/no/such/program".into()], |_| true).is_err());
     }
 }

@@ -1,0 +1,342 @@
+//! Every window of the one Hubert process, and the socket other `hubert`
+//! commands hand their file to.
+//!
+//! All windows share the Scheme thread. Requests Scheme makes while it
+//! handles an event go back to the window the event came from; those that
+//! set something for every window (theme, fonts, status line, markup rules)
+//! go to all of them, and a new window copies the settings of one already
+//! open.
+//!
+//! The first `hubert` listens on a Unix socket (one per display). A later
+//! `hubert FILE` on the same display sends FILE there, and the running
+//! process opens it in a new window, without a second process (as
+//! `emacsclient -c` does). `--standalone` starts a process of its own.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::StreamExt;
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use gpui::{
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, SharedString, TitlebarOptions, WeakEntity, WindowBounds,
+    WindowOptions, px, size,
+};
+use hubert_guile::Value;
+use hubert_render::editor::EditorStyle;
+use hubert_render::theme::Theme;
+
+use crate::script::{Link, Request, WindowId};
+use crate::workspace::{Workspace, is_global};
+
+/// Scheme's tick hook runs this often; the status segments are refreshed
+/// after it.
+const TICK: Duration = Duration::from_secs(10);
+
+/// What a window starts with before Scheme's settings reach it.
+#[derive(Clone)]
+pub struct Defaults {
+    pub theme: Arc<Theme>,
+    pub style: EditorStyle,
+    pub wrap: bool,
+    pub ui_font: SharedString,
+    pub size: (f32, f32),
+}
+
+/// How one window opens.
+#[derive(Default)]
+pub struct Open {
+    pub file: Option<PathBuf>,
+    pub fullscreen: bool,
+    /// The scroll benchmark: frame pacing off, and a hook once the file is
+    /// loaded.
+    pub bench: Option<crate::bench::ScrollBench>,
+}
+
+struct Entry {
+    handle: AnyWindowHandle,
+    ws: WeakEntity<Workspace>,
+}
+
+pub struct Windows {
+    link: Link,
+    defaults: Defaults,
+    next: WindowId,
+    open: HashMap<WindowId, Entry>,
+}
+
+impl Global for Windows {}
+
+/// Sets up the windows: Scheme's requests are routed from here on.
+pub fn init(link: Link, requests: UnboundedReceiver<Request>, defaults: Defaults, cx: &mut App) {
+    cx.set_global(Windows { link, defaults, next: 1, open: HashMap::new() });
+    route(requests, cx);
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(TICK).await;
+            let _ = cx.update(|cx| {
+                if let Some(ws) = current(cx) {
+                    ws.read(cx).tick();
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// Opens a new window with its own workspace.
+pub fn open(how: Open, cx: &mut App) {
+    let windows = cx.global_mut::<Windows>();
+    let id = windows.next;
+    windows.next += 1;
+    let link = windows.link.for_window(id);
+    let d = windows.defaults.clone();
+    // A new window looks like the others.
+    let settings = current(cx).map(|ws| ws.read(cx).settings());
+
+    let bounds = Bounds::centered(None, size(px(d.size.0), px(d.size.1)), cx);
+    let window_bounds = if how.fullscreen { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) };
+    let bench_mode = how.bench.is_some();
+    let defaults = WindowOptions::default();
+    let options = WindowOptions {
+        window_bounds: Some(window_bounds),
+        titlebar: Some(TitlebarOptions { title: Some("Hubert".into()), ..Default::default() }),
+        app_id: Some("hubert".into()),
+        // The benchmark measures the editor, not GPUI's power policy (about
+        // 30 fps for inactive windows and in low-power mode, 60 under
+        // thermal pressure).
+        inactive_frame_interval: if bench_mode { None } else { defaults.inactive_frame_interval },
+        low_power_frame_interval: if bench_mode { None } else { defaults.low_power_frame_interval },
+        thermal_frame_interval: if bench_mode { None } else { defaults.thermal_frame_interval },
+        ..Default::default()
+    };
+    let Open { file, bench, .. } = how;
+    let window = cx.open_window(options, move |window, cx| {
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(d.theme, d.style, d.wrap, d.ui_font, link, settings, window, cx);
+            if let Some(bench) = bench {
+                ws.on_loaded = Some(Box::new(move |ws, window, cx| {
+                    if let Some(e) = ws.active_editor() {
+                        e.update(cx, |e, _| e.driver = Some(bench.into_driver()));
+                    }
+                    window.refresh();
+                }));
+            }
+            if let Some(path) = file {
+                ws.open_path(path, None, window, cx);
+            }
+            ws
+        });
+        // Every key of this window goes through Hubert's dispatcher first.
+        let keys_target = ws.downgrade();
+        let this_window = window.window_handle();
+        cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle() != this_window {
+                return;
+            }
+            let Some(ws) = keys_target.upgrade() else { return };
+            if ws.update(cx, |ws, cx| ws.on_keystroke(ev, window, cx)) {
+                cx.stop_propagation();
+            }
+        })
+        .detach();
+        let quit_target = ws.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            let Some(ws) = quit_target.upgrade() else { return true };
+            if !ws.read(cx).any_modified(cx) {
+                return true;
+            }
+            ws.update(cx, |ws, cx| ws.quit(&crate::workspace::Quit, window, cx));
+            false
+        });
+        cx.global_mut::<Windows>().open.insert(id, Entry { handle: window.window_handle(), ws: ws.downgrade() });
+        ws
+    });
+    cx.spawn(async move |cx| {
+        if let Err(e) = window.await {
+            eprintln!("hubert: cannot open window: {e:#}");
+            cx.update(|cx| {
+                if cx.global::<Windows>().open.is_empty() {
+                    cx.quit();
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// The workspace of window `id`, if it is still open.
+fn workspace(id: WindowId, cx: &App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
+    let e = cx.global::<Windows>().open.get(&id)?;
+    Some((e.handle, e.ws.upgrade()?))
+}
+
+/// The window Hubert last had focus in, else any open one.
+fn current(cx: &App) -> Option<Entity<Workspace>> {
+    let active = cx.active_window();
+    let alive: Vec<_> =
+        cx.global::<Windows>().open.values().filter_map(|e| Some((e.handle, e.ws.upgrade()?))).collect();
+    alive.iter().find(|(h, _)| Some(*h) == active).or(alive.last()).map(|(_, ws)| ws.clone())
+}
+
+/// Routes Scheme's requests to their windows.
+fn route(mut requests: UnboundedReceiver<Request>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while let Some(req) = requests.next().await {
+            cx.update(|cx| deliver(req, cx));
+        }
+    })
+    .detach();
+}
+
+fn deliver(req: Request, cx: &mut App) {
+    let id = match &req {
+        Request::Do(id, v) => {
+            if v.items().first().and_then(Value::as_str).is_some_and(is_global) {
+                let ids: Vec<WindowId> = cx.global::<Windows>().open.keys().copied().collect();
+                for id in ids {
+                    if let Some((h, ws)) = workspace(id, cx) {
+                        let req = Request::Do(id, v.clone());
+                        let _ =
+                            h.update(cx, |_, window, cx| ws.update(cx, |ws, cx| ws.handle_request(req, window, cx)));
+                    }
+                }
+                return;
+            }
+            *id
+        }
+        Request::Query(id, ..) => *id,
+    };
+    // The event's window, or (closed meanwhile, or before the first event)
+    // the current one.
+    let target = workspace(id, cx).or_else(|| {
+        let ws = current(cx)?;
+        let id = ws.read(cx).window_id();
+        workspace(id, cx)
+    });
+    match target {
+        Some((h, ws)) => {
+            let _ = h.update(cx, |_, window, cx| ws.update(cx, |ws, cx| ws.handle_request(req, window, cx)));
+        }
+        None => {
+            if let Request::Query(_, _, reply) = req {
+                let _ = reply.send(Value::Bool(false));
+            }
+        }
+    }
+}
+
+// ----- the socket ------------------------------------------------------------------
+
+/// The socket for this display, so a Hubert on another display (a nested
+/// compositor, a test) is a separate one.
+fn socket_path() -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let display = std::env::var("WAYLAND_DISPLAY")
+        .or_else(|_| std::env::var("DISPLAY"))
+        .unwrap_or_default()
+        .replace(['/', ':'], "_");
+    dir.join(format!("hubert-{display}.sock"))
+}
+
+/// Hands `file` to a Hubert running on this display. True if one took it.
+/// The line is `open\tPATH` (`open-fullscreen\tPATH`), PATH absolute or
+/// empty.
+pub fn hand_over(file: Option<&Path>, fullscreen: bool) -> bool {
+    let Ok(mut stream) = UnixStream::connect(socket_path()) else { return false };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let file = file.map(|f| std::path::absolute(f).unwrap_or_else(|_| f.to_path_buf()));
+    let verb = if fullscreen { "open-fullscreen" } else { "open" };
+    let line = format!("{verb}\t{}\n", file.as_deref().map(|f| f.to_string_lossy()).unwrap_or_default());
+    if stream.write_all(line.as_bytes()).is_err() {
+        return false;
+    }
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).is_ok() && reply.trim() == "ok"
+}
+
+/// What a line from `hand_over` asks for.
+fn parse_line(line: &str) -> Option<Open> {
+    let (verb, rest) = line.trim_end_matches('\n').split_once('\t')?;
+    let fullscreen = match verb {
+        "open" => false,
+        "open-fullscreen" => true,
+        _ => return None,
+    };
+    let file = (!rest.is_empty()).then(|| PathBuf::from(rest));
+    Some(Open { file, fullscreen, bench: None })
+}
+
+/// Listens for other `hubert` commands on this display.
+pub fn serve(cx: &mut App) {
+    let path = socket_path();
+    let listener = match UnixListener::bind(&path) {
+        Ok(l) => l,
+        Err(_) => {
+            // A socket nobody answers on is left from a Hubert that ended.
+            if UnixStream::connect(&path).is_ok() {
+                return;
+            }
+            let _ = std::fs::remove_file(&path);
+            match UnixListener::bind(&path) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("hubert: cannot listen on {}: {e}", path.display());
+                    return;
+                }
+            }
+        }
+    };
+    let (tx, mut rx) = unbounded::<Open>();
+    let spawned = std::thread::Builder::new().name("socket".into()).spawn(move || {
+        for stream in listener.incoming().flatten() {
+            // A client that sends nothing does not hold up the next one.
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() {
+                continue;
+            }
+            let Some(how) = parse_line(&line) else { continue };
+            if tx.unbounded_send(how).is_err() {
+                return;
+            }
+            let _ = (&stream).write_all(b"ok\n");
+        }
+    });
+    if let Err(e) = spawned {
+        eprintln!("hubert: cannot listen on {}: {e}", path.display());
+        return;
+    }
+    cx.spawn(async move |cx| {
+        while let Some(how) = rx.next().await {
+            let _ = cx.update(|cx| open(how, cx));
+        }
+    })
+    .detach();
+    // The socket goes when Hubert ends.
+    cx.on_app_quit(move |_| {
+        let _ = std::fs::remove_file(&path);
+        async {}
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn socket_lines() {
+        let o = parse_line("open\t/tmp/a b.txt\n").unwrap();
+        assert_eq!(o.file.as_deref(), Some(Path::new("/tmp/a b.txt")));
+        assert!(!o.fullscreen);
+        let o = parse_line("open-fullscreen\t\n").unwrap();
+        assert!(o.file.is_none() && o.fullscreen);
+        assert!(parse_line("close\t/tmp/a\n").is_none());
+        assert!(parse_line("open\n").is_none());
+    }
+}

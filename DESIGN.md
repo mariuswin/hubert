@@ -60,6 +60,21 @@ There is no separate core thread: requests from Scheme are applied by the
 UI thread between frames. The UI thread never waits for Scheme; a Scheme
 query waits for the UI thread.
 
+One process has every window on a display. The first `hubert` listens on
+`$XDG_RUNTIME_DIR/hubert-$WAYLAND_DISPLAY.sock`; a later `hubert FILE`
+sends the line `open<TAB>/abs/path` (`open-fullscreen` for `--fullscreen`)
+there, gets `ok` and exits, and the running process opens FILE in a new
+window (as `emacsclient -c` does). `--standalone` and the scroll benchmark
+start a process of their own. The process ends with its last window and
+removes the socket.
+
+All windows share the one Scheme thread. Each event carries its window's
+id; the requests and queries Scheme makes while it handles the event go
+back to that window. Requests that set something for every window (theme,
+fonts, measure, status line and its segments, markup rules, objects) go to
+all of them, and a new window copies the settings of the current one. Each
+window has its own buffers for now; two windows on one buffer come later.
+
 ## Text core
 
 The core uses helix-core directly, on top of ropey, pinned to a release tag
