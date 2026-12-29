@@ -424,11 +424,15 @@ mod tests {
 
     #[test]
     fn scan_finds_markdown_tables() {
-        let text = "intro\n| Name | Count |\n|:-----|------:|\n| `a|b` | 3 |\n| c \\| d | 12 |\nafter\n| not | a table |\n";
+        let text =
+            "intro\n| Name | Count |\n|:-----|------:|\n| `a|b` | 3 |\n| c \\| d | 12 |\nafter\n| not | a table |\n";
         let r = scan(&Rope::from_str(text), Syntax::Markdown);
         assert_eq!(r.tables.len(), 1, "a Markdown table needs its delimiter row");
         let t = &r.tables[0];
-        assert_eq!(&text[t.line_start..t.line_end], "| Name | Count |\n|:-----|------:|\n| `a|b` | 3 |\n| c \\| d | 12 |");
+        assert_eq!(
+            &text[t.line_start..t.line_end],
+            "| Name | Count |\n|:-----|------:|\n| `a|b` | 3 |\n| c \\| d | 12 |"
+        );
         assert_eq!(
             t.table.rows,
             vec![

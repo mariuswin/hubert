@@ -204,7 +204,10 @@ mod tests {
         assert_eq!(inline("a **b** `c`", false), "#\"a \"#strong[#\"b\"]#\" \"#raw(\"c\")");
         assert_eq!(inline("snake_case_name", false), "#\"snake_case_name\"", "no emphasis inside words");
         assert_eq!(inline("[site](https://x.org) $x^2$", false), "#underline(\"site\")#\" \"$x^2$");
-        assert_eq!(inline("*b* /i/ =c= [[u][t]]", true), "#strong[#\"b\"]#\" \"#emph[#\"i\"]#\" \"#raw(\"c\")#\" \"#underline(\"t\")");
+        assert_eq!(
+            inline("*b* /i/ =c= [[u][t]]", true),
+            "#strong[#\"b\"]#\" \"#emph[#\"i\"]#\" \"#raw(\"c\")#\" \"#underline(\"t\")"
+        );
         assert_eq!(inline("2 * 3 * 4", false), "#\"2 * 3 * 4\"", "a spaced star is no emphasis");
     }
 
