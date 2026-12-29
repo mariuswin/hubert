@@ -476,6 +476,104 @@ impl Workspace {
         })
     }
 
+    /// The editor of the open buffer for `path`; with `load`, a file not
+    /// open yet is opened behind the others (a missing one is empty).
+    fn editor_for_path(&mut self, path: &Path, load: bool, cx: &mut Context<Self>) -> Option<Entity<Editor>> {
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let open = self.items.iter().find_map(|it| match it {
+            Item::Text(e) => e.read(cx).buffer.path().is_some_and(|p| p == canon || p == path).then(|| e.clone()),
+            Item::Dir(_) => None,
+        });
+        if open.is_some() || !load {
+            return open;
+        }
+        let text = io::load(&canon).ok()?;
+        let e = self.new_editor(Buffer::from_loaded(text, Some(canon.clone())), cx);
+        self.items.push(Item::Text(e.clone()));
+        self.recent.add(&canon);
+        cx.notify();
+        Some(e)
+    }
+
+    /// Makes a proposal in `path`: `old` must occur once (or be empty in
+    /// an empty buffer). Returns its id; the agent's cursor goes there.
+    fn propose(&mut self, path: &Path, old: &str, new: &str, cx: &mut Context<Self>) -> Result<u64, String> {
+        let e = self.editor_for_path(path, true, cx).ok_or_else(|| format!("cannot open {}", path.display()))?;
+        e.update(cx, |e, cx| {
+            let text = e.buffer.text().to_string();
+            let from = if old.is_empty() {
+                if !text.is_empty() {
+                    return Err("old is empty, but the file is not; give the text to replace".to_string());
+                }
+                0
+            } else {
+                let mut found = text.match_indices(old);
+                let Some((at, _)) = found.next() else {
+                    return Err("old does not occur in the file (read it again: it may have changed)".to_string());
+                };
+                if found.next().is_some() {
+                    return Err("old occurs more than once; give more of the text around it".to_string());
+                }
+                at
+            };
+            let from = e.buffer.text().byte_to_char(from);
+            let to = from + old.chars().count();
+            let id = e.buffer.propose(from, to, new).map_err(str::to_string)?;
+            e.buffer.set_agent_cursor(Some(from));
+            e.edited_elsewhere(cx);
+            Ok(id)
+        })
+    }
+
+    /// Accepts or rejects the proposal at or after the cursor in the
+    /// active buffer: (path old proposed now accepted?) or #f.
+    fn answer_proposal(&mut self, accept: bool, cx: &mut Context<Self>) -> Value {
+        let Some(e) = self.active_editor().cloned() else { return Value::Bool(false) };
+        e.update(cx, |e, cx| {
+            let head = e.buffer.selection().primary().head;
+            let Some(id) = e.buffer.proposal_near(head).map(|p| p.id) else { return Value::Bool(false) };
+            let answered = if accept { e.buffer.accept_proposal(id) } else { e.buffer.reject_proposal(id) };
+            let Some((p, now)) = answered else { return Value::Bool(false) };
+            e.edited_elsewhere(cx);
+            let path = e.buffer.path().map(|p| p.display().to_string()).unwrap_or_else(|| e.buffer.display_name());
+            Value::List(vec![path.into(), p.old.into(), p.proposed.into(), now.into(), Value::Bool(accept)])
+        })
+    }
+
+    /// Moves to the next proposal: after the cursor in this buffer, else
+    /// in the next buffer that has one.
+    fn next_proposal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.items.len();
+        for k in 0..n {
+            let i = (self.active + k) % n;
+            let Some(Item::Text(e)) = self.items.get(i) else { continue };
+            let b = &e.read(cx).buffer;
+            let head = b.selection().primary().head;
+            let next = b.proposals().iter().find(|p| k > 0 || p.start > head);
+            if let Some(start) = next.map(|p| p.start) {
+                let e = e.clone();
+                self.activate(i, window, cx);
+                e.update(cx, |e, cx| {
+                    e.buffer.set_selection(Selection::point(start));
+                    e.moved(cx);
+                });
+                return;
+            }
+        }
+        // Wrapping around in the active buffer.
+        if let Some(e) = self.active_editor().cloned() {
+            let first = e.read(cx).buffer.proposals().first().map(|p| p.start);
+            if let Some(start) = first {
+                e.update(cx, |e, cx| {
+                    e.buffer.set_selection(Selection::point(start));
+                    e.moved(cx);
+                });
+                return;
+            }
+        }
+        self.set_message("No proposals", cx);
+    }
+
     /// What the user is looking at, for the agent: the active buffer's file
     /// (or name), the cursor (0-based line and column), the selected text
     /// and its lines (0-based, inclusive), and the open buffers.
@@ -827,6 +925,49 @@ impl Workspace {
                             self.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(id), text.into()]), cx);
                         }
                     }
+                    "propose" => {
+                        // (propose id path old new): replace the one place
+                        // OLD occurs in PATH's buffer (opened if needed,
+                        // in the background) with NEW, as a proposal.
+                        if let (Some(id), Some(path), Some(old), Some(new)) =
+                            (int_arg(1), str_arg(2), str_arg(3), str_arg(4))
+                        {
+                            let answer = match self.propose(Path::new(&path), &old, &new, cx) {
+                                Ok(n) => Value::Int(n as i64),
+                                Err(e) => Value::Str(e),
+                            };
+                            self.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(id), answer]), cx);
+                        }
+                    }
+                    "answer-proposal" => {
+                        // (answer-proposal id accept?): the proposal at or
+                        // after your cursor; answers (path old proposed
+                        // now accepted?) or #f.
+                        if let Some(id) = int_arg(1) {
+                            let accept = arg(2).is_some_and(|v| *v != Value::Bool(false));
+                            let answer = self.answer_proposal(accept, cx);
+                            self.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(id), answer]), cx);
+                        }
+                    }
+                    "next-proposal" => self.next_proposal(window, cx),
+                    "agent-cursor" => {
+                        // (agent-cursor path char) or (agent-cursor #f).
+                        let at = str_arg(1).zip(int_arg(2));
+                        self.each_editor(cx, |e, cx| {
+                            if e.buffer.agent_cursor().is_some() {
+                                e.buffer.set_agent_cursor(None);
+                                cx.notify();
+                            }
+                        });
+                        if let Some((path, pos)) = at
+                            && let Some(e) = self.editor_for_path(Path::new(&path), false, cx)
+                        {
+                            e.update(cx, |e, cx| {
+                                e.buffer.set_agent_cursor(Some(pos.max(0) as usize));
+                                cx.notify();
+                            });
+                        }
+                    }
                     "zoxide-add" => {
                         if let Some(d) = str_arg(1) {
                             sources::zoxide_add(Path::new(&d));
@@ -929,6 +1070,12 @@ impl Workspace {
                     .collect(),
             ),
             Some("editor-context") => self.editor_context(cx),
+            // Whether the cursor is in a proposal (of the active buffer).
+            Some("proposal-here") => Value::Bool(self.active_editor().is_some_and(|e| {
+                let b = &e.read(cx).buffer;
+                let head = b.selection().primary().head;
+                b.proposals().iter().any(|p| p.start <= head && head <= p.end)
+            })),
             // The text of the open buffer for a path, unsaved changes included.
             Some("buffer-text") => match items.get(1).and_then(Value::as_str) {
                 Some(p) => {

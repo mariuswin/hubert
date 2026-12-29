@@ -14,6 +14,6 @@ pub mod io;
 pub mod style;
 pub mod syntax;
 
-pub use buffer::{Buffer, EditKind, LineEdit, Snapshot};
+pub use buffer::{Buffer, EditKind, LineEdit, Proposal, Snapshot};
 pub use helix_core;
 pub use helix_core::{Range, Rope, RopeSlice, Selection};

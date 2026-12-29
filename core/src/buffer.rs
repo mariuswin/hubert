@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use helix_core::{
-    Change, ChangeSet, LineEnding, Range, Rope, Selection, SmallVec, Tendril, Transaction,
+    Assoc, Change, ChangeSet, LineEnding, Range, Rope, Selection, SmallVec, Tendril, Transaction,
     chars::{CharCategory, categorize_char},
     graphemes::{next_grapheme_boundary, prev_grapheme_boundary},
     history::{History, State},
@@ -13,6 +13,22 @@ use crate::style::StyleLayer;
 
 #[path = "buffer_lines.rs"]
 mod lines;
+
+/// An edit made for you to answer (by the agent): chars `start..end` hold
+/// the proposed text, which was `old` before. It is in the text and the
+/// undo history already, as one step; accepting only drops the record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proposal {
+    pub id: u64,
+    pub start: usize,
+    pub end: usize,
+    pub old: String,
+    pub proposed: String,
+    /// The history revision the proposal made, and its range right then
+    /// (restored when it is redone).
+    revision: usize,
+    made: (usize, usize),
+}
 
 /// Consecutive edits of the same kind within this window form one undo step.
 const UNDO_GROUP_TIMEOUT: Duration = Duration::from_millis(1000);
@@ -84,6 +100,15 @@ pub struct Buffer {
     /// ignored. Generated output goes in at this index (see
     /// [`Buffer::append_generated`]).
     protected: Option<usize>,
+    /// Edits waiting for an answer, sorted by start, not overlapping.
+    proposals: Vec<Proposal>,
+    /// Proposals taken back by undo, back again on redo.
+    undone_proposals: Vec<Proposal>,
+    next_proposal: u64,
+    /// Changes whenever the proposals do (moved, made, answered).
+    proposals_version: u64,
+    /// Where the agent reads or writes, moved through edits.
+    agent_cursor: Option<usize>,
 }
 
 impl Default for Buffer {
@@ -112,6 +137,11 @@ impl Buffer {
             read_only: false,
             name: None,
             protected: None,
+            proposals: Vec::new(),
+            undone_proposals: Vec::new(),
+            next_proposal: 1,
+            proposals_version: 0,
+            agent_cursor: None,
         }
     }
 
@@ -213,6 +243,8 @@ impl Buffer {
         self.styles = StyleLayer::default();
         self.changes.clear();
         self.version += 1;
+        self.drop_proposals();
+        self.agent_cursor = None;
         self.line_edits.push(LineEdit { start: 0, old_count: old_lines, new_count: self.text.len_lines() });
         self.selection = Selection::point(cursor.min(self.text.len_chars()));
     }
@@ -261,6 +293,12 @@ impl Buffer {
         if let Some(p) = &mut self.protected {
             *p += len;
         }
+        for p in &mut self.proposals {
+            (p.start, p.end) = (shift(p.start), shift(p.end));
+        }
+        self.undone_proposals.clear();
+        self.agent_cursor = self.agent_cursor.map(shift);
+        self.proposals_version += 1;
     }
 
     /// Takes the text after the protected part (typed input) and protects
@@ -525,6 +563,19 @@ impl Buffer {
         let old = self.text.clone();
         changes.apply(&mut self.text);
         self.styles.map(changes);
+        if !self.proposals.is_empty() {
+            changes.update_positions(self.proposals.iter_mut().flat_map(|p| {
+                let Proposal { start, end, .. } = p;
+                [(start, Assoc::After), (end, Assoc::Before)]
+            }));
+            for p in &mut self.proposals {
+                p.end = p.end.max(p.start);
+            }
+            self.proposals_version += 1;
+        }
+        if let Some(c) = self.agent_cursor {
+            self.agent_cursor = Some(changes.map_pos(c, Assoc::Before));
+        }
         self.changes.push((old, changes.clone()));
         self.version += 1;
         // Descending order: applying them in turn never shifts a later one.
@@ -538,6 +589,124 @@ impl Buffer {
         }
     }
 
+    // ----- proposals and the agent's cursor ------------------------------------
+
+    /// Replaces chars `from..to` with `text` as one undo step and keeps it
+    /// as a proposal; returns its id. Cursors stay where they are (moved
+    /// by the edit). Fails on read-only or protected text, or over another
+    /// proposal.
+    pub fn propose(&mut self, from: usize, to: usize, text: &str) -> Result<u64, &'static str> {
+        let max = self.text.len_chars();
+        let (from, to) = (from.min(max), to.min(max).max(from.min(max)));
+        if self.read_only {
+            return Err("the buffer is read-only");
+        }
+        if self.protected.is_some_and(|p| from < p) {
+            return Err("that text is protected");
+        }
+        if self.proposals.iter().any(|p| from <= p.end && p.start <= to) {
+            return Err("that text holds a proposal that waits for an answer");
+        }
+        let old = self.text.slice(from..to).to_string();
+        if old == text {
+            return Err("the new text is the same as the old");
+        }
+        self.commit_pending();
+        let tx = Transaction::change(
+            &self.text,
+            std::iter::once((from, to, (!text.is_empty()).then(|| Tendril::from(text)))),
+        );
+        let selection = self.selection.clone().map(tx.changes());
+        self.apply(tx, selection, EditKind::Other);
+        let end = from + text.chars().count();
+        let id = self.next_proposal;
+        self.next_proposal += 1;
+        let revision = self.history.current_revision();
+        self.undone_proposals.clear();
+        self.insert_proposal(Proposal {
+            id,
+            start: from,
+            end,
+            old,
+            proposed: text.to_string(),
+            revision,
+            made: (from, end),
+        });
+        Ok(id)
+    }
+
+    fn insert_proposal(&mut self, p: Proposal) {
+        let i = self.proposals.partition_point(|q| q.start < p.start);
+        self.proposals.insert(i, p);
+        self.proposals_version += 1;
+    }
+
+    fn drop_proposals(&mut self) {
+        self.proposals.clear();
+        self.undone_proposals.clear();
+        self.proposals_version += 1;
+    }
+
+    pub fn proposals(&self) -> &[Proposal] {
+        &self.proposals
+    }
+
+    pub fn proposals_version(&self) -> u64 {
+        self.proposals_version
+    }
+
+    /// The proposal holding char `pos`, else the next one after it, else
+    /// the first.
+    pub fn proposal_near(&self, pos: usize) -> Option<&Proposal> {
+        self.proposals
+            .iter()
+            .find(|p| p.start <= pos && pos <= p.end)
+            .or_else(|| self.proposals.iter().find(|p| p.start > pos))
+            .or_else(|| self.proposals.first())
+    }
+
+    /// The text a proposal's range holds now (you may have changed it).
+    pub fn proposal_text(&self, p: &Proposal) -> String {
+        self.text.slice(p.start..p.end.min(self.text.len_chars())).to_string()
+    }
+
+    /// Accepts proposal `id`: the text stays, the record goes. Returns it
+    /// with the text it holds now.
+    pub fn accept_proposal(&mut self, id: u64) -> Option<(Proposal, String)> {
+        let i = self.proposals.iter().position(|p| p.id == id)?;
+        let now = self.proposal_text(&self.proposals[i]);
+        let p = self.proposals.remove(i);
+        self.proposals_version += 1;
+        Some((p, now))
+    }
+
+    /// Rejects proposal `id`: its range gets the old text back, as an undo
+    /// step of its own. Returns it with the text it held.
+    pub fn reject_proposal(&mut self, id: u64) -> Option<(Proposal, String)> {
+        let i = self.proposals.iter().position(|p| p.id == id)?;
+        let now = self.proposal_text(&self.proposals[i]);
+        let p = self.proposals.remove(i);
+        self.proposals_version += 1;
+        if now != p.old && !self.read_only {
+            self.commit_pending();
+            let ins = (!p.old.is_empty()).then(|| Tendril::from(p.old.as_str()));
+            let tx = Transaction::change(&self.text, std::iter::once((p.start, p.end, ins)));
+            let selection = self.selection.clone().map(tx.changes());
+            self.apply(tx, selection, EditKind::Other);
+        }
+        Some((p, now))
+    }
+
+    pub fn agent_cursor(&self) -> Option<usize> {
+        self.agent_cursor
+    }
+
+    /// Shows where the agent reads or writes (clamped), or nothing.
+    pub fn set_agent_cursor(&mut self, pos: Option<usize>) {
+        self.agent_cursor = pos.map(|p| p.min(self.text.len_chars()));
+        self.proposals_version += 1;
+    }
+
     pub fn can_undo(&self) -> bool {
         self.pending.is_some() || !self.history.at_root()
     }
@@ -547,8 +716,15 @@ impl Buffer {
             return false;
         }
         self.commit_pending();
+        let undone = self.history.current_revision();
         let Some(tx) = self.history.undo().cloned() else { return false };
         self.apply_history(tx);
+        // A proposal undone is gone until it is redone.
+        if let Some(i) = self.proposals.iter().position(|p| p.revision == undone) {
+            let p = self.proposals.remove(i);
+            self.undone_proposals.push(p);
+            self.proposals_version += 1;
+        }
         true
     }
 
@@ -559,6 +735,12 @@ impl Buffer {
         self.commit_pending();
         let Some(tx) = self.history.redo().cloned() else { return false };
         self.apply_history(tx);
+        let now = self.history.current_revision();
+        if let Some(i) = self.undone_proposals.iter().position(|p| p.revision == now) {
+            let mut p = self.undone_proposals.remove(i);
+            (p.start, p.end) = p.made;
+            self.insert_proposal(p);
+        }
         true
     }
 
@@ -684,6 +866,71 @@ mod tests {
         b.delete_backward();
         b.delete_backward();
         assert_eq!(b.text().to_string(), "Q1\nA1\nmore\nmy question");
+    }
+
+    #[test]
+    fn a_proposal_is_one_undo_step_and_accepting_keeps_it() {
+        let mut b = buf("one two three\n");
+        b.set_selection(Selection::point(14));
+        let id = b.propose(4, 7, "2").unwrap();
+        assert_eq!(b.text().to_string(), "one 2 three\n");
+        // Your cursor stays put (moved by the edit), it is not put after it.
+        assert_eq!(heads(&b), vec![12]);
+        let p = &b.proposals()[0];
+        assert_eq!((p.start, p.end, p.old.as_str()), (4, 5, "two"));
+        // Typing elsewhere moves it.
+        b.set_selection(Selection::point(0));
+        b.insert_text(">> ");
+        assert_eq!((b.proposals()[0].start, b.proposals()[0].end), (7, 8));
+        let (p, now) = b.accept_proposal(id).unwrap();
+        assert_eq!((p.proposed.as_str(), now.as_str()), ("2", "2"));
+        assert!(b.proposals().is_empty());
+        // One undo for the typing, one for the accepted change.
+        b.undo();
+        assert_eq!(b.text().to_string(), "one 2 three\n");
+        b.undo();
+        assert_eq!(b.text().to_string(), "one two three\n");
+    }
+
+    #[test]
+    fn rejecting_a_proposal_brings_the_old_text_back() {
+        let mut b = buf("a\nb\nc\n");
+        let id = b.propose(2, 4, "B\nBB\n").unwrap();
+        assert_eq!(b.text().to_string(), "a\nB\nBB\nc\n");
+        // You change the proposal before answering.
+        b.set_selection(Selection::point(3));
+        b.insert_text("!");
+        assert_eq!(b.proposal_text(&b.proposals()[0]), "B!\nBB\n");
+        let (_, now) = b.reject_proposal(id).unwrap();
+        assert_eq!(now, "B!\nBB\n");
+        assert_eq!(b.text().to_string(), "a\nb\nc\n");
+        assert!(b.proposals().is_empty());
+        assert!(b.propose(0, 0, "").is_err());
+    }
+
+    #[test]
+    fn undo_takes_a_proposal_back_and_redo_brings_it_again() {
+        let mut b = buf("x y\n");
+        b.propose(0, 1, "X").unwrap();
+        assert!(b.propose(0, 1, "Z").is_err());
+        b.undo();
+        assert_eq!(b.text().to_string(), "x y\n");
+        assert!(b.proposals().is_empty());
+        b.redo();
+        assert_eq!(b.text().to_string(), "X y\n");
+        assert_eq!((b.proposals()[0].start, b.proposals()[0].end), (0, 1));
+        assert_eq!(b.proposal_near(3).map(|p| p.start), Some(0));
+    }
+
+    #[test]
+    fn the_agent_cursor_moves_with_edits() {
+        let mut b = buf("hello\n");
+        b.set_agent_cursor(Some(3));
+        b.set_selection(Selection::point(0));
+        b.insert_text("ab");
+        assert_eq!(b.agent_cursor(), Some(5));
+        b.set_agent_cursor(None);
+        assert_eq!(b.agent_cursor(), None);
     }
 
     #[test]

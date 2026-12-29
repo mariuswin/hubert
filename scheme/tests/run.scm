@@ -118,6 +118,41 @@
   (test-equal "nor through a symlink" 'error (car (rd "link.scm")))
   (test-equal "a missing file" 'error (car (rd "nope.txt"))))
 
+(test-group "proposals"
+  (define (pe path old new)
+    (ai-call "propose-edit" (list (cons "path" path) (cons "old" old) (cons "new" new))))
+  (define (answered thunk reply)
+    ;; Runs THUNK until it waits for the editor, answers REPLY; returns
+    ;; (request . value).
+    (let ((req #f) (v #f))
+      (call-with-prompt *event-prompt*
+        (lambda () (set! v (thunk)))
+        (lambda (k id request) (set! req request) (k reply)))
+      (cons req v)))
+  (let ((r (answered (lambda () (pe "main.scm" "unsaved" "saved")) 1)))
+    (test-equal "propose-edit asks the editor for a proposal"
+      (list 'propose (string-append project "/main.scm") "unsaved" "saved")
+      (list (car (car r)) (caddr (car r)) (cadddr (car r)) (car (cddddr (car r)))))
+    (test-assert "and says it is proposed" (and (ok? (cdr r)) (string-contains (text (cdr r)) "Proposed"))))
+  (let ((r (answered (lambda () (pe "main.scm" "nothing" "x")) "old does not occur in the file")))
+    (test-assert "the editor's refusal is an error"
+      (and (eq? 'error (cadr r)) (string-contains (cddr r) "old does not occur in the file"))))
+  (test-equal "not in ~/pass" 'error (car (pe "~/pass/bank.scm" "me" "you")))
+  (let* ((notes '())
+         (hook (lambda (n) (set! notes (cons n notes)))))
+    (add-hook! 'proposal-answered hook)
+    (answered accept-proposal (list "/p/a.txt" "old" "new" "new" #t))
+    (answered accept-proposal (list "/p/a.txt" "old" "new" "newer" #t))
+    (answered reject-proposal (list "/p/a.txt" "old" "new" "new" #f))
+    (remove-hook! 'proposal-answered hook)
+    (test-equal "the agent is told the answers"
+      '("The user rejected your edit in /p/a.txt."
+        "The user changed your edit in /p/a.txt, then accepted it. You proposed:\nnew\nIt now reads:\nnewer"
+        "The user accepted your edit in /p/a.txt.")
+      notes))
+  (test-assert "reading shows the agent's cursor"
+    (begin (rd "main.scm") (equal? (car requests) (list 'agent-cursor (string-append project "/main.scm") 0)))))
+
 (define failures (test-runner-fail-count (test-runner-current)))
 (test-end "hubert-scheme")
 (system* "rm" "-rf" tmp)

@@ -6,9 +6,10 @@
 ;;; (ai-call): an unknown or 'never command gets the same answer as one that
 ;;; does not exist, 'ask shows you the real call first.
 ;;;
-;;; Two tools are built in: eval-scheme (short Guile programs in Guile's
-;;; sandbox, with q and the record accessors) and read-file (a buffer with
-;;; your unsaved text, or a file).
+;;; Three tools are built in: eval-scheme (short Guile programs in Guile's
+;;; sandbox, with q and the record accessors), read-file (a buffer with
+;;; your unsaved text, or a file) and propose-edit (an edit you accept or
+;;; reject; see propose in core.scm).
 
 (use-modules ((ice-9 sandbox) #:select (eval-in-sandbox all-pure-bindings make-sandbox-module))
              ((ice-9 rdelim) #:select (read-line)))
@@ -104,16 +105,63 @@ answer when the command is 'ask."
   "The text of the open buffer for PATH, with unsaved changes, or #f."
   (%query (list 'buffer-text path)))
 
-(define-command (read-file path)
-  "Read the text file PATH (absolute, or relative to the current folder; ~ for home). An open buffer is read with your unsaved changes."
-  #:ai 'free
+(define (agent-path who path)
+  ;; PATH made absolute; ~/pass is not there for the agent.
   (let* ((p (expand-home path))
          (p (if (and (> (string-length p) 0) (char=? (string-ref p 0) #\/))
                 p
                 (string-append (current-directory*) "/" p))))
     (when (secret-path? p)
-      (error 'read-file "not available" path))
+      (error who "not available" path))
+    p))
+
+(define-command (read-file path)
+  "Read the text file PATH (absolute, or relative to the current folder; ~ for home). An open buffer is read with your unsaved changes."
+  #:ai 'free
+  (let ((p (agent-path 'read-file path)))
+    (set-agent-cursor! p)
     (or (buffer-text p)
         (if (file-exists? p)
             (call-with-input-file p get-string-all*)
             (error 'read-file "no such file" path)))))
+
+;;; ----- proposals ----------------------------------------------------------
+
+(define-command (propose-edit path old new)
+  "Propose replacing OLD with NEW in the text file PATH. OLD must occur exactly once (copy it from read-file, with enough lines around it); for a new or empty file OLD is empty. The change shows in the user's buffer and they accept or reject it, maybe after changing it; you are told with their next message. Make one proposal per place."
+  #:ai 'free
+  (let* ((p (agent-path 'propose-edit path))
+         (r (propose p old new)))
+    (if (string? r)
+        (error 'propose-edit r)
+        (format "Proposed (number ~a) in ~a. The user answers it in the buffer." r (abbreviate p)))))
+
+(define (proposal-note answer)
+  ;; What the agent is told about an answer.
+  (let ((path (abbreviate (list-ref answer 0)))
+        (proposed (list-ref answer 2))
+        (now (list-ref answer 3))
+        (accepted? (list-ref answer 4)))
+    (cond ((not accepted?) (format "The user rejected your edit in ~a." path))
+          ((string=? now proposed) (format "The user accepted your edit in ~a." path))
+          (else (format "The user changed your edit in ~a, then accepted it. You proposed:~%~a~%It now reads:~%~a"
+                        path proposed now)))))
+
+(define (answer-proposal-command accept?)
+  (let ((r (answer-proposal accept?)))
+    (if r
+        (begin (run-hook 'proposal-answered (proposal-note r))
+               (message (if accept? "Accepted" "Rejected")))
+        (message "No proposal here"))))
+
+(define-command (accept-proposal)
+  "Accept the proposal at or after the cursor: the change stays, one undo takes it back."
+  (answer-proposal-command #t))
+
+(define-command (reject-proposal)
+  "Reject the proposal at or after the cursor: the old text comes back."
+  (answer-proposal-command #f))
+
+(define-command (next-proposal)
+  "Go to the next proposal, in this buffer or the next one that has one."
+  (%request '(next-proposal)))

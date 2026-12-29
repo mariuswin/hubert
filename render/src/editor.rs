@@ -13,7 +13,7 @@ use gpui::{
     prelude::*, px, size,
 };
 use hubert_core::fill::{self, Syntax};
-use hubert_core::style::{OWNER_SYNTAX, StyledRange};
+use hubert_core::style::{OWNER_PROPOSAL, OWNER_SYNTAX, StyledRange};
 use hubert_core::syntax::{SyntaxEvent, SyntaxWorker};
 use hubert_core::{Buffer, EditKind, Rope, Selection};
 
@@ -187,6 +187,9 @@ pub struct Editor {
     /// Per-frame driver (benchmark); receives the previous frame's sample.
     pub driver: Option<FrameDriver>,
     pub last_sample: Option<FrameSample>,
+    /// Proposals version and faces generation the proposal marks were
+    /// made for.
+    proposals_marked: Option<(u64, u64)>,
 }
 
 impl Editor {
@@ -227,9 +230,30 @@ impl Editor {
             scrollbar_track: None,
             driver: None,
             last_sample: None,
+            proposals_marked: None,
         };
         e.restart_blink(cx);
         e
+    }
+
+    /// Lays the proposal face over the proposals, when they or the faces
+    /// changed.
+    pub(crate) fn mark_proposals(&mut self) {
+        let now = (self.buffer.proposals_version(), self.theme.faces.generation());
+        if self.proposals_marked == Some(now) {
+            return;
+        }
+        self.proposals_marked = Some(now);
+        self.buffer.styles.clear_owner(OWNER_PROPOSAL);
+        let Some(face) = self.theme.faces.id("proposal") else { return };
+        let ranges: Vec<StyledRange> = self
+            .buffer
+            .proposals()
+            .iter()
+            .filter(|p| p.start < p.end)
+            .map(|p| StyledRange { start: p.start, end: p.end, face, priority: 10, owner: OWNER_PROPOSAL })
+            .collect();
+        self.buffer.styles.add(ranges);
     }
 
     /// Replaces the buffer (a file was opened).
@@ -373,8 +397,15 @@ impl Editor {
         cx.emit(EditorEvent::Moved);
     }
 
-    /// After a command that edited the text.
-    fn edited(&mut self, cx: &mut Context<Self>) {
+    /// After an edit not made by typing here (the agent's proposal, an
+    /// answer to one): like [`Self::edited`], but the view stays where it is.
+    pub fn edited_elsewhere(&mut self, cx: &mut Context<Self>) {
+        self.sync_edits();
+        cx.notify();
+        cx.emit(EditorEvent::Edited);
+    }
+
+    fn sync_edits(&mut self) {
         let edits = self.buffer.drain_line_edits();
         self.view.apply_edits(self.buffer.text(), &edits);
         let changes = self.buffer.drain_changes();
@@ -386,6 +417,11 @@ impl Editor {
             }
         }
         self.marked = None;
+    }
+
+    /// After a command that edited the text.
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        self.sync_edits();
         self.moved(cx);
         cx.emit(EditorEvent::Edited);
     }
@@ -514,8 +550,7 @@ impl Editor {
     fn vertical_by(&mut self, dy: f32, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         let goal = self.view.goal_x;
         let tab = self.style.tab_width();
-        let mut shaper =
-            GpuiShaper::new(window.text_system(), &mut self.table, &self.buffer.styles, &self.theme.faces, tab);
+        let mut shaper = GpuiShaper::new(window.text_system(), &mut self.table, &self.buffer, &self.theme.faces, tab);
         let rope = self.buffer.text().clone();
         let view = &mut self.view;
         // All ranges share one goal x; it comes from the primary when unset.

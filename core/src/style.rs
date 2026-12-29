@@ -151,6 +151,8 @@ pub type Owner = u32;
 pub const OWNER_SYNTAX: Owner = 1;
 /// Ranges set by the buffer's own mode (for example the file browser).
 pub const OWNER_MODE: Owner = 2;
+/// The marks of proposals waiting for an answer.
+pub const OWNER_PROPOSAL: Owner = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StyledRange {

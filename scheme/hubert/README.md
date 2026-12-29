@@ -8,7 +8,7 @@ them from disk instead):
 |---|---|
 | `core.scm` | The boundary to Rust (`%request`, `%query`, `%next-event`, `%set-keymaps`, `%log`), commands, keymaps, options, hooks, status line segments, the event loop with suspendable commands, pickers, dialogs, file jobs |
 | `kinds.scm` | Kinds and `q`: `define-kind`, the `note`, `file` and `pass` kinds, `field`, `since`, `before`, `sort-by`, `limit` and the record accessors; the agent never sees hidden kinds (pass) or anything under `~/pass` |
-| `ai.scm` | What the agent may do: commands with `#:ai 'free` or `'ask` are its tools (`ai-tools`), `ai-call` checks and runs each call, the tools `eval-scheme` (Guile's sandbox with `q`) and `read-file` |
+| `ai.scm` | What the agent may do: commands with `#:ai 'free` or `'ask` are its tools (`ai-tools`), `ai-call` checks and runs each call, the tools `eval-scheme` (Guile's sandbox with `q`), `read-file` and `propose-edit`; `accept-proposal`, `reject-proposal`, `next-proposal` |
 | `ui.scm` | The picker options (`picker-layout`, `picker-preview`) and their commands, `set-option`, the default status line, the page (`measure`, `fill-column`, `auto-fill`, `status-style`, `set-running-head!`, `set-fonts!`, zoom) |
 | `markup.scm` | Rendered markup: `markup-rule`, `set-markup-rules!`, `add-markup-rule!`, the Markdown and Org rules, the `render-markup` option |
 | `themes.scm` | Colour schemes: `define-theme`, `define-palette-theme`, the built-in themes, the `theme` option, `load-theme`, `toggle-dark-mode` |

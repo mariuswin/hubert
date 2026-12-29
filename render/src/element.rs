@@ -31,6 +31,9 @@ pub struct Prepainted {
     lines: Vec<(f32, Arc<LineLayout<ShapedLine>>)>,
     rects: Vec<(Bounds<Pixels>, Hsla)>,
     cursors: Vec<Bounds<Pixels>>,
+    /// The agent's cursor, in its own colour, shown also without focus.
+    agent_cursor: Option<Bounds<Pixels>>,
+    agent_cursor_color: Hsla,
     thumb: Option<Bounds<Pixels>>,
     background: Option<Hsla>,
     cursor_color: Hsla,
@@ -106,6 +109,7 @@ impl Element for EditorElement {
             let rope = ed.buffer.text().clone();
             let tab = ed.style.tab_width();
             let misses = ed.view.cache.misses;
+            ed.mark_proposals();
             // Rendered markup: regions once per version, cursors this frame.
             if let Some((_, syntax)) = &ed.markup {
                 let version = ed.buffer.version();
@@ -120,8 +124,7 @@ impl Element for EditorElement {
             let family = ed.theme.faces.default_face().family.clone().unwrap_or_else(|| "".into());
             let scale = window.scale_factor();
             {
-                let mut shaper =
-                    GpuiShaper::new(window.text_system(), &mut ed.table, &ed.buffer.styles, &ed.theme.faces, tab);
+                let mut shaper = GpuiShaper::new(window.text_system(), &mut ed.table, &ed.buffer, &ed.theme.faces, tab);
                 if let (Some((rules, _)), Some((_, regions))) = (&ed.markup, &ed.regions) {
                     shaper.markup = Some(MarkupContext {
                         rules,
@@ -186,6 +189,11 @@ impl Element for EditorElement {
                 }
             }
 
+            let agent_cursor = ed.buffer.agent_cursor().and_then(|pos| {
+                let (x, y, h) = ed.view.cursor_point(&rope, pos)?;
+                Some(Bounds::new(point(text_origin.x + px(x - 1.0), text_origin.y + px(y)), size(px(2.), px(h))))
+            });
+
             // Scrollbar thumb from the height index.
             let range = ed.view.scroll_range();
             let thumb = (range > 0.0 && ed.show_scrollbar).then(|| {
@@ -209,6 +217,8 @@ impl Element for EditorElement {
                 lines,
                 rects,
                 cursors,
+                agent_cursor,
+                agent_cursor_color: hsla(ed.theme.agent_cursor),
                 thumb,
                 background: ed.paint_background.then(|| hsla(ed.theme.background)),
                 cursor_color: hsla(ed.theme.cursor),
@@ -275,10 +285,18 @@ impl Element for EditorElement {
                         }
                     }
                 }
+                for n in &layout.notes {
+                    let origin = point(p.text_origin.x, p.text_origin.y + px(*y + n.top));
+                    let h = n.line.ascent + n.line.descent;
+                    let _ = n.line.paint(origin, h, TextAlign::Left, None, window, cx);
+                }
                 for b in &layout.blocks {
                     let origin = point(p.text_origin.x + px(b.x), p.text_origin.y + px(*y + b.y));
                     paint_object(&p.images, b.id, Bounds::new(origin, size(px(b.width), px(b.height))), bounds, window);
                 }
+            }
+            if let Some(c) = p.agent_cursor {
+                window.paint_quad(fill(c, p.agent_cursor_color));
             }
             if p.show_cursor {
                 for c in &p.cursors {

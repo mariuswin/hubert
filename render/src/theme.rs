@@ -65,6 +65,8 @@ pub struct Theme {
     pub background: Rgba,
     pub selection: Rgba,
     pub cursor: Rgba,
+    /// The agent's cursor: where it reads or writes.
+    pub agent_cursor: Rgba,
     pub scrollbar: Rgba,
     pub ui: UiColors,
     /// The text and code font families it was built with.
@@ -118,6 +120,11 @@ impl Theme {
         faces.define("header", Face { weight: Some(700), foreground: fg(0x57606a), ..Default::default() });
         faces.define("marked", Face { foreground: fg(0xbc4c00), weight: Some(700), ..Default::default() });
         faces.define("match", Face { foreground: fg(0x0969da), weight: Some(700), ..Default::default() });
+        // A proposal waiting for an answer, and the text it replaces (shown
+        // below it).
+        faces.define("proposal", Face { background: Some(Rgba(0x2da44e33)), ..Default::default() });
+        faces
+            .define("proposal.old", Face { foreground: fg(0xcf222e), strikethrough: Some(true), ..Default::default() });
 
         let scope_table: Vec<(&str, Face)> = vec![
             ("attribute", color(0x953800)),
@@ -180,6 +187,7 @@ impl Theme {
             background: Rgba(0xfcfcfaff),
             selection: Rgba(0x2f81f740),
             cursor: Rgba(0x0b5cd5ff),
+            agent_cursor: Rgba(0xd9480fff),
             scrollbar: Rgba(0x00000030),
             ui: UiColors::default(),
             families: [family.to_string(), mono.to_string()],
@@ -188,7 +196,7 @@ impl Theme {
 
     /// Lays a colour scheme over this theme. `colors` sets the editor and
     /// chrome colours by name (`background`, `foreground`, `selection`,
-    /// `cursor`, `scrollbar`, `panel`, …); `faces` merges each face over
+    /// `cursor`, `agent-cursor`, `scrollbar`, `panel`, …); `faces` merges each face over
     /// the face of that name (attributes left unset are kept). Returns the
     /// colour names it did not know.
     pub fn apply(&mut self, name: &str, colors: &[(String, Rgba)], faces: &[(String, Face)]) -> Vec<String> {
@@ -206,6 +214,7 @@ impl Theme {
                 }
                 "selection" => self.selection = c,
                 "cursor" => self.cursor = c,
+                "agent-cursor" => self.agent_cursor = c,
                 "scrollbar" => self.scrollbar = c,
                 "panel" => ui.panel = c,
                 "panel-text" => ui.panel_text = c,

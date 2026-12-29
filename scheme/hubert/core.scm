@@ -307,7 +307,7 @@ dired-rename (the file browser while renaming)."
   "Run PROC when HOOK happens. Hooks: after-command (with the command
 name), option-changed (name, value), dired-visit (the folder shown),
 process-output (process id, a line it wrote), process-exit (process id,
-exit code or #f), tick (every ten seconds; status segments are refreshed
+exit code or #f), proposal-answered (a note for the agent), tick (every ten seconds; status segments are refreshed
 after it)."
   (hashtable-update! *hooks* hook (lambda (l) (append l (list proc))) '()))
 
@@ -536,6 +536,34 @@ protected; later output goes in above what you type."
 (buffers path-or-name ...); a file browser gives (folder path). Lines and
 columns are 0-based."
   (%query '(editor-context)))
+
+;;; ----- proposals and the agent's cursor -----------------------------------
+
+;; A proposal is an edit in the text and the undo history already, as one
+;; step, marked until you answer it: the new text has the proposal face, the
+;; old text shows struck through below it. Accepting drops the marks (one
+;; undo then takes the change back); rejecting puts the old text back.
+
+(define (propose path old new)
+  "Replace OLD, which must occur once in file PATH, with NEW as a proposal.
+PATH is opened behind your buffers if needed. Returns the proposal's
+number, or a string saying why not."
+  (await 'propose path old new))
+
+(define (answer-proposal accept?)
+  "Accept (ACCEPT? #t) or reject the proposal at or after the cursor.
+Returns (path old proposed now accepted?), NOW being the text it held
+(you may have changed it), or #f when there is none."
+  (await 'answer-proposal accept?))
+
+(define (proposal-here?)
+  "Whether the cursor is in a proposal."
+  (%query '(proposal-here)))
+
+(define (set-agent-cursor! path . pos)
+  "Show the agent's cursor at char POS (default 0) of PATH's open buffer,
+or nowhere with #f."
+  (%request (if path (list 'agent-cursor path (if (pair? pos) (car pos) 0)) '(agent-cursor #f))))
 
 ;;; ----- dialogs ------------------------------------------------------------
 

@@ -12,9 +12,10 @@ use gpui::{
     Font, FontStyle, FontWeight, Hsla, Pixels, ShapedLine, SharedString, StrikethroughStyle, TextRun, UnderlineStyle,
     WindowTextSystem, font, px, rgba,
 };
+use hubert_core::Buffer;
 use hubert_core::style::{Face, FaceSize, Faces, Rgba, Slant, StyleLayer};
 
-use crate::layout::{Block, Display, DisplayKind, LineStyle, Metrics, Shaped, StyleId, TextShaper};
+use crate::layout::{Block, Display, DisplayKind, LineStyle, Metrics, Note, Shaped, StyleId, TextShaper};
 use crate::markup::{Action, Regions, Rules};
 use crate::objects::{ObjectKey, ObjectState, ObjectStore};
 
@@ -317,18 +318,45 @@ pub struct GpuiShaper<'a> {
     pub faces: &'a Faces,
     pub tab_width: f32,
     pub markup: Option<MarkupContext<'a>>,
+    /// The old text of each proposal, by the char its line is shown
+    /// below (sorted).
+    notes: Vec<(usize, String)>,
 }
 
 impl<'a> GpuiShaper<'a> {
     pub fn new(
         text_system: &'a WindowTextSystem,
         table: &'a mut StyleTable,
-        styles: &'a StyleLayer,
+        buffer: &'a Buffer,
         faces: &'a Faces,
         tab_width: f32,
     ) -> Self {
         table.sync(faces);
-        Self { text_system, table, styles, faces, tab_width, markup: None }
+        // Below the proposal's last line (a proposal ending in a line
+        // break ends on the line before).
+        let notes = buffer
+            .proposals()
+            .iter()
+            .filter(|p| !p.old.is_empty())
+            .map(|p| (if p.end > p.start { p.end - 1 } else { p.start }, p.old.clone()))
+            .collect();
+        Self { text_system, table, styles: &buffer.styles, faces, tab_width, markup: None, notes }
+    }
+
+    /// The notes below the line of chars `start..=end`.
+    fn notes_in(&mut self, start: usize, end: usize) -> Vec<Note> {
+        let Some(id) = self.faces.id("proposal.old") else { return Vec::new() };
+        let face = self.faces.default_face().merged(self.faces.get(id));
+        let style = self.table.intern(&face, self.faces);
+        let mut out = Vec::new();
+        for (_, old) in self.notes.iter().filter(|(at, _)| (start..=end).contains(at)) {
+            let old = old.strip_suffix('\n').unwrap_or(old);
+            for l in old.split('\n') {
+                let text = l.trim_end_matches('\r').replace('\t', "    ");
+                out.push(Note { text, style });
+            }
+        }
+        out
     }
 }
 
@@ -441,6 +469,16 @@ impl TextShaper for GpuiShaper<'_> {
                 style.displays = displays;
                 style.blocks = blocks;
                 style.collapse = collapse;
+            }
+        }
+        if !self.notes.is_empty() {
+            let notes = self.notes_in(char_start, char_start + text.chars().count());
+            if !notes.is_empty() {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                style.key.hash(&mut h);
+                notes.hash(&mut h);
+                style.key = h.finish() | 1;
+                style.notes = notes;
             }
         }
         style
