@@ -106,12 +106,13 @@ answer when the command is 'ask."
   (%query (list 'buffer-text path)))
 
 (define (agent-path who path)
-  ;; PATH made absolute; ~/pass is not there for the agent.
+  ;; PATH made absolute; ~/pass and guarded paths are not there for the
+  ;; agent.
   (let* ((p (expand-home path))
          (p (if (and (> (string-length p) 0) (char=? (string-ref p 0) #\/))
                 p
                 (string-append (current-directory*) "/" p))))
-    (when (secret-path? p)
+    (when (agent-blocked-path? p)
       (error who "not available" path))
     p))
 

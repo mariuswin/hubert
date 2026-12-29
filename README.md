@@ -85,6 +85,10 @@ Unsaved text survives a crash: modified buffers are copied every 5 seconds
 to `~/.local/state/hubert/recover/`, and after a crash the next start says
 so; `recover-files` opens that folder.
 
+Files that other programs change (git checkout, jj, a build, an agent)
+are read again within a second when their buffer has no unsaved changes;
+otherwise the status line tells you, and saving overwrites the file.
+
 Without `--font`, Hubert uses the first installed family of Inter, Noto Sans,
 IBM Plex Sans, Cantarell, Source Sans 3, Ubuntu, DejaVu Sans, Liberation Sans,
 FreeSans.
@@ -176,6 +180,7 @@ The main procedures (docstrings in the sources):
 | `(confirm message [detail yes-label])`, `(ask message detail buttons)` | Dialogs over the window (wait for the answer) |
 | `(copy-files paths dir)`, `(move-files paths dir)`, `(trash-files paths)`, `(delete-files paths)`, `(rename-files pairs)`, `(create-path dir name)` | File operations on a background thread; the command waits for the result, nothing else does |
 | `(set-clipboard! text)`, `(run-detached program arg ...)` | Clipboard, start a program |
+| `(add-agent-path-guard! proc)`, `(agent-blocked-path? path)` | Keep paths from the agent (as `~/pass` always is) |
 | `(process-start id program arg ...)`, `(process-send id text)`, `(process-stop id)` | A child process that talks in lines: its output runs the `process-output` hook, its end `process-exit` |
 | `(output-buffer name [show])`, `(output-append name text)`, `(output-clear name)`, `(output-input name)`, `(output-take-input name)`, `(editor-context)` | Buffers that Scheme writes to, read-only or with room to type below (the text above is protected, output goes in above what you type); the file, cursor and selection you are looking at |
 | `(propose path old new)`, `(answer-proposal accept?)`, `(proposal-here?)`, `(set-agent-cursor! path [pos])` | Proposed edits: in the text and the undo history at once, as one step, marked (face `proposal`, the old text below in `proposal.old`) until you answer; accepting drops the marks, so one undo takes the change back; rejecting puts the old text back. Commands `accept-proposal`, `reject-proposal`, `next-proposal`. The agent's cursor shows where it reads or writes, in its own colour (`agent-cursor`) |

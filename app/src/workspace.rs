@@ -243,6 +243,11 @@ pub struct Workspace {
     projects: std::cell::RefCell<HashMap<PathBuf, Option<String>>>,
     /// Copies of the modified buffers, for after a crash.
     recovery: crate::recover::Recovery,
+    /// The file each buffer's text was last read from or written to, as
+    /// (modified time, length), to notice changes made by other programs.
+    disk: HashMap<gpui::EntityId, DiskStamp>,
+    /// Buffers being written now, which `check_disk` leaves alone.
+    saving: HashSet<gpui::EntityId>,
     link: Link,
     keys: Keys,
     /// Child processes Scheme talks to (the agent's harness).
@@ -292,6 +297,8 @@ impl Workspace {
             close_window_with: None,
             projects: Default::default(),
             recovery: Default::default(),
+            disk: HashMap::new(),
+            saving: HashSet::new(),
             link,
             keys: Keys::default(),
             processes: Default::default(),
@@ -315,15 +322,71 @@ impl Workspace {
             }
         }
         cx.spawn(async move |this, cx| {
+            let mut ticks = 0u32;
             loop {
-                cx.background_executor().timer(crate::recover::EVERY).await;
-                if this.update(cx, |ws, cx| ws.save_recovery(cx)).is_err() {
+                cx.background_executor().timer(DISK_CHECK).await;
+                ticks += 1;
+                let recover = ticks.is_multiple_of(RECOVER_TICKS);
+                let alive = this.update(cx, |ws, cx| {
+                    ws.check_disk(cx);
+                    if recover {
+                        ws.save_recovery(cx);
+                    }
+                });
+                if alive.is_err() {
                     break;
                 }
             }
         })
         .detach();
         ws
+    }
+
+    /// Reloads buffers whose file another program changed (git, jj, an
+    /// agent): an unmodified buffer takes the new text and keeps its cursor
+    /// line and scroll; a modified one keeps yours, and the status line
+    /// says the file changed (saving overwrites it).
+    fn check_disk(&mut self, cx: &mut Context<Self>) {
+        for e in self.all_editors() {
+            if self.saving.contains(&e.entity_id()) {
+                continue;
+            }
+            let Some(path) = e.read(cx).buffer.path().map(Path::to_path_buf) else { continue };
+            let Some(now) = disk_stamp(&path) else { continue };
+            match self.disk.get(&e.entity_id()) {
+                None => {
+                    self.disk.insert(e.entity_id(), now);
+                    continue;
+                }
+                Some(seen) if *seen == now => continue,
+                Some(_) => {}
+            }
+            self.disk.insert(e.entity_id(), now);
+            if e.read(cx).buffer.is_modified() {
+                self.set_message(format!("{} changed on disk; saving overwrites that", sources::abbreviate(&path)), cx);
+                continue;
+            }
+            let Ok(text) = io::load(&path) else { continue };
+            e.update(cx, |e, cx| {
+                let (line, col) = e.buffer.cursor_line_col();
+                let scroll = e.view.scroll.clone();
+                let mut b = Buffer::from_loaded(text, Some(path.clone()));
+                let t = b.text();
+                let line = line.min(t.len_lines().saturating_sub(1));
+                let start = t.line_to_char(line);
+                let len = t.line(line).len_chars();
+                b.set_selection(Selection::point(start + col.min(len)));
+                e.set_buffer(b, cx);
+                e.view.scroll = scroll;
+            });
+        }
+    }
+
+    /// Notes the file of a buffer as written by Hubert.
+    fn note_disk(&mut self, e: &Entity<Editor>, cx: &App) {
+        if let Some(stamp) = e.read(cx).buffer.path().and_then(disk_stamp) {
+            self.disk.insert(e.entity_id(), stamp);
+        }
     }
 
     /// Copies the modified buffers for after a crash (see `recover.rs`).
@@ -353,6 +416,7 @@ impl Workspace {
             e.set_buffer(buffer, cx);
             e
         });
+        self.note_disk(&e, cx);
         let rule = self.auto_fill.clone();
         let markup = self.markup_for(&e, cx);
         let objects = self.objects.clone();
@@ -2211,6 +2275,7 @@ impl Workspace {
 
     fn save_to(&mut self, editor: Entity<Editor>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let (text, bom, revision) = editor.update(cx, |e, _| e.buffer.begin_save());
+        self.saving.insert(editor.entity_id());
         let write = cx.background_spawn({
             let path = path.clone();
             async move { io::save_atomic(&path, &text, bom) }
@@ -2218,20 +2283,35 @@ impl Workspace {
         self.set_message(format!("Saving {}…", sources::abbreviate(&path)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = write.await;
-            this.update_in(cx, |ws, _, cx| match result {
-                Ok(()) => {
-                    editor.update(cx, |e, cx| {
-                        e.buffer.mark_saved(revision, path.clone());
-                        cx.notify();
-                    });
-                    ws.recent.add(&path);
-                    ws.set_message(format!("Saved {}", sources::abbreviate(&path)), cx);
-                }
-                Err(e) => ws.set_message(format!("Cannot save {}: {e}", path.display()), cx),
+            this.update_in(cx, |ws, _, cx| {
+                ws.saving.remove(&editor.entity_id());
+                ws.after_save(result, editor, path, revision, cx)
             })
             .ok();
         })
         .detach();
+    }
+
+    fn after_save(
+        &mut self,
+        result: std::io::Result<()>,
+        editor: Entity<Editor>,
+        path: PathBuf,
+        revision: usize,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                editor.update(cx, |e, cx| {
+                    e.buffer.mark_saved(revision, path.clone());
+                    cx.notify();
+                });
+                self.note_disk(&editor, cx);
+                self.recent.add(&path);
+                self.set_message(format!("Saved {}", sources::abbreviate(&path)), cx);
+            }
+            Err(e) => self.set_message(format!("Cannot save {}: {e}", path.display()), cx),
+        }
     }
 
     /// Closes this window (asking about its unsaved changes); Hubert ends
@@ -2555,4 +2635,17 @@ impl Render for Workspace {
                 )
             })
     }
+}
+
+/// How often buffers are checked against their files.
+const DISK_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
+/// Every this many checks, modified buffers are copied for recovery.
+const RECOVER_TICKS: u32 = (crate::recover::EVERY.as_millis() / DISK_CHECK.as_millis()) as u32;
+
+/// A file as last seen: modified time and length.
+type DiskStamp = (std::time::SystemTime, u64);
+
+fn disk_stamp(path: &Path) -> Option<DiskStamp> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }

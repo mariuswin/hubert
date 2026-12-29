@@ -63,6 +63,23 @@ its things), #:fields (a procedure from a path to an alist of fields),
   (let ((real (or (false-if-exception (canonicalize-path path)) path)))
     (or (under? path (pass-folder)) (under? real (pass-folder)))))
 
+(define *agent-path-guards* '())
+
+(define (add-agent-path-guard! proc)
+  "Keep paths from the agent: PROC gets an absolute path and returns true
+for one the agent may not read, propose edits in or find with q (as
+~/pass always is). Schemer adds one for private folders."
+  (set! *agent-path-guards* (cons proc *agent-path-guards*)))
+
+(define (agent-blocked-path? path)
+  "Whether the agent may not see PATH: in ~/pass, or refused by a guard
+from add-agent-path-guard!."
+  (or (secret-path? path)
+      (let ((real (or (false-if-exception (canonicalize-path path)) path)))
+        (let loop ((gs *agent-path-guards*))
+          (and (pair? gs)
+               (or ((car gs) path) ((car gs) real) (loop (cdr gs))))))))
+
 (define max-walk 20000)
 
 (define (walk-files root suffixes)
@@ -239,7 +256,7 @@ and (limit n) order and cut the result."
                  (map (lambda (k)
                         (filter-map
                          (lambda (p)
-                           (and (not (and (agent-call?) (secret-path? p)))
+                           (and (not (and (agent-call?) (agent-blocked-path? p)))
                                 (let ((r (append `((kind . ,(kind-name k)) (path . ,p)) ((kind-fields-of k) p))))
                                   (and (for-all (lambda (pred) (pred r)) preds) r))))
                          ((kind-list-paths k))))

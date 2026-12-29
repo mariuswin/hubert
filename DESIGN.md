@@ -454,6 +454,17 @@ as a whole), the picker's sizes with serif faces, hiding the scrollbar.
 Set aside on 2026-12-26: virtual folders (`git:/`, `processes:/`) and tags
 kept in file names.
 
+## Files changed by other programs
+
+git, jj, a build or an agent change files that are open. Every second
+each buffer's file is compared with its (modified time, length) from when
+Hubert last read or wrote it: an unmodified buffer takes the new text and
+keeps its cursor line, column and scroll (undo starts afresh, as after
+opening); a modified one keeps your text and the status line says the
+file changed, so saving overwrites it knowingly. A buffer being saved is
+skipped, so Hubert's own write is never mistaken for another program's.
+One `stat` per open file per second; no file watcher.
+
 ## Unsaved text after a crash
 
 Every 5 s each modified buffer is copied to
@@ -477,6 +488,9 @@ type). `editor-context` gives the file, cursor, selection and open buffers.
 A process runs in its own process group, and `process-stop` kills the
 group, so a shell's commands end with it instead of holding its output
 open. These are the pieces for the agent below and for the shell page.
+The agent's tools (`read-file`, `propose-edit`, `q` in `eval-scheme`) skip
+`~/pass` and every path a guard from `add-agent-path-guard!` refuses;
+Schemer adds one for private folders.
 
 ## The shell page
 
