@@ -96,7 +96,7 @@ pub fn init(link: Link, requests: UnboundedReceiver<Request>, defaults: Defaults
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(TICK).await;
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 if let Some(ws) = current(cx) {
                     ws.read(cx).tick();
                 }
@@ -357,7 +357,7 @@ pub fn serve(cx: &mut App) {
     }
     cx.spawn(async move |cx| {
         while let Some(how) = rx.next().await {
-            let _ = cx.update(|cx| open(how, cx));
+            cx.update(|cx| open(how, cx));
         }
     })
     .detach();

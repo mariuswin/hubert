@@ -254,6 +254,7 @@ impl Workspace {
     /// A workspace for one window. Requests from Scheme reach it through
     /// [`crate::windows`]; `settings` come from a window already open (the
     /// first one gets Scheme's).
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         theme: Arc<Theme>,
         style: EditorStyle,
@@ -922,15 +923,15 @@ impl Workspace {
         let handle = self.window;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(KEY_WAIT).await;
-            let _ =
-                cx.update_window(handle, |_, window, cx| this.update(cx, |ws, cx| ws.to_background(id, window, cx)));
+            let _ = cx
+                .update_window(handle, |_, window, cx| this.update(cx, |ws, cx| ws.move_to_background(id, window, cx)));
         })
         .detach();
     }
 
     /// The event `id` is still unfinished after [`KEY_WAIT`]: it and
     /// everything sent before it run on without holding the keys.
-    fn to_background(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn move_to_background(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.keys.waited.iter().position(|w| w.id == id) else { return };
         for w in self.keys.waited.iter_mut().take(i + 1) {
             w.background = true;
