@@ -530,7 +530,14 @@ exists, which filters out times and URLs. Its prompt uses `'free` pickers
 (entries, but the typed text may be the answer: Enter when nothing
 matches, Alt+Enter always), the `completing-read` without require-match.
 
-The agenda and the project overview are the next pages of this kind.
+`agenda.scm` is the third: Org headings with a TODO keyword from the
+`.org` files under the agenda folders (fd lists them, Scheme parses
+them), the page lines mapped back to (file line) in a vector. T and D
+rewrite the heading's keyword in the file (refused while an open buffer
+has unsaved changes); the open buffer follows through the disk check. It
+is the overview across projects too: Schemer's notebooks under `~/chats`
+each have a `tasks.org` and an `inbox.org`, so every project's open work
+and unread notes are on one page without a new mechanism.
 
 ## Kinds and q
 

@@ -368,6 +368,16 @@ programs see no terminal (no colours, no full-screen programs: those run
 in a terminal). The page is an output buffer and a buffer keymap,
 `scheme/hubert/shell.scm`, a hundred lines.
 
+### Agenda page
+
+**Alt+O T** (`agenda`) gathers the Org headings marked TODO, NEXT or
+WAITING from the `.org` files in `(option 'agenda-folders)` (`~/chats`,
+where Schemer keeps each project's `tasks.org` and `inbox.org`, `~/org`,
+`~/notes`). Tasks with a `SCHEDULED:` or `DEADLINE:` on the next line come
+first by date (`!` when overdue), then the rest by project. **Enter** opens
+the task, **T** cycles TODO → NEXT → WAITING, **D** marks it DONE (both
+edit the file; an open buffer follows), **G** reads the files again.
+
 ### Compile page
 
 **Alt+O C** (`compile`) asks for a command to run in the project (the
