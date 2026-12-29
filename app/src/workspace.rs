@@ -769,6 +769,7 @@ impl Workspace {
             out.push(entry("cursor", vec![line.into(), col.into()]));
             let text = b.text().line(line).to_string();
             out.push(entry("line-text", vec![text.trim_end_matches(['\n', '\r']).into()]));
+            out.push(entry("cursor-lines", cursor_lines(b)));
             let sel = b.selected_text();
             if !sel.is_empty() {
                 let r = b.selection().primary();
@@ -2688,4 +2689,27 @@ type DiskStamp = (std::time::SystemTime, u64);
 fn disk_stamp(path: &Path) -> Option<DiskStamp> {
     let m = std::fs::metadata(path).ok()?;
     Some((m.modified().ok()?, m.len()))
+}
+
+/// Every line a cursor or selection is on, once and in order, as
+/// `(line text)`: what a page's command acts on when several are chosen.
+fn cursor_lines(b: &hubert_core::Buffer) -> Vec<Value> {
+    let text = b.text();
+    let mut lines: Vec<usize> = Vec::new();
+    for r in b.selection().iter() {
+        let first = text.char_to_line(r.from());
+        let last = text.char_to_line(r.to());
+        // A selection ending at a line start (Ctrl+L) leaves that line out.
+        let last = if last > first && r.to() == text.line_to_char(last) { last - 1 } else { last };
+        lines.extend(first..=last);
+    }
+    lines.sort_unstable();
+    lines.dedup();
+    lines
+        .into_iter()
+        .map(|l| {
+            let t = text.line(l).to_string();
+            Value::List(vec![l.into(), t.trim_end_matches(['\n', '\r']).into()])
+        })
+        .collect()
 }

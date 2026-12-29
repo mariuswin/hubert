@@ -564,7 +564,9 @@ after this one. Ctrl+R picks from the page's history.
 ## Pages: list views from the same pieces
 
 A page is an output buffer whose lines are the view, a buffer keymap whose
-plain letters act on the cursor's line (`line-text` in `editor-context`),
+plain letters act on the cursor's line, or on every line a cursor or
+selection is on (`cursor-lines`): several cursors and selections are the
+marks, so a page needs no marking of its own,
 and `output-clear` to draw it again. No list widget: the page is text, so
 search, selection, copy and the mouse work on it as on any buffer.
 

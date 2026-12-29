@@ -581,10 +581,18 @@ to the window that started it."
 
 (define (editor-context)
   "What you are looking at: an alist with (file path-or-#f), (name n),
-(cursor line col), (line-text text) of the cursor's line, (selection text), (lines first last), (modified bool),
+(cursor line col), (line-text text) of the cursor's line, (cursor-lines (line text) ...)
+for every line a cursor or selection is on, (selection text), (lines first last), (modified bool),
 (buffers path-or-name ...); a file browser gives (folder path). Lines and
 columns are 0-based."
   (%query '(editor-context)))
+
+(define (cursor-lines)
+  "The text of every line a cursor or selection is on, in order: what a
+page's command acts on. Several cursors (Ctrl+Alt+Down) or a selection over
+lines (Ctrl+L, Shift+Down) choose several, as marks do elsewhere."
+  (let ((l (assq 'cursor-lines (or (editor-context) '()))))
+    (if l (map cadr (cdr l)) '())))
 
 ;;; ----- proposals and the agent's cursor -----------------------------------
 

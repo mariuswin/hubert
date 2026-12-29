@@ -165,19 +165,23 @@
     (if p (open-file (string-append changes-root "/" p)) (message "No file on this line"))))
 
 (define (changes-on-file command)
-  ;; Run COMMAND with the quoted file of this line appended (git only).
+  ;; Run COMMAND with the quoted files of the chosen lines appended (git
+  ;; only): the cursor's line, or every line a cursor or selection is on.
   (when (eq? changes-vcs 'git)
-    (let ((p (changes-here)))
-      (if p
-          (changes-sync! (string-append command " -- " (shell-quote p)))
-          (message "Put the cursor on a file")))))
+    (let ((paths (filter-map line-path (cursor-lines))))
+      (if (null? paths)
+          (message "Put the cursor on a file")
+          (changes-sync! (string-append command " --"
+                                        (apply string-append
+                                               (map (lambda (p) (string-append " " (shell-quote p)))
+                                                    paths))))))))
 
 (define-command (vc-stage)
-  "git: stage the file on this line."
+  "git: stage the file on this line (or on every chosen line)."
   (changes-on-file "git add"))
 
 (define-command (vc-unstage)
-  "git: unstage the file on this line."
+  "git: unstage the file on this line (or on every chosen line)."
   (changes-on-file "git restore --staged"))
 
 (define-command (vc-stage-all)
