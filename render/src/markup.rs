@@ -324,130 +324,121 @@ pub fn plain_cell(cell: &str, org: bool) -> String {
     text
 }
 
-/// What goes between two columns of a table set as text (a line is
-/// drawn through its middle).
-pub const COLUMN_GAP: &str = "   ";
-
-/// A table set as text: for each row, its lines (a rule's is empty); in
-/// chars from the left, where the lines between the columns go, and the
+/// A table laid out for drawing: for each row, its lines; for each line,
+/// its cells' text and where each starts (px from the left; a rule's one
+/// line has none). Also where the lines between the columns go, and the
 /// table's width.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableText {
-    pub rows: Vec<Vec<String>>,
+    pub rows: Vec<Vec<Vec<(f32, String)>>>,
     pub separators: Vec<f32>,
-    pub width: usize,
+    pub width: f32,
 }
 
-/// A table set as text in `room` columns of a monospace font, as a
-/// browser lays out an HTML table: columns as wide as their cells when
-/// that fits, else each keeps its longest word and the rest of the room
-/// goes to the columns that want more, and cells wrap at spaces within
-/// their column.
-pub fn lay_out_table(table: &Table, room: usize) -> TableText {
+/// Lays out a table in `room` px, as a browser lays out an HTML table:
+/// columns as wide as their cells when that fits, else each keeps its
+/// longest word and the rest of the room goes to the columns that want
+/// more, in proportion; cells wrap at spaces within their column. `gap`
+/// is the space between two columns; `measure` gives the width of a text
+/// in the body font, or the header's when its flag is set.
+pub fn lay_out_table(table: &Table, room: f32, gap: f32, measure: &mut dyn FnMut(&str, bool) -> f32) -> TableText {
     let columns = table.align.len().max(1);
     let cells: Vec<Vec<String>> =
         table.rows.iter().map(|r| r.iter().map(|c| plain_cell(c, table.org)).collect()).collect();
-    let width = |s: &str| s.chars().count();
-    let mut natural = vec![1usize; columns];
-    let mut least = vec![1usize; columns];
-    for row in &cells {
+    let mut natural = vec![0.0f32; columns];
+    let mut least = vec![0.0f32; columns];
+    for (r, row) in cells.iter().enumerate() {
+        let header = r < table.header;
         for (c, cell) in row.iter().enumerate().take(columns) {
-            natural[c] = natural[c].max(width(cell));
-            least[c] = least[c].max(cell.split_whitespace().map(width).max().unwrap_or(0));
+            natural[c] = natural[c].max(measure(cell, header));
+            for word in cell.split_whitespace() {
+                least[c] = least[c].max(measure(word, header));
+            }
         }
     }
-    let gap = width(COLUMN_GAP);
-    let avail = room.saturating_sub(gap * (columns - 1)).max(columns);
-    let widths: Vec<usize> = if natural.iter().sum::<usize>() <= avail {
+    let avail = (room - gap * (columns - 1) as f32).max(columns as f32);
+    let sum = |v: &[f32]| v.iter().sum::<f32>();
+    let widths: Vec<f32> = if sum(&natural) <= avail {
         natural.clone()
-    } else if least.iter().sum::<usize>() >= avail {
+    } else if sum(&least) >= avail {
         // Not even the longest words fit: share the room by them, and
         // break the words.
-        let total: usize = least.iter().sum();
-        let mut w: Vec<usize> = least.iter().map(|&l| (l * avail / total).max(1)).collect();
-        let mut left = avail.saturating_sub(w.iter().sum());
-        for x in w.iter_mut() {
-            if left == 0 {
-                break;
-            }
-            *x += 1;
-            left -= 1;
-        }
-        w
+        let total = sum(&least).max(1.0);
+        least.iter().map(|l| l * avail / total).collect()
     } else {
-        let extra = avail - least.iter().sum::<usize>();
-        let want: Vec<usize> = natural.iter().zip(&least).map(|(n, l)| n - l).collect();
-        let total: usize = want.iter().sum();
-        let mut w: Vec<usize> = least.iter().zip(&want).map(|(l, x)| l + x * extra / total.max(1)).collect();
-        let mut left = avail.saturating_sub(w.iter().sum());
-        // What the rounding left over goes to the columns still short.
-        for c in 0..columns {
-            if left > 0 && w[c] < natural[c] {
-                w[c] += 1;
-                left -= 1;
-            }
-        }
-        w
+        let extra = avail - sum(&least);
+        let want: Vec<f32> = natural.iter().zip(&least).map(|(n, l)| n - l).collect();
+        let total = sum(&want).max(1.0);
+        least.iter().zip(&want).map(|(l, w)| l + w * extra / total).collect()
     };
-    let mut separators = Vec::new();
-    let mut x = 0;
-    for w in &widths[..columns - 1] {
-        x += w;
-        separators.push(x as f32 + gap as f32 / 2.0);
-        x += gap;
+    let mut starts = Vec::with_capacity(columns);
+    let mut x = 0.0;
+    for w in &widths {
+        starts.push(x);
+        x += w + gap;
     }
-    let total = widths.iter().sum::<usize>() + gap * (columns - 1);
+    let separators = starts[1..].iter().map(|s| s - gap / 2.0).collect();
+    let width = x - gap;
     let rows = cells
         .iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(r, row)| {
             if row.is_empty() {
-                return vec![String::new()];
+                return vec![Vec::new()];
             }
-            let wrapped: Vec<Vec<String>> =
-                (0..columns).map(|c| wrap_cell(row.get(c).map_or("", String::as_str), widths[c])).collect();
+            let header = r < table.header;
+            let wrapped: Vec<Vec<String>> = (0..columns)
+                .map(|c| wrap_cell(row.get(c).map_or("", String::as_str), widths[c], &mut |t| measure(t, header)))
+                .collect();
             let lines = wrapped.iter().map(Vec::len).max().unwrap_or(1).max(1);
             (0..lines)
                 .map(|i| {
-                    let parts: Vec<String> = (0..columns)
-                        .map(|c| {
-                            let text = wrapped[c].get(i).map_or("", String::as_str);
-                            let pad = widths[c].saturating_sub(width(text));
-                            match table.align.get(c) {
-                                Some('r') => format!("{}{text}", " ".repeat(pad)),
-                                Some('c') => format!("{}{text}{}", " ".repeat(pad / 2), " ".repeat(pad - pad / 2)),
-                                _ => format!("{text}{}", " ".repeat(pad)),
-                            }
+                    (0..columns)
+                        .filter_map(|c| {
+                            let text = wrapped[c].get(i).filter(|t| !t.is_empty())?;
+                            let room = (widths[c] - measure(text, header)).max(0.0);
+                            let x = match table.align.get(c) {
+                                Some('r') => starts[c] + room,
+                                Some('c') => starts[c] + room / 2.0,
+                                _ => starts[c],
+                            };
+                            Some((x, text.clone()))
                         })
-                        .collect();
-                    parts.join(COLUMN_GAP).trim_end().to_string()
+                        .collect()
                 })
                 .collect()
         })
         .collect();
-    TableText { rows, separators, width: total }
+    TableText { rows, separators, width }
 }
 
-/// A cell's text in lines of at most `width` chars, broken at spaces (and
-/// inside words longer than that).
-fn wrap_cell(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
+/// A cell's text in lines at most `width` px wide, broken at spaces (and
+/// inside words wider than that).
+fn wrap_cell(text: &str, width: f32, measure: &mut dyn FnMut(&str) -> f32) -> Vec<String> {
+    // Half a pixel of slack: a column as wide as its text fits it.
+    let fits = |w: f32| w <= width + 0.5;
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {
-        let mut word: Vec<char> = word.chars().collect();
-        let used = line.chars().count();
-        if used > 0 && used + 1 + word.len() <= width {
-            line.push(' ');
-            line.extend(&word);
+        let joined = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+        if fits(measure(&joined)) {
+            line = joined;
             continue;
         }
-        if used > 0 {
+        if !line.is_empty() {
             lines.push(std::mem::take(&mut line));
         }
-        while word.len() > width {
-            lines.push(word.drain(..width).collect());
+        // A word too wide for the column breaks between chars.
+        let mut piece = String::new();
+        for c in word.chars() {
+            piece.push(c);
+            if piece.chars().count() > 1 && !fits(measure(&piece)) {
+                piece.pop();
+                lines.push(std::mem::take(&mut piece));
+                piece.push(c);
+            }
         }
-        line.extend(&word);
+        line = piece;
     }
     if !line.is_empty() || lines.is_empty() {
         lines.push(line);
@@ -663,36 +654,57 @@ mod tests {
         assert_eq!(plain_cell("a/b/c and 2*3*4", true), "a/b/c and 2*3*4");
     }
 
+    /// Width by chars, 1 px each, as a monospace font would measure.
+    fn chars(t: &str, _: bool) -> f32 {
+        t.chars().count() as f32
+    }
+
     #[test]
     fn a_table_that_fits_keeps_its_natural_widths() {
         let t = md_table("| Name | Count |\n|:-----|------:|\n| `tea` | 3 |\n| cake | 12 |\n");
-        let TableText { rows, separators, width } = lay_out_table(&t, 80);
+        let TableText { rows, separators, width } = lay_out_table(&t, 80.0, 3.0, &mut chars);
+        let s = |x: f32, t: &str| (x, t.to_string());
         assert_eq!(rows.len(), 4);
-        assert_eq!(rows[0], vec!["Name   Count"]);
-        assert_eq!(rows[1], vec![""]);
-        assert_eq!(rows[2], vec!["tea        3"]);
-        assert_eq!(rows[3], vec!["cake      12"]);
-        assert_eq!((separators, width), (vec![5.5], 12));
+        assert_eq!(rows[0], vec![vec![s(0.0, "Name"), s(7.0, "Count")]]);
+        assert_eq!(rows[1], vec![vec![]], "the rule");
+        assert_eq!(rows[2], vec![vec![s(0.0, "tea"), s(11.0, "3")]], "numbers to the right");
+        assert_eq!(rows[3], vec![vec![s(0.0, "cake"), s(10.0, "12")]]);
+        assert_eq!((separators, width), (vec![5.5], 12.0));
+    }
+
+    #[test]
+    fn the_header_is_measured_in_its_own_font() {
+        let t = md_table("| Name | Count |\n|---|---|\n| a | b |\n");
+        let mut bold = |t: &str, header: bool| t.chars().count() as f32 * if header { 2.0 } else { 1.0 };
+        let text = lay_out_table(&t, 80.0, 3.0, &mut bold);
+        assert_eq!(text.separators, vec![9.5], "after the bold Name");
     }
 
     #[test]
     fn a_wide_table_wraps_its_cells_within_the_room() {
         let long = "words ".repeat(30);
         let t = md_table(&format!("| Key | Text |\n|---|---|\n| a | {long} |\n"));
-        let rows = lay_out_table(&t, 40).rows;
-        assert!(rows[2].len() > 1, "the long cell wraps: {rows:?}");
-        for line in rows.iter().flatten() {
-            assert!(line.chars().count() <= 40, "{line:?}");
+        let text = lay_out_table(&t, 40.0, 3.0, &mut chars);
+        assert!(text.rows[2].len() > 1, "the long cell wraps: {:?}", text.rows);
+        assert!(text.width <= 40.0);
+        for line in text.rows.iter().flatten() {
+            for (x, t) in line {
+                assert!(x + t.chars().count() as f32 <= 40.5, "{line:?}");
+            }
         }
-        // The short column stays as wide as its header.
-        assert!(rows[2].iter().all(|l| l.starts_with("a     ") || l.starts_with("      ")), "{rows:?}");
+        // The short column stays as wide as its header; the text column
+        // starts after it.
+        assert_eq!(text.separators, vec![4.5]);
     }
 
     #[test]
     fn words_longer_than_the_room_break() {
         let t = md_table(&format!("| A | B |\n|---|---|\n| {} | {} |\n", "x".repeat(50), "y".repeat(50)));
-        for line in lay_out_table(&t, 30).rows.iter().flatten() {
-            assert!(line.chars().count() <= 30, "{line:?}");
+        let text = lay_out_table(&t, 30.0, 3.0, &mut chars);
+        for line in text.rows.iter().flatten() {
+            for (x, t) in line {
+                assert!(x + t.chars().count() as f32 <= 30.5, "{line:?}");
+            }
         }
     }
 

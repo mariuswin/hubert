@@ -232,8 +232,8 @@ LaTeX). They use Typst's New Computer Modern Math in the text colour; one
 that does not compile shows its source.
 
 Tables, Markdown (with its `|---|` row) and Org, are set as text within
-the measure, like an HTML table: the pipes and dashes become joined lines,
-the cells are in the code font with their markup hidden, columns align as
+the measure, like an HTML table in a paper: the pipes and dashes become
+joined lines, the cells are in the text font with their markup hidden, columns align as
 the `:--:` row says (in Org, columns of numbers to the right), and a cell
 too long for its column wraps inside it. With the cursor in a table its
 source shows, unwrapped and kept aligned as in Emacs's org-mode: moving

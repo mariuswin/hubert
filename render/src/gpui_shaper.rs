@@ -244,6 +244,8 @@ pub struct StyleTable {
     /// Row height as a multiple of the font size.
     pub line_height: f32,
     generation: u64,
+    /// Rendered tables laid out, by their table, room and styles.
+    pub tables: HashMap<u64, std::sync::Arc<crate::markup::TableText>>,
 }
 
 impl StyleTable {
@@ -255,6 +257,7 @@ impl StyleTable {
             metrics: Vec::new(),
             line_height,
             generation: u64::MAX,
+            tables: HashMap::new(),
         }
     }
 
@@ -265,6 +268,7 @@ impl StyleTable {
             self.faces.clear();
             self.by_face.clear();
             self.metrics.clear();
+            self.tables.clear();
             self.generation = faces.generation();
             let d = faces.default_face().clone();
             self.intern(&d, faces);
@@ -325,8 +329,6 @@ pub struct GpuiShaper<'a> {
     /// The old text of each proposal, by the char its line is shown
     /// below (sorted).
     notes: Vec<(usize, String)>,
-    /// Tables set as text so far, by their index in the regions.
-    tables: HashMap<usize, (crate::markup::TableText, f32)>,
 }
 
 impl<'a> GpuiShaper<'a> {
@@ -346,16 +348,7 @@ impl<'a> GpuiShaper<'a> {
             .filter(|p| !p.old.is_empty())
             .map(|p| (if p.end > p.start { p.end - 1 } else { p.start }, p.old.clone()))
             .collect();
-        Self {
-            text_system,
-            table,
-            styles: &buffer.styles,
-            faces,
-            tab_width,
-            markup: None,
-            notes,
-            tables: HashMap::new(),
-        }
+        Self { text_system, table, styles: &buffer.styles, faces, tab_width, markup: None, notes }
     }
 
     /// The notes below the line of chars `start..=end`.
@@ -368,7 +361,7 @@ impl<'a> GpuiShaper<'a> {
             let old = old.strip_suffix('\n').unwrap_or(old);
             for l in old.split('\n') {
                 let text = l.trim_end_matches('\r').replace('\t', "    ");
-                out.push(Note { text, style });
+                out.push(Note::line(text, style));
             }
         }
         out
@@ -456,8 +449,7 @@ impl TextShaper for GpuiShaper<'_> {
                 }
                 runs.last().map_or(0, |r| r.1)
             };
-            let LineMarkup { mut displays, blocks, collapse, faces, table, unwrapped } =
-                m.line(char_start, text, style_at);
+            let LineMarkup { displays, blocks, collapse, faces, table, unwrapped } = m.line(char_start, text, style_at);
             if !faces.is_empty() {
                 style.runs = self.lay_faces(&style.runs, &faces);
                 let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -466,23 +458,18 @@ impl TextShaper for GpuiShaper<'_> {
                 style.key = h.finish() | 1;
             }
             style.unwrapped = unwrapped;
+            let mut collapse = collapse;
             if let Some((i, row)) = table {
-                let (lines, id, strokes) = self.table_row(i, row);
-                if let Some((first, rest)) = lines.split_first() {
-                    // An empty text would not show: a rule row is a space.
-                    let first = if first.is_empty() { " ".to_string() } else { first.clone() };
-                    displays.push(Display {
-                        start: 0,
-                        end: text.len(),
-                        kind: DisplayKind::Text { text: first, style: id },
-                    });
-                    style.notes = rest.iter().map(|t| Note { text: t.clone(), style: id }).collect();
-                    let mut h = std::collections::hash_map::DefaultHasher::new();
-                    style.notes.hash(&mut h);
-                    format!("{strokes:?}").hash(&mut h);
-                    style.key ^= h.finish().rotate_left(7) | 1;
-                    style.strokes = strokes;
-                }
+                // The row's source line takes no height; its lines are
+                // notes, a cell each at its column's x.
+                let (notes, strokes) = self.table_row(i, row);
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                notes.hash(&mut h);
+                format!("{strokes:?}").hash(&mut h);
+                style.key ^= h.finish().rotate_left(7) | 1;
+                style.notes = notes;
+                style.strokes = strokes;
+                collapse = true;
             }
             if !displays.is_empty() || !blocks.is_empty() || collapse {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -522,36 +509,58 @@ impl TextShaper for GpuiShaper<'_> {
 }
 
 impl GpuiShaper<'_> {
-    /// The lines of row `row` of table `i` set as text in the table face
-    /// (a monospace font, so the columns line up), that face's style (a
-    /// header row in bold) and the row's borders. Each table is laid out
-    /// once per shaper.
-    fn table_row(&mut self, i: usize, row: usize) -> (Vec<String>, StyleId, Vec<Stroke>) {
-        let Some(m) = &self.markup else { return (Vec::new(), 0, Vec::new()) };
+    /// Row `row` of table `i` as notes, a cell each at its column's x in
+    /// the text font (a header row in bold), and the row's borders. A
+    /// table's layout is kept in the style table, so it is measured again
+    /// only when the table, the room or the faces change.
+    fn table_row(&mut self, i: usize, row: usize) -> (Vec<Note>, Vec<Stroke>) {
+        let Some(m) = &self.markup else { return (Vec::new(), Vec::new()) };
         let (regions, measure) = (m.regions, m.measure);
         let table = &regions.tables[i].table;
-        let header = row < table.header;
-        let mut face = self.faces.default_face().clone();
-        for name in ["markup.table"].into_iter().chain(header.then_some("markup.bold")) {
-            if let Some(id) = self.faces.id(name) {
-                face = face.merged(self.faces.get(id));
+        let body = self.faces.default_face().clone();
+        let mut bold = body.clone();
+        if let Some(id) = self.faces.id("markup.bold") {
+            bold = bold.merged(self.faces.get(id));
+        }
+        let (body_id, bold_id) = (self.table.intern(&body, self.faces), self.table.intern(&bold, self.faces));
+        let gap = (f32::from(self.table.get(body_id).size) * 1.2).round();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (table, measure.to_bits(), body_id, bold_id).hash(&mut h);
+        let key = h.finish();
+        let text = match self.table.tables.get(&key) {
+            Some(t) => t.clone(),
+            None => {
+                let mut measure_text = |t: &str, header: bool| {
+                    if t.is_empty() {
+                        return 0.0;
+                    }
+                    self.shape(t, &[(t.len(), if header { bold_id } else { body_id })]).width
+                };
+                let t = std::sync::Arc::new(crate::markup::lay_out_table(table, measure, gap, &mut measure_text));
+                if self.table.tables.len() > 64 {
+                    self.table.tables.clear();
+                }
+                self.table.tables.insert(key, t.clone());
+                t
+            }
+        };
+        let style = if row < table.header { bold_id } else { body_id };
+        let mut notes = Vec::new();
+        for line in text.rows.get(row).map_or(&[][..], Vec::as_slice) {
+            if line.is_empty() {
+                notes.push(Note::line(String::new(), style));
+            }
+            for (j, (x, cell)) in line.iter().enumerate() {
+                notes.push(Note { text: cell.clone(), style, x: x.round() as u32, joins: j > 0 });
             }
         }
-        let id = self.table.intern(&face, self.faces);
-        if !self.tables.contains_key(&i) {
-            let sample = "0".repeat(10);
-            let advance = (self.shape(&sample, &[(sample.len(), id)]).width / 10.0).max(1.0);
-            let room = (measure / advance).floor().max(8.0) as usize;
-            self.tables.insert(i, (crate::markup::lay_out_table(table, room), advance));
-        }
-        let (text, advance) = &self.tables[&i];
         let color = self.faces.default_face().foreground.map_or(0x000000ff, |c| c.0);
         let mut strokes: Vec<Stroke> =
-            text.separators.iter().map(|&x| Stroke::Vertical { x: (x * advance).round(), color }).collect();
+            text.separators.iter().map(|&x| Stroke::Vertical { x: x.round(), color }).collect();
         if table.rows.get(row).is_some_and(Vec::is_empty) {
-            strokes.push(Stroke::Horizontal { x: 0.0, width: text.width as f32 * advance, color });
+            strokes.push(Stroke::Horizontal { x: 0.0, width: text.width, color });
         }
-        (text.rows.get(row).cloned().unwrap_or_default(), id, strokes)
+        (notes, strokes)
     }
 
     /// Runs with named faces laid over byte ranges.

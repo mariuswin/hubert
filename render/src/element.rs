@@ -285,7 +285,7 @@ impl Element for EditorElement {
                     }
                 }
                 for n in &layout.notes {
-                    let origin = point(p.text_origin.x, p.text_origin.y + px(*y + n.top));
+                    let origin = point(p.text_origin.x + px(n.x), p.text_origin.y + px(*y + n.top));
                     let h = n.line.ascent + n.line.descent;
                     let _ = n.line.paint(origin, h, TextAlign::Left, None, window, cx);
                 }
@@ -296,7 +296,7 @@ impl Element for EditorElement {
                             (point(p.text_origin.x + px(x), top), size(px(1.0), px(height)), color)
                         }
                         Stroke::Horizontal { x, width, color } => {
-                            let mid = (layout.rows.first().map_or(height, |r| r.height) / 2.0).round();
+                            let mid = (height / 2.0).round();
                             (point(p.text_origin.x + px(x), top + px(mid)), size(px(width), px(1.0)), color)
                         }
                     };

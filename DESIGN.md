@@ -173,18 +173,20 @@ come from one scan of the buffer per version, only for files with rendered
 markup. The lines with a cursor show their source.
 
 Everything stays within the text column, as on a page. **Tables** are
-set as text, not as pictures: in the code font, so columns line up, the
-header in bold, and lines between the columns and for Markdown's
-delimiter row and Org's `|---+---|`. The lines are strokes of the line
-layout (`Stroke`) painted over the whole height of each line, so those
-of rows one under the other join, as `│` glyphs with line spacing between
-them would not; and the cells' markup gone (links
-show their text, code and emphasis lose their markers). Their layout is
-an HTML table's: every column as wide as its widest cell when that fits;
-else each keeps its longest word and the room left goes to the columns
-that want more, in proportion, and cells wrap at spaces within their
-column (`lay_out_table`). A row's first line replaces its source line;
-the lines a wrapped row needs more are notes below it. With the cursor in
+set as text, not as pictures, in the text font: each cell's text is
+measured in pixels (the header's in bold), and their layout is an HTML
+table's: every column as wide as its widest cell when that fits; else
+each keeps its longest word and the room left goes to the columns that
+want more, in proportion, and cells wrap within their column by pixel
+width as the text does (`lay_out_table`, cached in the style table until
+the table, the measure or the faces change). The cells' markup goes
+(links show their text, code and emphasis lose their markers). A row's
+source line takes no height; its lines are notes, positioned text pieces
+below the line that may share a row, one per cell at its column's x. The
+lines between the columns and for Markdown's delimiter row and Org's
+`|---+---|` are strokes of the line layout (`Stroke`) painted over the
+whole height of each line, so those of rows one under the other join, as
+`│` glyphs with line spacing between them would not. With the cursor in
 a table its source shows, in the code font and unwrapped (as Org
 truncates lines; wrapped, the pipes could not line up), and the source is
 kept aligned as Emacs's org-mode does: when the cursor comes into a table

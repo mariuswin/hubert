@@ -67,12 +67,23 @@ pub struct Block {
 }
 
 /// A line of text shown below a line that is not in the buffer (the old
-/// text of a proposal). No cursor goes into it.
+/// text of a proposal, a rendered table's row). No cursor goes into it.
 #[derive(Debug, Clone, PartialEq, Hash)]
 pub struct Note {
     /// No tab and no line break.
     pub text: String,
     pub style: StyleId,
+    /// Where it starts, in whole px from the text's left edge.
+    pub x: u32,
+    /// It sits on the row of the note before (a table's next cell).
+    pub joins: bool,
+}
+
+impl Note {
+    /// A note on a row of its own at the left edge.
+    pub fn line(text: String, style: StyleId) -> Self {
+        Self { text, style, x: 0, joins: false }
+    }
 }
 
 /// A note laid out below the rows: `top` is the top of its glyphs relative
@@ -80,6 +91,7 @@ pub struct Note {
 #[derive(Debug, Clone)]
 pub struct PlacedNote<L> {
     pub top: f32,
+    pub x: f32,
     pub line: L,
 }
 
@@ -107,7 +119,7 @@ pub struct LineStyle {
 /// A line drawn over a text line, x in px from the text's left edge, in
 /// a colour (RGBA). A vertical one runs the line's whole height, so those
 /// of lines one under the other join; a horizontal one runs through the
-/// middle of its first row.
+/// middle of the line.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stroke {
     Vertical { x: f32, color: u32 },
@@ -465,17 +477,24 @@ impl<L: Clone> LineLayout<L> {
         layout
     }
 
-    /// Puts notes below the rows, one row each.
+    /// Puts notes below the rows, one row each unless they join the row
+    /// before.
     fn place_notes<S: TextShaper<Line = L>>(&mut self, notes: &[Note], shaper: &mut S) {
-        for n in notes {
+        let mut row_h = 0.0f32;
+        for (i, n) in notes.iter().enumerate() {
             let text = if n.text.is_empty() { " " } else { n.text.as_str() };
             let shaped = shaper.shape(text, &[(text.len(), n.style)]);
             let m = shaper.metrics(n.style);
             let h = m.row_height.max(m.ascent + m.descent).round();
+            if i > 0 && !n.joins {
+                self.height += row_h;
+                row_h = 0.0;
+            }
+            row_h = row_h.max(h);
             let top = self.height + ((h - m.ascent - m.descent) / 2.0).round();
-            self.notes.push(PlacedNote { top, line: shaped.line });
-            self.height += h;
+            self.notes.push(PlacedNote { top, x: n.x as f32, line: shaped.line });
         }
+        self.height += row_h;
     }
 
     /// Puts block objects below the rows, centred in the text width and
@@ -659,7 +678,7 @@ pub(crate) mod tests {
     fn notes_go_below_the_rows_and_add_their_height() {
         let style = LineStyle {
             runs: vec![(3, 0)],
-            notes: vec![Note { text: "old one".into(), style: 0 }, Note { text: String::new(), style: 0 }],
+            notes: vec![Note::line("old one".into(), 0), Note::line(String::new(), 0)],
             ..Default::default()
         };
         let l = LineLayout::build("new", &style, &mut FakeShaper, None);
