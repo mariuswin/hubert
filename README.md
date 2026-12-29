@@ -16,8 +16,9 @@ heights), renders Markdown and Org markup, browses folders in a text buffer
 like dired, and has the search commands of an Emacs vertico/consult setup.
 Commands and keymaps are defined in Scheme and keys match physical key
 positions. The editor side of an AI agent (commands as tools, edits as
-proposals) is built; the agent itself, self-documentation, LSP, large-file
-mode, video and modal editing come later. Linux only (Wayland and X11).
+proposals) is built; the agent itself is [Schemer](https://github.com/mariuswin/schemer).
+Self-documentation, LSP, large-file mode, video and modal editing come
+later. Linux only (Wayland and X11).
 
 ## Build and run
 

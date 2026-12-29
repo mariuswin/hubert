@@ -22,7 +22,7 @@ the code; how it got here is in the git history.
 | Large files | Memory-mapped large-file mode with a lazy line index | Planned (milestone 6) |
 | Multiple cursors | Selection sets from helix-core; every command acts on all selections | Selections done; commands to add cursors planned |
 | Self-documenting | Registry with docstrings, source locations and describe commands | Registry and command palette; describe commands planned |
-| Working with an AI agent | Commands are its tools; its edits are proposals you answer | Editor side done; the agent itself planned |
+| Working with an AI agent | Commands are its tools; its edits are proposals you answer | Editor side done; the agent itself is [Schemer](https://github.com/mariuswin/schemer) |
 
 ## Scope and principles
 
@@ -466,7 +466,8 @@ library (Schemium's design) should take it over.
 ## The agent
 
 The editor side of working with an AI agent is built; the agent process
-that talks to a model is not.
+that talks to a model is [Schemer](https://github.com/mariuswin/schemer), in
+its own repository; what is described here is the editor side.
 
 - Commands are its tools. `#:ai 'free` makes a command a tool that runs at
   once, `'ask` one that shows you the real call first; without `#:ai`
