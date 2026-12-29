@@ -522,14 +522,17 @@ impl Editor {
         self.cursor_visible = true;
         self.blink_epoch += 1;
         let epoch = self.blink_epoch;
+        // Blinks for about ten seconds after the last key, then stays on, so
+        // an idle window draws nothing (Emacs stops after ten blinks too).
+        const BLINKS: usize = 20;
         self._blink_task = Some(cx.spawn(async move |this, cx| {
-            loop {
+            for n in 1..=BLINKS {
                 cx.background_executor().timer(Duration::from_millis(530)).await;
                 let alive = this.update(cx, |e, cx| {
                     if e.blink_epoch != epoch {
                         return false;
                     }
-                    e.cursor_visible = !e.cursor_visible;
+                    e.cursor_visible = n == BLINKS || !e.cursor_visible;
                     cx.notify();
                     true
                 });
