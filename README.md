@@ -177,7 +177,7 @@ The main procedures (docstrings in the sources):
 | `(copy-files paths dir)`, `(move-files paths dir)`, `(trash-files paths)`, `(delete-files paths)`, `(rename-files pairs)`, `(create-path dir name)` | File operations on a background thread; the command waits for the result, nothing else does |
 | `(set-clipboard! text)`, `(run-detached program arg ...)` | Clipboard, start a program |
 | `(process-start id program arg ...)`, `(process-send id text)`, `(process-stop id)` | A child process that talks in lines: its output runs the `process-output` hook, its end `process-exit` |
-| `(output-buffer name [show])`, `(output-append name text)`, `(output-input name)`, `(output-take-input name)`, `(editor-context)` | Buffers that Scheme writes to, read-only or with room to type below (the text above is protected, output goes in above what you type); the file, cursor and selection you are looking at |
+| `(output-buffer name [show])`, `(output-append name text)`, `(output-clear name)`, `(output-input name)`, `(output-take-input name)`, `(editor-context)` | Buffers that Scheme writes to, read-only or with room to type below (the text above is protected, output goes in above what you type); the file, cursor and selection you are looking at |
 | `(propose path old new)`, `(answer-proposal accept?)`, `(proposal-here?)`, `(set-agent-cursor! path [pos])` | Proposed edits: in the text and the undo history at once, as one step, marked (face `proposal`, the old text below in `proposal.old`) until you answer; accepting drops the marks, so one undo takes the change back; rejecting puts the old text back. Commands `accept-proposal`, `reject-proposal`, `next-proposal`. The agent's cursor shows where it reads or writes, in its own colour (`agent-cursor`) |
 | `(dired-state)`, `(dired-entries)`, `(dired-do op arg ...)` | The file browser's state and view (see `files.scm`) |
 | `(define-option name default "doc" [choices])`, `(option 'name)`, `(set-option! 'name value)` | Options (Ctrl+Shift+P `set-option` changes them too) |
@@ -360,6 +360,20 @@ with everything it started (with a selection, Ctrl+C copies);
 programs see no terminal (no colours, no full-screen programs: those run
 in a terminal). The page is an output buffer and a buffer keymap,
 `scheme/hubert/shell.scm`, a hundred lines.
+
+### Changes page (git and jj)
+
+**Alt+O G** (`changes`) shows the repository of the folder you are looking
+at on the `*changes*` page: jj when it has a `.jj` folder (also next to
+`.git`), else git. Its lines are what the program prints (`git status
+--porcelain`, `jj diff --summary`). On a file's line: **Enter** opens it,
+**S** stages, **U** unstages (**Shift+S**, **Shift+U**: everything),
+**D** shows its diff on `*diff*` (on a heading line: the whole diff).
+**C** commits (git) or describes the change (jj): the message opens in a
+Hubert window through `hubert --wait`; save and close it to finish. **N**
+starts a new jj change, **P** pushes, **L** shows the log on `*log*`,
+**G** reads the repository again. Alt+O G from `*diff*` or `*log*` returns
+to the same repository.
 
 ### File browser
 

@@ -551,6 +551,10 @@ hidden."
 end moves along."
   (%request (list 'output-append name text)))
 
+(define (output-clear name)
+  "Empty output buffer NAME (created if needed); it is read-only again."
+  (%request (list 'output-clear name)))
+
 (define (output-input name)
   "Let you type in output buffer NAME after its text so far. That text is
 protected; later output goes in above what you type."
@@ -561,7 +565,7 @@ protected; later output goes in above what you type."
 
 (define (editor-context)
   "What you are looking at: an alist with (file path-or-#f), (name n),
-(cursor line col), (selection text), (lines first last), (modified bool),
+(cursor line col), (line-text text) of the cursor's line, (selection text), (lines first last), (modified bool),
 (buffers path-or-name ...); a file browser gives (folder path). Lines and
 columns are 0-based."
   (%query '(editor-context)))

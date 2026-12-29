@@ -700,6 +700,8 @@ impl Workspace {
             out.push(entry("name", vec![b.display_name().into()]));
             let (line, col) = b.cursor_line_col();
             out.push(entry("cursor", vec![line.into(), col.into()]));
+            let text = b.text().line(line).to_string();
+            out.push(entry("line-text", vec![text.trim_end_matches(['\n', '\r']).into()]));
             let sel = b.selected_text();
             if !sel.is_empty() {
                 let r = b.selection().primary();
@@ -1118,6 +1120,20 @@ impl Workspace {
                             if let Some(Item::Text(e)) = self.items.get(i) {
                                 e.update(cx, |e, cx| {
                                     e.buffer.append_generated(&t);
+                                    e.text_replaced(cx);
+                                });
+                            }
+                        }
+                    }
+                    "output-clear" => {
+                        // Empty again and read-only, as when it was made.
+                        if let Some(name) = str_arg(1) {
+                            let i = self.output_buffer(&name, cx);
+                            if let Some(Item::Text(e)) = self.items.get(i) {
+                                e.update(cx, |e, cx| {
+                                    e.buffer.set_protected(None);
+                                    e.buffer.replace_all(hubert_core::Rope::new(), 0);
+                                    e.buffer.set_read_only(true);
                                     e.text_replaced(cx);
                                 });
                             }

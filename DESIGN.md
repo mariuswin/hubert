@@ -490,6 +490,27 @@ purpose: programs that want a terminal (colours, full screen, password
 prompts without a newline) belong in a terminal; a pty would be the step
 after this one. Ctrl+R picks from the page's history.
 
+## Pages: list views from the same pieces
+
+A page is an output buffer whose lines are the view, a buffer keymap whose
+plain letters act on the cursor's line (`line-text` in `editor-context`),
+and `output-clear` to draw it again. No list widget: the page is text, so
+search, selection, copy and the mouse work on it as on any buffer.
+
+`changes.scm` is the first: a porcelain for git and jj. Each line is the
+program's own output (`git status --porcelain=v1`, `jj diff --summary`), so
+nothing is translated and a line is parsed back with one regular
+expression. State is read synchronously (a pipe from the Scheme thread,
+stderr dropped); commit, describe and push run as processes and refresh
+the page when they end. Messages are written in Hubert itself:
+`GIT_EDITOR`/`JJ_EDITOR` is this binary with `--wait`, which hands the file
+to the running Hubert and waits for its window to close. jj has no index,
+so its page has no staging; describe and new take its place. Staging
+everything is Shift+S, never S on a heading line: a page opened from a
+buffer without a file once landed in Hubert's own working folder.
+
+The agenda and the project overview are the next pages of this kind.
+
 ## Kinds and q
 
 `kinds.scm` defines kinds and `q` over the note, file and pass kinds:
