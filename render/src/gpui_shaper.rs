@@ -107,6 +107,7 @@ impl MarkupContext<'_> {
             && self.revealed(t.line_start, t.line_end)
         {
             out.faces.insert(0, (0, text.len(), "markup.table".into()));
+            out.unwrapped = true;
             return out;
         }
         if revealed {
@@ -215,6 +216,8 @@ struct LineMarkup {
     faces: Vec<(usize, usize, String)>,
     /// A table row: (index of the table in the regions, row).
     table: Option<(usize, usize)>,
+    /// See [`LineStyle::unwrapped`].
+    unwrapped: bool,
 }
 
 #[derive(Clone)]
@@ -453,13 +456,16 @@ impl TextShaper for GpuiShaper<'_> {
                 }
                 runs.last().map_or(0, |r| r.1)
             };
-            let LineMarkup { mut displays, blocks, collapse, faces, table } = m.line(char_start, text, style_at);
+            let LineMarkup { mut displays, blocks, collapse, faces, table, unwrapped } =
+                m.line(char_start, text, style_at);
             if !faces.is_empty() {
                 style.runs = self.lay_faces(&style.runs, &faces);
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 style.runs.hash(&mut h);
+                unwrapped.hash(&mut h);
                 style.key = h.finish() | 1;
             }
+            style.unwrapped = unwrapped;
             if let Some((i, row)) = table {
                 let (lines, id, strokes) = self.table_row(i, row);
                 if let Some((first, rest)) = lines.split_first() {

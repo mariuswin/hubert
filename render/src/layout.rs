@@ -99,6 +99,9 @@ pub struct LineStyle {
     pub collapse: bool,
     /// Lines drawn over the line (a table's borders).
     pub strokes: Vec<Stroke>,
+    /// The line does not wrap (a table's source: wrapped, its pipes would
+    /// not line up), as Org truncates lines.
+    pub unwrapped: bool,
 }
 
 /// A line drawn over a text line, x in px from the text's left edge, in

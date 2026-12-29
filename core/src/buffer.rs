@@ -221,6 +221,12 @@ impl Buffer {
         std::mem::take(&mut self.line_edits)
     }
 
+    /// The kind of the edits still being grouped into one undo step, if
+    /// any: an edit of that kind made now joins them.
+    pub fn pending_kind(&self) -> Option<EditKind> {
+        self.pending.as_ref().map(|p| p.kind)
+    }
+
     /// Change sets applied since the last call, each with the text before
     /// it, in application order.
     pub fn drain_changes(&mut self) -> Vec<(Rope, ChangeSet)> {

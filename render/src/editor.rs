@@ -18,7 +18,7 @@ use hubert_core::syntax::{SyntaxEvent, SyntaxWorker};
 use hubert_core::{Buffer, EditKind, Rope, Selection};
 
 use crate::element::EditorElement;
-use crate::gpui_shaper::{GpuiShaper, StyleTable};
+use crate::gpui_shaper::{GpuiShaper, MarkupContext, StyleTable};
 use crate::markup::{Regions, Rules};
 use crate::objects::ObjectStore;
 use crate::theme::Theme;
@@ -159,6 +159,11 @@ pub struct Editor {
     pub auto_fill: Option<(usize, Syntax)>,
     /// Rendered markup: the rules and the syntax they are for.
     pub markup: Option<(Arc<Rules>, Syntax)>,
+    /// The first line of the table the cursor is in (see
+    /// [`Self::align_table`]), and whether the next edit is an undo or
+    /// redo, which leaves tables as they are.
+    table_at: Option<usize>,
+    undoing: bool,
     /// Code blocks and multi-line formulas, for a buffer version.
     pub(crate) regions: Option<(u64, Arc<Regions>)>,
     /// Rendered formulas and pictures (shared by the app).
@@ -209,6 +214,8 @@ impl Editor {
             measure: None,
             auto_fill: None,
             markup: None,
+            table_at: None,
+            undoing: false,
             regions: None,
             objects: None,
             _objects_task: None,
@@ -390,6 +397,10 @@ impl Editor {
 
     /// After a command that moved the cursor without editing.
     pub fn moved(&mut self, cx: &mut Context<Self>) {
+        if self.align_table(false) {
+            self.sync_edits();
+            cx.emit(EditorEvent::Edited);
+        }
         self.view.goal_x = None;
         self.autoscroll = true;
         self.restart_blink(cx);
@@ -422,8 +433,73 @@ impl Editor {
     /// After a command that edited the text.
     fn edited(&mut self, cx: &mut Context<Self>) {
         self.sync_edits();
+        if self.align_table(true) {
+            self.sync_edits();
+        }
         self.moved(cx);
         cx.emit(EditorEvent::Edited);
+    }
+
+    // ----- tables ----------------------------------------------------------
+
+    /// Keeps the Org or Markdown table the cursor is in aligned, as Emacs
+    /// does: when the cursor comes into it, and after an edit in it (not
+    /// an undo or redo), its lines are padded so the pipes line up; the
+    /// cursor stays in its cell. The alignment joins the edit's undo step.
+    /// Returns whether it changed the text.
+    fn align_table(&mut self, edited: bool) -> bool {
+        let undoing = std::mem::take(&mut self.undoing);
+        let syntax = match &self.markup {
+            Some((_, s @ (Syntax::Markdown | Syntax::Org))) => *s,
+            _ => return false,
+        };
+        let text = self.buffer.text();
+        let sel = self.buffer.selection();
+        // A selection being made stays as it is; the table aligns once the
+        // cursor is a point again.
+        if sel.iter().count() > 1 || !sel.primary().is_empty() {
+            return false;
+        }
+        let head = sel.primary().head;
+        let n = text.char_to_line(head);
+        let line_of = |i: usize| -> String { text.line(i).chars().filter(|c| *c != '\n' && *c != '\r').collect() };
+        let is_table = |l: &str| l.trim_start().starts_with('|');
+        if !is_table(&line_of(n)) {
+            self.table_at = None;
+            return false;
+        }
+        let (mut first, mut last) = (n, n);
+        while first > 0 && is_table(&line_of(first - 1)) {
+            first -= 1;
+        }
+        while last + 1 < text.len_lines() && is_table(&line_of(last + 1)) {
+            last += 1;
+        }
+        let entered = self.table_at != Some(first);
+        self.table_at = Some(first);
+        if undoing || !(entered || edited) || self.buffer.is_read_only() {
+            return false;
+        }
+        let above: Vec<String> = text.lines().take(first).map(|l| l.to_string()).collect();
+        if fill::in_code_block(above.iter().map(String::as_str), first, syntax) {
+            return false;
+        }
+        let lines: Vec<String> = (first..=last).map(line_of).collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let Some(aligned) = hubert_core::table::align_table(&refs, syntax) else { return false };
+        if aligned == lines {
+            return false;
+        }
+        let from = text.line_to_char(first);
+        let to = from + lines.iter().map(|l| l.chars().count()).sum::<usize>() + (last - first);
+        let col = head - text.line_to_char(n);
+        let (cell, offset) = hubert_core::table::cursor_in_cell(&lines[n - first], col, syntax);
+        let new_col = hubert_core::table::cell_column(&aligned[n - first], cell, offset, syntax);
+        let line_start = from + aligned[..n - first].iter().map(|l| l.chars().count() + 1).sum::<usize>();
+        let kind = self.buffer.pending_kind().unwrap_or(EditKind::Other);
+        self.buffer.replace_range(from, to, &aligned.join("\n"), kind);
+        self.buffer.set_selection(Selection::point(line_start + new_col));
+        true
     }
 
     // ----- hard wrap -------------------------------------------------------
@@ -553,8 +629,34 @@ impl Editor {
     fn vertical_by(&mut self, dy: f32, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         let goal = self.view.goal_x;
         let tab = self.style.tab_width();
-        let mut shaper = GpuiShaper::new(window.text_system(), &mut self.table, &self.buffer, &self.theme.faces, tab);
         let rope = self.buffer.text().clone();
+        // Lines laid out as they are painted (rendered markup, a table's
+        // source unwrapped), so a row down is the row below on screen.
+        if let Some((_, syntax)) = &self.markup {
+            let version = self.buffer.version();
+            if self.regions.as_ref().is_none_or(|(v, _)| *v != version) {
+                self.regions = Some((version, Arc::new(crate::markup::scan(&rope, *syntax))));
+            }
+        }
+        let mut cursors: Vec<usize> = self.buffer.selection().iter().map(|r| r.head).collect();
+        cursors.sort_unstable();
+        let base_dir = self.buffer.path().and_then(|p| p.parent()).map(|p| p.to_path_buf());
+        let math_color = self.theme.faces.default_face().foreground.unwrap_or(hubert_core::style::Rgba(0x000000ff));
+        let measure = self.text_bounds.map_or(0.0, |b| f32::from(b.size.width));
+        let mut shaper = GpuiShaper::new(window.text_system(), &mut self.table, &self.buffer, &self.theme.faces, tab);
+        if let (Some((rules, _)), Some((_, regions))) = (&self.markup, &self.regions) {
+            shaper.markup = Some(MarkupContext {
+                rules,
+                regions,
+                cursors: &cursors,
+                objects: self.objects.as_ref(),
+                base_dir: base_dir.as_deref(),
+                math_size: f32::from(self.style.font_size),
+                math_color,
+                scale: window.scale_factor(),
+                measure,
+            });
+        }
         let view = &mut self.view;
         // All ranges share one goal x; it comes from the primary when unset.
         let primary_head = self.buffer.selection().primary().head;
@@ -568,6 +670,10 @@ impl Editor {
         }
         let mut it = heads.into_iter();
         self.buffer.move_heads(extend, |_, _| it.next().unwrap_or(0));
+        if self.align_table(false) {
+            self.sync_edits();
+            cx.emit(EditorEvent::Edited);
+        }
         self.view.goal_x = goal;
         self.autoscroll = true;
         self.restart_blink(cx);
@@ -784,11 +890,13 @@ impl Editor {
     }
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.undo() {
+            self.undoing = true;
             self.edited(cx);
         }
     }
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.redo() {
+            self.undoing = true;
             self.edited(cx);
         }
     }

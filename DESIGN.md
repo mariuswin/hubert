@@ -185,7 +185,16 @@ else each keeps its longest word and the room left goes to the columns
 that want more, in proportion, and cells wrap at spaces within their
 column (`lay_out_table`). A row's first line replaces its source line;
 the lines a wrapped row needs more are notes below it. With the cursor in
-a table its source shows. **Code blocks** are set in the code font (also
+a table its source shows, in the code font and unwrapped (as Org
+truncates lines; wrapped, the pipes could not line up), and the source is
+kept aligned as Emacs's org-mode does: when the cursor comes into a table
+and after each edit in it, `table::align_table` pads every cell to its
+column's width and draws the rules (`|---+---|`, Markdown's delimiter row
+with its colons) to the full width. The cursor keeps its place in its
+cell, so a space typed before the next word stays; the alignment joins
+the edit's undo step, and undo and redo do not align. Vertical motion
+lays lines out with the same markup context as painting, so a row down
+is the row below on screen. **Code blocks** are set in the code font (also
 under their syntax colours, so the text font's TeX ligatures never turn
 two backticks into a quote) with their fences hidden, and wrap at the
 measure like the text. HTML pictures as READMEs write them work too:
