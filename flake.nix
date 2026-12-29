@@ -42,6 +42,9 @@
               cmake
               clang
               python3
+              # Searches run these (app/src/search/sources.rs).
+              ripgrep
+              fd
             ];
             buildInputs = runtimeLibs ++ (with pkgs; [
               alsa-lib

@@ -341,6 +341,10 @@ The Emacs `M-m f` leader works too: Alt+M F R (recent), F G (project
 search), F L (lines), F D (folders), F F (Open dialog). Alt+O Alt+J opens
 the file browser at the current file.
 
+File lists come from `fd` and content search from `rg`, which must be on
+`PATH` (the dev shell has both); your `~/.config/fd/ignore` and
+`RIPGREP_CONFIG_PATH` apply.
+
 ### File browser
 
 A folder opens as a read-only text buffer (one at a time; opening another

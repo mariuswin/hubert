@@ -363,9 +363,13 @@ a view in Rust.
   filter in parallel chunks in the background, keystrokes typed meanwhile
   coalesced. 50k candidates in 2.4 ms (orderless) / 6.9 ms (fuzzy), 500k in
   12 / 77 ms.
-- Files and folders are listed with ripgrep's `ignore` crate and content is
-  searched with `grep-searcher` (hidden, git-ignored and binary files
-  skipped). Ctrl+O lists every file (up to 50,000) and filters in the
+- Files and folders are listed by running `fd`, and content is searched by
+  running `rg`, as consult does in Emacs: their own configuration and
+  ignore files apply, and Hubert finds what the commands find (hidden,
+  git-ignored and binary files skipped, also outside git). Matching the
+  typed text against the list stays in process, with fzf's algorithm
+  (nucleo) or orderless: piping every keystroke through `fzf --filter` would
+  be slower on large lists and gives no match positions to highlight. Ctrl+O lists every file (up to 50,000) and filters in the
   picker. A content search keeps up to 200,000 hits (about 300 bytes
   each; the source's LIMIT changes it) and says so when it stops there;
   `(grep ROOT literal)` takes the whole term as one fixed string, like
@@ -514,7 +518,7 @@ Heavy work runs on background threads and reports back to the UI thread.
 
 - Syntax: tree-sitter through helix-core's syntax layer, reparsed
   incrementally on its own worker thread.
-- Search: content and project search stream from ripgrep's crates (above).
+- Search: content and project search stream from `rg` and `fd` (above).
 - Files: open and save on background threads, atomic writes (temp file,
   then rename).
 - *Planned:* LSP (a client on lsp-types; diagnostics as styled ranges,

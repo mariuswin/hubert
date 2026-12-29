@@ -1,17 +1,13 @@
 //! Where picker candidates come from: the recent-files list, zoxide's
-//! database, directory walks (gitignore-aware, like fd) and content search
-//! (like ripgrep). Everything here may block and runs off the UI thread.
+//! database, file lists from `fd` and content search with `rg`. Both are run
+//! as programs, as consult does, so their own configuration and ignore files
+//! apply. Everything here may block and runs off the UI thread.
 
 use std::collections::HashSet;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-use grep_regex::RegexMatcherBuilder;
-use grep_searcher::{BinaryDetection, SearcherBuilder, sinks::UTF8};
-use ignore::{WalkBuilder, WalkState};
 
 pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
@@ -128,9 +124,10 @@ pub enum Kind {
     Dirs,
 }
 
-/// Walks `root` like fd: hidden entries and git-ignored ones are skipped.
-/// Sends batches of paths (relative to `root`) to `sink` until `limit` or
-/// `cancel`. Returns the number found.
+/// Lists `root` with `fd`: hidden entries and git-ignored ones are skipped
+/// (also outside a git repository). Sends batches of paths (relative to
+/// `root`) to `sink` until `limit` or `cancel`. Returns the number found;
+/// none when `fd` is missing.
 pub fn walk(
     root: &Path,
     kind: Kind,
@@ -138,44 +135,39 @@ pub fn walk(
     cancel: &AtomicBool,
     mut sink: impl FnMut(Vec<PathBuf>) -> bool,
 ) -> usize {
-    let (tx, rx) = std::sync::mpsc::sync_channel::<PathBuf>(4096);
-    let walker =
-        WalkBuilder::new(root).hidden(true).git_ignore(true).require_git(false).follow_links(false).build_parallel();
-    let root_buf = root.to_path_buf();
-    let done = Arc::new(AtomicBool::new(false));
-    let done2 = done.clone();
-    let handle = std::thread::spawn(move || {
-        walker.run(|| {
-            let tx = tx.clone();
-            let root = root_buf.clone();
-            let done = done2.clone();
-            Box::new(move |entry| {
-                if done.load(Ordering::Relaxed) {
-                    return WalkState::Quit;
-                }
-                let Ok(e) = entry else { return WalkState::Continue };
-                if e.depth() == 0 {
-                    return WalkState::Continue;
-                }
-                let is_dir = e.file_type().is_some_and(|t| t.is_dir());
-                if (kind == Kind::Dirs) == is_dir
-                    && let Ok(rel) = e.path().strip_prefix(&root)
-                    && tx.send(rel.to_path_buf()).is_err()
-                {
-                    return WalkState::Quit;
-                }
-                WalkState::Continue
-            })
-        });
-    });
-    let mut count = 0;
-    let mut batch = Vec::new();
-    let mut last = std::time::Instant::now();
-    for p in rx.iter() {
-        if cancel.load(Ordering::Relaxed) || count >= limit {
-            break;
+    let types: &[&str] = match kind {
+        Kind::Files => &["--type", "file", "--type", "symlink"],
+        Kind::Dirs => &["--type", "directory"],
+    };
+    let Ok(mut child) = Command::new("fd")
+        .args(types)
+        .args(["--print0", "--color", "never", "--no-require-git"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return 0;
+    };
+    let mut reader = BufReader::new(child.stdout.take().expect("piped"));
+    let (mut count, mut batch, mut last) = (0, Vec::new(), std::time::Instant::now());
+    let mut record = Vec::new();
+    while count < limit && !cancel.load(Ordering::Relaxed) {
+        record.clear();
+        match reader.read_until(0, &mut record) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
         }
-        batch.push(p);
+        if record.last() == Some(&0) {
+            record.pop();
+        }
+        let text = String::from_utf8_lossy(&record);
+        let rel = text.strip_prefix("./").unwrap_or(&text).trim_end_matches('/');
+        if rel.is_empty() {
+            continue;
+        }
+        batch.push(PathBuf::from(rel));
         count += 1;
         if batch.len() >= 2000 || last.elapsed().as_millis() > 50 {
             if !sink(std::mem::take(&mut batch)) {
@@ -184,12 +176,11 @@ pub fn walk(
             last = std::time::Instant::now();
         }
     }
-    done.store(true, Ordering::Relaxed);
-    drop(rx);
+    let _ = child.kill();
+    let _ = child.wait();
     if !batch.is_empty() {
         sink(batch);
     }
-    let _ = handle.join();
     count
 }
 
@@ -207,12 +198,20 @@ pub struct GrepHit {
     pub text: String,
 }
 
+/// Case-insensitive unless `word` has an upper-case letter (smart case).
+fn word_regex(word: &str, literal: bool) -> Result<regex::Regex, String> {
+    let ci = !word.chars().any(char::is_uppercase);
+    let build = |p: &str| regex::RegexBuilder::new(p).case_insensitive(ci).build();
+    if literal { build(&regex::escape(word)) } else { build(word).or_else(|_| build(&regex::escape(word))) }
+        .map_err(|e| e.to_string())
+}
+
 /// Lines under `root` matching every word of `query` (each a regular
-/// expression, smart case, any order), like consult-ripgrep with ripgrep's
-/// defaults: hidden and git-ignored files skipped, binary files skipped.
-/// `literal`: all of `query`, spaces included, is one fixed string, as with
-/// `rg -F`. Results go to `sink` in batches; stops at `limit` hits or on
-/// `cancel`.
+/// expression, smart case, any order), like consult-ripgrep: `rg` searches
+/// for the first word with its defaults (hidden, git-ignored and binary
+/// files skipped) and the other words filter its lines. `literal`: all of
+/// `query`, spaces included, is one fixed string (`rg -F`). Results go to
+/// `sink` in batches; stops at `limit` hits or on `cancel`.
 pub fn grep(
     root: &Path,
     query: &str,
@@ -221,101 +220,51 @@ pub fn grep(
     cancel: &AtomicBool,
     mut sink: impl FnMut(Vec<GrepHit>) -> bool,
 ) -> Result<usize, String> {
-    let escaped;
-    let words: Vec<&str> = if literal {
-        if query.trim().is_empty() {
-            return Ok(0);
-        }
-        escaped = regex::escape(query);
-        vec![&escaped]
-    } else {
-        query.split_whitespace().collect()
-    };
-    if words.is_empty() {
+    let words: Vec<&str> = if literal { vec![query] } else { query.split_whitespace().collect() };
+    if query.trim().is_empty() || words.is_empty() {
         return Ok(0);
     }
-    let build = |w: &str| {
-        RegexMatcherBuilder::new()
-            .case_smart(true)
-            .build(w)
-            .or_else(|_| RegexMatcherBuilder::new().case_smart(true).build(&regex::escape(w)))
-            .map_err(|e| e.to_string())
-    };
-    let first = build(words[0])?;
-    let rest: Vec<regex::Regex> = words[1..]
-        .iter()
-        .map(|w| {
-            let ci = !w.chars().any(char::is_uppercase);
-            regex::RegexBuilder::new(w)
-                .case_insensitive(ci)
-                .build()
-                .or_else(|_| regex::RegexBuilder::new(&regex::escape(w)).case_insensitive(ci).build())
-                .map_err(|e| e.to_string())
-        })
-        .collect::<Result<_, _>>()?;
-    let first_re = {
-        let ci = !words[0].chars().any(char::is_uppercase);
-        regex::RegexBuilder::new(words[0])
-            .case_insensitive(ci)
-            .build()
-            .or_else(|_| regex::RegexBuilder::new(&regex::escape(words[0])).case_insensitive(ci).build())
-            .map_err(|e| e.to_string())?
-    };
-
-    let (tx, rx) = std::sync::mpsc::sync_channel::<GrepHit>(4096);
-    let walker = WalkBuilder::new(root).hidden(true).git_ignore(true).require_git(false).build_parallel();
-    let root_buf = root.to_path_buf();
-    let done = Arc::new(AtomicBool::new(false));
-    let done2 = done.clone();
-    let handle = std::thread::spawn(move || {
-        walker.run(|| {
-            let tx = tx.clone();
-            let root = root_buf.clone();
-            let done = done2.clone();
-            let matcher = first.clone();
-            let rest = rest.clone();
-            let first_re = first_re.clone();
-            let mut searcher =
-                SearcherBuilder::new().binary_detection(BinaryDetection::quit(b'\x00')).line_number(true).build();
-            Box::new(move |entry| {
-                if done.load(Ordering::Relaxed) {
-                    return WalkState::Quit;
-                }
-                let Ok(e) = entry else { return WalkState::Continue };
-                if !e.file_type().is_some_and(|t| t.is_file()) {
-                    return WalkState::Continue;
-                }
-                let rel = e.path().strip_prefix(&root).unwrap_or(e.path()).to_path_buf();
-                let mut quit = false;
-                let _ = searcher.search_path(
-                    &matcher,
-                    e.path(),
-                    UTF8(|line_no, line| {
-                        let text = line.trim_end_matches(['\n', '\r']);
-                        if !rest.iter().all(|r| r.is_match(text)) {
-                            return Ok(true);
-                        }
-                        let col = first_re.find(text).map_or(0, |m| text[..m.start()].chars().count());
-                        let hit = GrepHit { path: rel.clone(), line: line_no, col, text: text.to_string() };
-                        if tx.send(hit).is_err() || done.load(Ordering::Relaxed) {
-                            quit = true;
-                            return Ok(false);
-                        }
-                        Ok(true)
-                    }),
-                );
-                if quit { WalkState::Quit } else { WalkState::Continue }
-            })
-        });
-    });
-    let mut count = 0;
-    let mut batch = Vec::new();
-    let mut last = std::time::Instant::now();
-    for hit in rx.iter() {
-        if cancel.load(Ordering::Relaxed) || count >= limit {
-            break;
+    let first = word_regex(words[0], literal)?;
+    let rest: Vec<regex::Regex> = words[1..].iter().map(|w| word_regex(w, false)).collect::<Result<_, _>>()?;
+    // A first word that is no valid regex is searched for as it stands.
+    let fixed = literal || regex::Regex::new(words[0]).is_err();
+    let mut cmd = Command::new("rg");
+    cmd.args(["--null", "--line-number", "--no-column", "--no-heading", "--color", "never"])
+        .args(["--no-require-git", "--smart-case"]);
+    if fixed {
+        cmd.arg("--fixed-strings");
+    }
+    let mut child = cmd
+        .arg("--regexp")
+        .arg(words[0])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run rg: {e}"))?;
+    let mut reader = BufReader::new(child.stdout.take().expect("piped"));
+    let (mut count, mut batch, mut last) = (0, Vec::new(), std::time::Instant::now());
+    let mut line = Vec::new();
+    while count < limit && !cancel.load(Ordering::Relaxed) {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
         }
-        batch.push(hit);
+        // path NUL line-number : text
+        let Some(nul) = line.iter().position(|&b| b == 0) else { continue };
+        let path = String::from_utf8_lossy(&line[..nul]).into_owned();
+        let rest_bytes = String::from_utf8_lossy(&line[nul + 1..]);
+        let Some((num, text)) = rest_bytes.split_once(':') else { continue };
+        let Ok(line_no) = num.parse::<u64>() else { continue };
+        let text = text.trim_end_matches(['\n', '\r']);
+        if !rest.iter().all(|r| r.is_match(text)) {
+            continue;
+        }
+        let col = first.find(text).map_or(0, |m| text[..m.start()].chars().count());
+        let path = path.strip_prefix("./").unwrap_or(&path);
+        batch.push(GrepHit { path: PathBuf::from(path), line: line_no, col, text: text.to_string() });
         count += 1;
         if batch.len() >= 500 || last.elapsed().as_millis() > 50 {
             if !sink(std::mem::take(&mut batch)) {
@@ -324,12 +273,19 @@ pub fn grep(
             last = std::time::Instant::now();
         }
     }
-    done.store(true, Ordering::Relaxed);
-    drop(rx);
+    let _ = child.kill();
+    let status = child.wait();
     if !batch.is_empty() {
         sink(batch);
     }
-    let _ = handle.join();
+    // Exit 2 is an error (1 only means no match); say it when nothing came.
+    if count == 0 && status.is_ok_and(|s| s.code() == Some(2)) {
+        let mut err = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            let _ = e.read_to_string(&mut err);
+        }
+        return Err(err.lines().next().unwrap_or("rg failed").to_string());
+    }
     Ok(count)
 }
 
