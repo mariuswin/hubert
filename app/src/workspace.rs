@@ -369,7 +369,7 @@ impl Workspace {
             let Ok(text) = io::load(&path) else { continue };
             e.update(cx, |e, cx| {
                 let (line, col) = e.buffer.cursor_line_col();
-                let scroll = e.view.scroll.clone();
+                let scroll = e.view.scroll;
                 let mut b = Buffer::from_loaded(text, Some(path.clone()));
                 let t = b.text();
                 let line = line.min(t.len_lines().saturating_sub(1));
