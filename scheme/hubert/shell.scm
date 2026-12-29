@@ -104,4 +104,4 @@ stop the command that is running."
   "Ctrl+KeyR" 'shell-history-pick)
 (set-buffer-keymap! shell-buffer 'shell-map)
 
-(bind! global-map "Alt+KeyO KeyS" 'shell)
+(bind! global-map "Alt+KeyS" 'shell)

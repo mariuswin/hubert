@@ -282,7 +282,15 @@ with its physical code.
 
 ## Default keys
 
-These are the bindings in `scheme/hubert/*.scm`.
+These are the bindings in `scheme/hubert/*.scm`. Every command is one
+chord, held together; there are no key sequences. The grammar: an arrow
+moves, **Shift** selects on the way (or reverses: Shift+Tab, Shift+F8),
+**Ctrl** takes a bigger unit (word, paragraph, file) or the CUA action,
+**Ctrl+Shift** the wider form of a Ctrl key (Ctrl+F this buffer,
+Ctrl+Shift+F the project; Ctrl+O files, Ctrl+Shift+O folders), **Alt**
+moves lines and goes back and forth in history, **Ctrl+Alt** works on
+cursors, and **Alt+letter** turns to a page (Alt+G version control,
+Alt+S shell ...).
 
 ### Editing (CUA)
 
@@ -307,6 +315,12 @@ These are the bindings in `scheme/hubert/*.scm`.
 | Alt+Shift+Up/Down | Duplicate the selected lines (the cursor stays above, goes below) |
 | Ctrl+L | Select the line; again, the next one too |
 | Escape | Drop extra cursors, then the selection |
+| Alt+Left, Alt+Right | Back to where the cursor was before its last jump (more than ten lines: a search, a definition, Ctrl+End), forward again |
+| Ctrl+Up/Down (+Shift) | Start of this or the previous paragraph, of the next one |
+| Ctrl+Alt+Right/Left, then a character (+Shift: select) | To the next, previous occurrence of the character on the line, just before it (vim's `f`/`t`); the chord twice seeks the last character again |
+| Ctrl+Alt+Up/Down | Add a cursor a row above, below |
+| Ctrl+D, Ctrl+Shift+D | Select the word; add the next occurrence; select every occurrence |
+| Ctrl+Shift+L | Split the selections into one per line (then End: a cursor at every line end) |
 | Ctrl+S, Ctrl+Shift+S | Save, save as (portal file dialog) |
 | Ctrl+W | Close the buffer (asks before discarding unsaved changes) |
 | Ctrl+Q | Close this window (asks before discarding its unsaved changes); Hubert ends with its last window |
@@ -316,8 +330,8 @@ scroll, drag the scrollbar on the right.
 
 ### Searches
 
-Each search opens a picker: Up/Down or Ctrl+N/Ctrl+P move, PageUp/PageDown
-page, Enter accepts, Escape cancels, Alt+. previews in the editor. Where
+Each search opens a picker: Up/Down, Ctrl+N/Ctrl+P or Tab/Shift+Tab
+move, PageUp/PageDown page, Enter accepts, Escape cancels, Alt+. previews in the editor. Where
 typed text is an answer too (the compile command), Alt+Enter takes it as
 written.
 
@@ -345,13 +359,12 @@ or a regular expression, case-insensitive unless it has a capital) or fzf
 | Ctrl+F | Lines in this buffer; the cursor follows the selection, Escape returns | orderless |
 | Ctrl+O | Files below this folder, like fd (hidden and git-ignored skipped, up to 50,000) | orderless |
 | Ctrl+Shift+F | File contents in the project (nearest folder with `.git`), like ripgrep; every word must match. `#term#filter` searches for `term` and filters the results by `filter`. Up to 200,000 hits | orderless |
-| Ctrl+Alt+F, Alt+M F S | The same, but the typed text is one fixed string, spaces and punctuation included, like `rg -F` | orderless |
-| Alt+O B | Open buffers | orderless |
+| Ctrl+Alt+F | The same, but the typed text is one fixed string, spaces and punctuation included, like `rg -F` | orderless |
+| Alt+B | Open buffers | orderless |
 | Ctrl+Shift+P | Command palette: every command with its docstring and key; words match the name and the first line of the docstring (`jj` finds `vc`). A page's commands appear only on that page, the file browser's only in it | orderless |
 
-The Emacs `M-m f` leader works too: Alt+M F R (recent), F G (project
-search), F L (lines), F D (folders), F F (Open dialog). Alt+O Alt+J opens
-the file browser at the current file.
+Alt+O opens the portal's Open dialog; Alt+J opens the file browser at the
+current file.
 
 Programs are commands: `(define-program 'firefox "firefox" "The web
 browser")` in your config makes `firefox`, which Ctrl+Shift+P finds by
@@ -365,7 +378,7 @@ File lists come from `fd` and content search from `rg`, which must be on
 
 ### Shell page
 
-**Alt+O S** (`shell`) turns to the `*shell*` page, which starts in the
+**Alt+S** (`shell`) turns to the `*shell*` page, which starts in the
 folder you are looking at. Write a command after the prompt; **Enter** runs
 it with `sh` there and its output (stderr too) goes in above, with
 `[exit N]` when it fails. `cd` changes the page's folder. While a command
@@ -378,7 +391,7 @@ in a terminal). The page is an output buffer and a buffer keymap,
 
 ### Agenda page
 
-**Alt+O T** (`agenda`) gathers the Org headings marked TODO, NEXT or
+**Alt+T** (`agenda`) gathers the Org headings marked TODO, NEXT or
 WAITING from the `.org` files in `(option 'agenda-folders)` (`~/chats`,
 where Schemer keeps each project's `tasks.org` and `inbox.org`, `~/org`,
 `~/notes`). Tasks with a `SCHEDULED:` or `DEADLINE:` on the next line come
@@ -388,7 +401,7 @@ edit the file; an open buffer follows), **G** reads the files again.
 
 ### Compile page
 
-**Alt+O C** (`compile`) asks for a command to run in the project (the
+**Alt+C** (`compile`) asks for a command to run in the project (the
 nearest folder with `.git` or `.jj`): it offers the project's earlier
 commands and what its files suggest (`cargo test`, `make`, `nix build`,
 `guix build -f guix.scm` …); write any other and press Enter, or
@@ -403,16 +416,16 @@ On the page, **G** runs the command again and **Ctrl+C** stops it.
 Opening a file starts its language server when the program is on `PATH`
 (`(option 'language-servers)`: rust-analyzer, pyright, gopls, nil,
 clangd, typescript-language-server, guile-lsp-server), one per project
-and language. **Alt+O P** (`problems`) shows what it reports on the
+and language. **Alt+P** (`problems`) shows what it reports on the
 `*problems*` page, errors first, and fills in as you save; Enter or **F8**
 / **Shift+F8** go there. **F12** or **Alt+.** goes to the definition at
-the cursor (several: a picker), **Ctrl+K Ctrl+I** shows what the server
+the cursor (several: a picker), **Alt+I** shows what the server
 knows about it in the status line. The `problems-count` status segment
 gives `E2 W5`.
 
 ### Changes page (git and jj)
 
-**Alt+O G** (`vc`) shows the repository of the folder you are looking
+**Alt+G** (`vc`) shows the repository of the folder you are looking
 at on the `*changes*` page: jj when it has a `.jj` folder (also next to
 `.git`), else git. Its lines are what the program prints (`git status
 --porcelain`, `jj diff --summary`). On a file's line: **Enter** opens it,
@@ -421,7 +434,7 @@ at on the `*changes*` page: jj when it has a `.jj` folder (also next to
 **C** commits (git) or describes the change (jj): the message opens in a
 Hubert window through `hubert --wait`; save and close it to finish. **N**
 starts a new jj change, **P** pushes, **L** shows the log on `*log*`,
-**G** reads the repository again. Alt+O G from `*diff*` or `*log*` returns
+**G** reads the repository again. Alt+G from `*diff*` or `*log*` returns
 to the same repository.
 
 ### File browser

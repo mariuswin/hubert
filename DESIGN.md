@@ -319,7 +319,18 @@ through the input method.
   word and line keys of VS Code (delete by word or to the line edge, delete,
   move and duplicate lines, open a line, outdent, select lines, Escape drops
   cursors). Ctrl+O searches files below the current folder; the portal Open
-  dialog is in the command palette and on Alt+M F F.
+  dialog is on Alt+O.
+- One chord per command, no sequences (no `M-m f r`, no `Alt+O g`): the
+  modifiers compose (Shift selects or reverses, Ctrl a bigger unit,
+  Ctrl+Shift the wider search, Alt lines and history, Ctrl+Alt cursors,
+  Alt+letter a page), and a layout like Miryoku makes four held keys
+  cheap. The same grammar runs through Gliver (Super) and page; the
+  overview is schemium's `KEYS.md`.
+- Cursors: Ctrl+Alt+Up/Down add one, Ctrl+D / Ctrl+Shift+D the next or
+  every occurrence, Ctrl+Shift+L one per selected line;
+  Ctrl+Alt+Right/Left seek a typed character on the line (the cursor
+  stops before it, so vim's `f` and `t` are one command, and Shift
+  selects to there).
 - GPUI's fallback dialog on Linux works only with the mouse, so Hubert has
   its own confirmation dialog (`app/src/prompt.rs`): Enter, Tab/arrows,
   Escape.

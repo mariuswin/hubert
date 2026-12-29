@@ -394,7 +394,7 @@ details, renaming, typeahead (a type-to-select query is running)."
   "Ctrl+Enter" 'dired-rename-apply
   "Escape" 'dired-rename-abort)
 
-(bind! global-map "Alt+KeyO Alt+KeyJ" 'dired-jump)
+(bind! global-map "Alt+KeyJ" 'dired-jump)
 
 (set-keymap-stack! 'dired '(dired-map cua-map global-map))
 (set-keymap-stack! 'dired-rename '(dired-rename-map cua-map global-map))

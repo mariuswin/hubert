@@ -76,8 +76,29 @@ actions!(
         DuplicateLinesDown,
         SelectLine,
         CollapseSelection,
+        AddCursorAbove,
+        AddCursorBelow,
+        SelectNextOccurrence,
+        SelectAllOccurrences,
+        SplitLines,
+        SeekRight,
+        SeekLeft,
+        SelectSeekRight,
+        SelectSeekLeft,
+        MoveParagraphUp,
+        MoveParagraphDown,
+        SelectParagraphUp,
+        SelectParagraphDown,
+        JumpBack,
+        JumpForward,
     ]
 );
+
+/// A cursor motion over more lines than this is a jump, which Alt+Left
+/// returns from.
+const JUMP_LINES: usize = 10;
+/// Jumps remembered per buffer.
+const MAX_JUMPS: usize = 100;
 
 /// Inserts text at every cursor, as typing does. Used for keys that were
 /// queued behind a running Scheme command and for Scheme's `insert`.
@@ -167,6 +188,19 @@ pub struct Editor {
     /// The cursor after the last command, for which way it went into a
     /// table's hidden pipes.
     last_head: usize,
+    /// A seek waiting for its character (Ctrl+Alt+Right/Left): forward,
+    /// extend.
+    seek: Option<(bool, bool)>,
+    /// The character of the last seek, which the same keys pressed twice
+    /// seek again.
+    last_seek: Option<char>,
+    /// Where the cursor was before each jump of more than
+    /// [`JUMP_LINES`] lines (Alt+Left goes back there), and where the jumps
+    /// back came from (Alt+Right).
+    jumps_back: Vec<usize>,
+    jumps_forward: Vec<usize>,
+    /// The cursor after the last command, the start of the next jump.
+    jump_from: usize,
     /// Code blocks and multi-line formulas, for a buffer version.
     pub(crate) regions: Option<(u64, Arc<Regions>)>,
     /// Rendered formulas and pictures (shared by the app).
@@ -220,6 +254,11 @@ impl Editor {
             table_at: None,
             undoing: false,
             last_head: 0,
+            seek: None,
+            last_seek: None,
+            jumps_back: Vec::new(),
+            jumps_forward: Vec::new(),
+            jump_from: 0,
             regions: None,
             objects: None,
             _objects_task: None,
@@ -401,6 +440,8 @@ impl Editor {
 
     /// After a command that moved the cursor without editing.
     pub fn moved(&mut self, cx: &mut Context<Self>) {
+        self.seek = None;
+        self.note_jump();
         if self.align_table(false) {
             self.sync_edits();
             cx.emit(EditorEvent::Edited);
@@ -436,6 +477,7 @@ impl Editor {
 
     /// After a command that edited the text.
     fn edited(&mut self, cx: &mut Context<Self>) {
+        self.jump_from = self.buffer.selection().primary().head;
         self.sync_edits();
         if self.align_table(true) {
             self.sync_edits();
@@ -648,12 +690,95 @@ impl Editor {
 
     // ----- motion ----------------------------------------------------------
 
+    /// Records the cursor's last place when it went far (not by rows or
+    /// pages: those are walking, not jumping).
+    fn note_jump(&mut self) {
+        let text = self.buffer.text();
+        let head = self.buffer.selection().primary().head.min(text.len_chars());
+        let from = self.jump_from.min(text.len_chars());
+        if text.char_to_line(head).abs_diff(text.char_to_line(from)) > JUMP_LINES {
+            if self.jumps_back.len() == MAX_JUMPS {
+                self.jumps_back.remove(0);
+            }
+            self.jumps_back.push(from);
+            self.jumps_forward.clear();
+        }
+        self.jump_from = head;
+    }
+
+    /// Alt+Left/Right: back to where the cursor was before a jump, or on
+    /// to where it came back from.
+    fn jump(&mut self, back: bool, cx: &mut Context<Self>) {
+        let (from, to) = if back {
+            (&mut self.jumps_back, &mut self.jumps_forward)
+        } else {
+            (&mut self.jumps_forward, &mut self.jumps_back)
+        };
+        let Some(pos) = from.pop() else { return };
+        let head = self.buffer.selection().primary().head;
+        to.push(head);
+        let pos = pos.min(self.buffer.text().len_chars());
+        self.buffer.set_selection(Selection::point(pos));
+        // Not a new jump: the lists stay as they are.
+        self.jump_from = pos;
+        self.moved(cx);
+    }
+
+    /// Ctrl+Alt+Right/Left (Shift: selecting): the next typed character is
+    /// sought on the line. The same keys again before a character seek the
+    /// last one again.
+    fn start_seek(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
+        match (self.seek, self.last_seek) {
+            (Some(pending), Some(c)) if pending == (forward, extend) => {
+                self.buffer.seek_char(c, forward, extend);
+                self.moved(cx);
+            }
+            _ => self.seek = Some((forward, extend)),
+        }
+    }
+
+    /// Takes typed `text` as the character a pending seek waits for.
+    fn take_seek(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some((forward, extend)) = self.seek else { return false };
+        let mut chars = text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            self.seek = None;
+            return false;
+        };
+        self.last_seek = Some(c);
+        self.buffer.seek_char(c, forward, extend);
+        self.moved(cx);
+        true
+    }
+
     fn horizontal(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
         self.buffer.move_horizontally(forward, extend);
         self.moved(cx);
     }
 
     fn vertical_by(&mut self, dy: f32, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let heads: Vec<usize> = self.buffer.selection().iter().map(|r| r.head).collect();
+        let heads = self.heads_by(dy, &heads, window);
+        let mut it = heads.into_iter();
+        self.buffer.move_heads(extend, |_, _| it.next().unwrap_or(0));
+        self.after_vertical(cx);
+    }
+
+    /// Ctrl+Alt+Up/Down: a new cursor a row above the topmost cursor (below
+    /// the lowest), at the same x as the primary.
+    fn add_cursor_by(&mut self, dy: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let heads = self.buffer.selection().iter().map(|r| r.head);
+        let edge = if dy < 0.0 { heads.min() } else { heads.max() }.unwrap_or(0);
+        let new = self.heads_by(dy, &[edge], window)[0];
+        if new != edge {
+            self.buffer.add_cursor(new);
+        }
+        self.after_vertical(cx);
+    }
+
+    /// Where each of `heads` goes a distance `dy` down (up when negative),
+    /// all at the primary's goal x, through the lines as they are painted.
+    fn heads_by(&mut self, dy: f32, heads: &[usize], window: &mut Window) -> Vec<usize> {
         let goal = self.view.goal_x;
         let tab = self.style.tab_width();
         let rope = self.buffer.text().clone();
@@ -690,13 +815,20 @@ impl Editor {
         view.goal_x = goal;
         let _ = view.move_vertical(&rope, primary_head, 0.0, &mut shaper);
         let goal = view.goal_x;
-        let mut heads = Vec::new();
-        for r in self.buffer.selection().iter() {
+        let mut moved = Vec::new();
+        for &head in heads {
             view.goal_x = goal;
-            heads.push(view.move_vertical(&rope, r.head, dy, &mut shaper));
+            moved.push(view.move_vertical(&rope, head, dy, &mut shaper));
         }
-        let mut it = heads.into_iter();
-        self.buffer.move_heads(extend, |_, _| it.next().unwrap_or(0));
+        view.goal_x = goal;
+        moved
+    }
+
+    /// The end of a vertical motion: it keeps the goal x, unlike `moved`.
+    fn after_vertical(&mut self, cx: &mut Context<Self>) {
+        self.seek = None;
+        self.jump_from = self.buffer.selection().primary().head;
+        let goal = self.view.goal_x;
         if self.align_table(false) {
             self.sync_edits();
             cx.emit(EditorEvent::Edited);
@@ -1053,6 +1185,9 @@ impl gpui::EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.take_seek(text, cx) {
+            return;
+        }
         if self.buffer.is_read_only() {
             cx.emit(EditorEvent::TypedReadOnly(text.to_string()));
             return;
@@ -1148,6 +1283,48 @@ impl Render for Editor {
             .on_action(cx.listener(Self::duplicate_lines_down))
             .on_action(cx.listener(Self::select_line))
             .on_action(cx.listener(Self::collapse_selection))
+            .on_action(cx.listener(|e: &mut Editor, _: &JumpBack, _, cx| e.jump(true, cx)))
+            .on_action(cx.listener(|e: &mut Editor, _: &JumpForward, _, cx| e.jump(false, cx)))
+            .on_action(cx.listener(|e: &mut Editor, _: &AddCursorAbove, w, cx| {
+                let r = e.row();
+                e.add_cursor_by(-r, w, cx)
+            }))
+            .on_action(cx.listener(|e: &mut Editor, _: &AddCursorBelow, w, cx| {
+                let r = e.row();
+                e.add_cursor_by(r, w, cx)
+            }))
+            .on_action(cx.listener(|e: &mut Editor, _: &SelectNextOccurrence, _, cx| {
+                e.buffer.select_next_occurrence();
+                e.moved(cx)
+            }))
+            .on_action(cx.listener(|e: &mut Editor, _: &SelectAllOccurrences, _, cx| {
+                e.buffer.select_all_occurrences();
+                e.moved(cx)
+            }))
+            .on_action(cx.listener(|e: &mut Editor, _: &SplitLines, _, cx| {
+                e.buffer.split_lines();
+                e.moved(cx)
+            }))
+            .on_action(cx.listener(|e: &mut Editor, _: &SeekRight, _, cx| e.start_seek(true, false, cx)))
+            .on_action(cx.listener(|e: &mut Editor, _: &SeekLeft, _, cx| e.start_seek(false, false, cx)))
+            .on_action(cx.listener(|e: &mut Editor, _: &SelectSeekRight, _, cx| e.start_seek(true, true, cx)))
+            .on_action(cx.listener(|e: &mut Editor, _: &SelectSeekLeft, _, cx| e.start_seek(false, true, cx)))
+            .on_action(cx.listener(|e: &mut Editor, _: &MoveParagraphUp, _, cx| {
+                e.buffer.move_paragraph(false, false);
+                e.moved(cx)
+            }))
+            .on_action(cx.listener(|e: &mut Editor, _: &MoveParagraphDown, _, cx| {
+                e.buffer.move_paragraph(true, false);
+                e.moved(cx)
+            }))
+            .on_action(cx.listener(|e: &mut Editor, _: &SelectParagraphUp, _, cx| {
+                e.buffer.move_paragraph(false, true);
+                e.moved(cx)
+            }))
+            .on_action(cx.listener(|e: &mut Editor, _: &SelectParagraphDown, _, cx| {
+                e.buffer.move_paragraph(true, true);
+                e.moved(cx)
+            }))
             .on_action(cx.listener(Self::move_word_left))
             .on_action(cx.listener(Self::move_word_right))
             .on_action(cx.listener(Self::select_word_left))

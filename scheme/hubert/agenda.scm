@@ -169,4 +169,4 @@ the agenda-folders on the *agenda* page: dated ones first, then by project."
   "KeyG" 'agenda-refresh)
 (set-buffer-keymap! agenda-buffer 'agenda-map)
 
-(bind! global-map "Alt+KeyO KeyT" 'agenda)
+(bind! global-map "Alt+KeyT" 'agenda)

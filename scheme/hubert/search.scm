@@ -104,12 +104,6 @@ active everywhere or in one of HERE."
   "Ctrl+Shift+KeyF" 'search-project
   "Ctrl+Alt+KeyF" 'search-project-literal
   "Ctrl+KeyF" 'search-lines
-  "Alt+KeyO KeyB" 'switch-buffer
+  "Alt+KeyB" 'switch-buffer
   "Ctrl+Shift+KeyP" 'command-palette
-  ;; The Emacs M-m leader for files.
-  "Alt+KeyM KeyF KeyR" 'recent-files
-  "Alt+KeyM KeyF KeyF" 'open-dialog
-  "Alt+KeyM KeyF KeyG" 'search-project
-  "Alt+KeyM KeyF KeyS" 'search-project-literal
-  "Alt+KeyM KeyF KeyL" 'search-lines
-  "Alt+KeyM KeyF KeyD" 'find-folder)
+  "Alt+KeyO" 'open-dialog)

@@ -247,4 +247,4 @@ is written in Hubert; save and close it to finish."
   "KeyG" 'vc-refresh)
 (set-buffer-keymap! changes-buffer 'vc-map)
 
-(bind! global-map "Alt+KeyO KeyG" 'vc)
+(bind! global-map "Alt+KeyG" 'vc)

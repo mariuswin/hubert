@@ -309,7 +309,8 @@ mod tests {
         assert!(
             matches!(km.lookup(Focus::Dired, None, &seq("(")), Lookup::Bound(b) if b.command == "dired-toggle-details")
         );
-        assert!(matches!(km.lookup(Focus::Text, None, &seq("Alt+KeyO")), Lookup::Prefix));
+        // No key starts a sequence: every command is one chord.
+        assert!(matches!(km.lookup(Focus::Text, None, &seq("Alt+KeyG")), Lookup::Bound(b) if b.command == "vc"));
 
         // A command that opens a picker suspends: the loop says done while
         // the picker is open...

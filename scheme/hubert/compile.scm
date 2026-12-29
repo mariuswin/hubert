@@ -154,6 +154,6 @@ relative paths from ROOT. The *compile* and *problems* pages call this."
 (set-buffer-keymap! compile-buffer 'compile-map)
 
 (bind-all! global-map
-  "Alt+KeyO KeyC" 'compile
+  "Alt+KeyC" 'compile
   "F8" 'next-error
   "Shift+F8" 'previous-error)

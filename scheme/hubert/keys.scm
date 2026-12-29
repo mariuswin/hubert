@@ -59,6 +59,27 @@
 (define-builtin duplicate-lines-down "Copy the selected lines; the cursor goes to the lower copy.")
 (define-builtin select-line "Select the cursor's whole line; again, add the next line.")
 (define-builtin collapse-selection "Drop extra cursors, then the selection.")
+(define-builtin jump-back "Go back to where the cursor was before its last jump (a search, a definition, Ctrl+Home).")
+(define-builtin jump-forward "Go forward again to where jump-back came from.")
+(define-builtin add-cursor-above "Add a cursor one row above the topmost cursor.")
+(define-builtin add-cursor-below "Add a cursor one row below the lowest cursor.")
+(define-builtin select-next-occurrence
+  "Select the word at the cursor; with a selection, add the next occurrence of its text.")
+(define-builtin select-all-occurrences
+  "Select every occurrence of the selected text (or of the word at the cursor).")
+(define-builtin split-lines "Split every selection into one selection per line.")
+(define-builtin seek-right
+  "Move to the next occurrence on the line of the character typed next (again: the same one).")
+(define-builtin seek-left
+  "Move to the previous occurrence on the line of the character typed next.")
+(define-builtin select-seek-right
+  "Extend the selection to the next occurrence on the line of the character typed next.")
+(define-builtin select-seek-left
+  "Extend the selection to the previous occurrence on the line of the character typed next.")
+(define-builtin move-paragraph-up "Move to the start of this or the previous paragraph.")
+(define-builtin move-paragraph-down "Move to the start of the next paragraph.")
+(define-builtin select-paragraph-up "Extend the selection to the start of this or the previous paragraph.")
+(define-builtin select-paragraph-down "Extend the selection to the start of the next paragraph.")
 
 ;;; ----- files and windows --------------------------------------------------
 
@@ -92,6 +113,19 @@
   "Ctrl+ArrowLeft" 'move-word-left "Ctrl+ArrowRight" 'move-word-right
   "Ctrl+Shift+ArrowLeft" 'select-word-left
   "Ctrl+Shift+ArrowRight" 'select-word-right
+  ;; The grammar: an arrow moves, Shift selects on the way, Ctrl takes a
+  ;; bigger unit (word, paragraph), Alt moves lines, Ctrl+Alt is about
+  ;; cursors (seek a character, add a cursor).
+  "Ctrl+ArrowUp" 'move-paragraph-up "Ctrl+ArrowDown" 'move-paragraph-down
+  "Ctrl+Shift+ArrowUp" 'select-paragraph-up
+  "Ctrl+Shift+ArrowDown" 'select-paragraph-down
+  "Ctrl+Alt+ArrowRight" 'seek-right "Ctrl+Alt+ArrowLeft" 'seek-left
+  "Ctrl+Alt+Shift+ArrowRight" 'select-seek-right
+  "Ctrl+Alt+Shift+ArrowLeft" 'select-seek-left
+  "Ctrl+Alt+ArrowUp" 'add-cursor-above "Ctrl+Alt+ArrowDown" 'add-cursor-below
+  "Alt+ArrowLeft" 'jump-back "Alt+ArrowRight" 'jump-forward
+  "Ctrl+KeyD" 'select-next-occurrence "Ctrl+Shift+KeyD" 'select-all-occurrences
+  "Ctrl+Shift+KeyL" 'split-lines
   "Home" 'move-line-start          "End" 'move-line-end
   "Shift+Home" 'select-line-start  "Shift+End" 'select-line-end
   "Ctrl+Home" 'move-doc-start      "Ctrl+End" 'move-doc-end
@@ -141,6 +175,8 @@
   "ArrowDown" 'picker-next         "Ctrl+KeyN" 'picker-next
   "ArrowUp" 'picker-previous       "Ctrl+KeyP" 'picker-previous
   "PageDown" 'picker-page-down     "PageUp" 'picker-page-up
+  ;; Tab as in Gliver's palette and page's prompts.
+  "Tab" 'picker-next                "Shift+Tab" 'picker-previous
   "Alt+ArrowDown" 'picker-next      "Alt+ArrowUp" 'picker-previous
   "Alt+Shift+ArrowDown" 'picker-next
   "Alt+Shift+ArrowUp" 'picker-previous

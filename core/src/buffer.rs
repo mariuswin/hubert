@@ -14,6 +14,9 @@ use crate::style::StyleLayer;
 #[path = "buffer_lines.rs"]
 mod lines;
 
+#[path = "buffer_cursors.rs"]
+mod cursors;
+
 /// An edit made for you to answer (by the agent): chars `start..end` hold
 /// the proposed text, which was `old` before. It is in the text and the
 /// undo history already, as one step; accepting only drops the record.

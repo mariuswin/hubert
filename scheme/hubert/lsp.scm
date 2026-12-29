@@ -320,5 +320,5 @@ page; Enter goes there, F8 and Shift+F8 walk them."
 (bind-all! global-map
   "F12" 'goto-definition
   "Alt+Period" 'goto-definition
-  "Ctrl+KeyK Ctrl+KeyI" 'describe-at-point
-  "Alt+KeyO KeyP" 'problems)
+  "Alt+KeyI" 'describe-at-point
+  "Alt+KeyP" 'problems)
