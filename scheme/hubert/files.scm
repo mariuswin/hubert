@@ -386,8 +386,7 @@ details, renaming, typeahead (a type-to-select query is running)."
   "F2" 'dired-rename
   "F5" 'dired-refresh
   "Alt+Shift+KeyC" 'dired-copy-path
-  "Ctrl+Shift+KeyN" 'dired-create
-  "Ctrl+KeyR" 'zoxide-jump)
+  "Ctrl+Shift+KeyN" 'dired-create)
 
 (define-keymap dired-rename-map)
 (bind-all! dired-rename-map

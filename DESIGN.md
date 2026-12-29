@@ -431,7 +431,15 @@ a view in Rust.
   dialog, rename, create, copy path, open with the system app (`xdg-open`).
   File jobs suspend the command until they finish, so keys go on working
   during a long copy.
-- Alt+O A lists the installed applications and starts one (`launch.scm`).
+- Programs are commands (`define-program` in `programs.scm`), so the
+  command palette is the launcher and a program takes a key like any
+  command. No `.desktop` parsing: the config names the programs (Schemium
+  ships a `programs.scm`, private ones go in the private overlay).
+- One folder picker (Ctrl+Shift+O, zoxide among its sources); the separate
+  zoxide jump is gone.
+- The palette matches a command's name and the first line of its
+  docstring, and hides the commands of keymaps that are not active here
+  (page and file-browser keymaps).
 - Not carried over from the Emacs setup: embark actions and wgrep, preview
   buffers (Alt+. opens the file for real), narrowing keys, editing the path
   in a find-file prompt, dirvish icons and git columns, the side bar,

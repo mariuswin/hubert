@@ -98,7 +98,7 @@
 (define (current-buffer-name)
   (let ((n (assq 'name (editor-context)))) (if n (cadr n) "")))
 
-(define-command (changes)
+(define-command (vc)
   "Show the changes of the repository you are looking at (git or jj) on the
 *changes* page, with keys to stage, diff, commit and push."
   (let ((repo (if (and changes-root (member (current-buffer-name) changes-pages))
@@ -159,7 +159,7 @@
 
 ;;; ----- keys ---------------------------------------------------------------
 
-(define-command (changes-open)
+(define-command (vc-open)
   "Open the file on this line of the *changes* page."
   (let ((p (changes-here)))
     (if p (open-file (string-append changes-root "/" p)) (message "No file on this line"))))
@@ -172,23 +172,23 @@
           (changes-sync! (string-append command " -- " (shell-quote p)))
           (message "Put the cursor on a file")))))
 
-(define-command (changes-stage)
+(define-command (vc-stage)
   "git: stage the file on this line."
   (changes-on-file "git add"))
 
-(define-command (changes-unstage)
+(define-command (vc-unstage)
   "git: unstage the file on this line."
   (changes-on-file "git restore --staged"))
 
-(define-command (changes-stage-all)
+(define-command (vc-stage-all)
   "git: stage every change."
   (when (eq? changes-vcs 'git) (changes-sync! "git add -A")))
 
-(define-command (changes-unstage-all)
+(define-command (vc-unstage-all)
   "git: unstage everything."
   (when (eq? changes-vcs 'git) (changes-sync! "git reset -q")))
 
-(define-command (changes-diff)
+(define-command (vc-diff)
   "The diff of the file on this line, or of everything on a heading line,
 on the *diff* page."
   (let* ((p (changes-here))
@@ -204,23 +204,23 @@ on the *diff* page."
                                         ((jj) (string-append "jj --no-pager --color never diff --git" file))))))
       (show-lines "*diff*" (if (null? lines) (list "(no diff)") lines)))))
 
-(define-command (changes-commit)
+(define-command (vc-commit)
   "git: commit what is staged; jj: describe the working copy. The message
 is written in Hubert; save and close it to finish."
   (case changes-vcs
     ((git) (changes-run! (string-append "GIT_EDITOR=" (shell-quote (hubert-editor)) " git commit")))
     ((jj) (changes-run! (string-append "JJ_EDITOR=" (shell-quote (hubert-editor)) " jj describe")))))
 
-(define-command (changes-new)
+(define-command (vc-new)
   "jj: start a new change on top of the working copy."
   (when (eq? changes-vcs 'jj)
     (changes-sync! "jj new")))
 
-(define-command (changes-push)
+(define-command (vc-push)
   "Push: git push, or jj git push."
   (changes-run! (case changes-vcs ((git) "git push") ((jj) "jj git push"))))
 
-(define-command (changes-log)
+(define-command (vc-log)
   "The recent history on the *log* page."
   (let-values (((lines _) (sh-lines changes-root
                                     (case changes-vcs
@@ -228,23 +228,23 @@ is written in Hubert; save and close it to finish."
                                       ((jj) "jj --no-pager --color never log -n 50")))))
     (show-lines "*log*" lines)))
 
-(define-command (changes-refresh)
+(define-command (vc-refresh)
   "Read the repository again."
   (changes-render!))
 
-(define-keymap changes-map)
-(bind-all! changes-map
-  "Enter" 'changes-open
-  "KeyS" 'changes-stage
-  "KeyU" 'changes-unstage
-  "Shift+KeyS" 'changes-stage-all
-  "Shift+KeyU" 'changes-unstage-all
-  "KeyD" 'changes-diff
-  "KeyC" 'changes-commit
-  "KeyN" 'changes-new
-  "KeyP" 'changes-push
-  "KeyL" 'changes-log
-  "KeyG" 'changes-refresh)
-(set-buffer-keymap! changes-buffer 'changes-map)
+(define-keymap vc-map)
+(bind-all! vc-map
+  "Enter" 'vc-open
+  "KeyS" 'vc-stage
+  "KeyU" 'vc-unstage
+  "Shift+KeyS" 'vc-stage-all
+  "Shift+KeyU" 'vc-unstage-all
+  "KeyD" 'vc-diff
+  "KeyC" 'vc-commit
+  "KeyN" 'vc-new
+  "KeyP" 'vc-push
+  "KeyL" 'vc-log
+  "KeyG" 'vc-refresh)
+(set-buffer-keymap! changes-buffer 'vc-map)
 
-(bind! global-map "Alt+KeyO KeyG" 'changes)
+(bind! global-map "Alt+KeyO KeyG" 'vc)

@@ -414,7 +414,11 @@ mod tests {
         assert_eq!(head(&v), "picker", "{v:?}");
         let id = v.items()[1].clone();
         let items = v.items()[2].get_list("items").unwrap();
-        let i = items.iter().position(|it| it.items()[0] == Value::str("picker-toggle-layout")).unwrap();
+        // An item reads "name  first docstring line".
+        let i = items
+            .iter()
+            .position(|it| it.items()[0].as_str().is_some_and(|t| t.starts_with("picker-toggle-layout  ")))
+            .unwrap();
         assert_eq!(head(&next(&answer)), "done");
         let pick = Value::List(vec![Value::sym("item"), Value::Int(i as i64)]);
         assert!(link.send(Value::List(vec![Value::sym("resume"), id, pick])));

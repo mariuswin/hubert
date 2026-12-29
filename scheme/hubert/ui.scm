@@ -65,6 +65,13 @@ like consult: Alt+. previews, line search follows the selection), 'window
           (set-option! (opt-name o) v)
           (message "~a = ~s" (opt-name o) v))))))
 
+;; The docstring's first sentence on one line: up to the first ". " (or
+;; the end), line breaks read as spaces.
+(define (first-sentence s)
+  (let* ((flat (string-map (lambda (c) (if (char=? c #\newline) #\space c)) s))
+         (end (string-contains flat ". ")))
+    (if end (substring flat 0 (+ end 1)) flat)))
+
 (define (first-line s)
   (let loop ((i 0))
     (cond ((= i (string-length s)) s)

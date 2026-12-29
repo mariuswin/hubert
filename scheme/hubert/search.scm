@@ -19,13 +19,6 @@ matching), like consult-dir."
                                 (list 'walk (home-directory) 'dirs 500000 3)))))
     (when r (visit r))))
 
-(define-command (zoxide-jump)
-  "Pick a folder from zoxide, then every other folder under ~."
-  (let ((r (pick "zoxide" 'mode 'orderless 'scheme 'path 'dedupe #t
-                 'groups '("zoxide" "Other folders")
-                 'sources (list '(zoxide 0) (list 'walk (home-directory) 'dirs 500000 1)))))
-    (when r (visit r))))
-
 (define-command (find-file)
   "Pick a file below the current folder, like fd."
   (let* ((root (current-directory*))
@@ -62,24 +55,47 @@ Escape goes back, like consult-line."
     (when r (visit r))))
 
 (define-command (command-palette)
-  "Pick any command by name and run it."
-  (let ((r (pick "Command" 'mode 'orderless
-                 'items (map (lambda (c)
-                               (candidate (symbol->string (command-name c))
-                                          (command-name c)
-                                          (let ((key (shortest-key (command-name c))))
-                                            (if key
-                                                (string-append (first-line (command-doc c)) "   " key)
-                                                (first-line (command-doc c))))))
-                             (filter (lambda (c) (not (memq (command-name c) hidden-from-palette)))
-                                     (all-commands))))))
+  "Pick any command by name or by what it does, and run it. Commands of a
+page (bound only in its own keymap) show on that page only."
+  (let* ((ctx (or (editor-context) (quote ())))
+         (here (append (if (assq 'folder ctx) '(dired-map dired-rename-map) '())
+                       (let ((name (assq 'name ctx)))
+                         (if name
+                             (let ((km (assoc (cadr name) *buffer-keymaps*)))
+                               (if km (list (cdr km)) '()))
+                             '()))))
+         (r (pick "Command" 'mode 'orderless
+                  'items (map (lambda (c)
+                                (let ((name (symbol->string (command-name c)))
+                                      (key (shortest-key (command-name c))))
+                                  (candidate (string-append name "  " (first-sentence (command-doc c)))
+                                             (command-name c)
+                                             (or key ""))))
+                              (filter (lambda (c)
+                                        (and (not (memq (command-name c) hidden-from-palette))
+                                             (in-place? (command-name c) here)))
+                                      (all-commands))))))
     (when r (run-command r))))
+
+;; The keymaps active everywhere in a text buffer; every other keymap
+;; belongs to one place (a page, the file browser, the picker).
+(define everywhere-keymaps '(cua-map global-map))
+
+(define (in-place? name here)
+  "Whether command NAME belongs in the palette where HERE (the keymaps of
+the current place) are active: it is bound nowhere, or in a keymap that is
+active everywhere or in one of HERE."
+  (let ((names (filter-map (lambda (km)
+                             (and (exists (lambda (b) (eq? (cdr b) name)) (keymap-bindings (cdr km)))
+                                  (car km)))
+                           *keymaps*)))
+    (or (null? names)
+        (exists (lambda (n) (or (memq n here) (memq n everywhere-keymaps))) names))))
 
 ;; Commands that only make sense on a key in a particular place.
 (define hidden-from-palette
   '(move-left move-right move-up move-down select-left select-right select-up
-    select-down picker-next picker-previous picker-page-down picker-page-up
-    picker-accept picker-cancel picker-toggle-fuzzy picker-preview))
+    select-down))
 
 (bind-all! global-map
   "Ctrl+KeyP" 'recent-files
@@ -96,5 +112,4 @@ Escape goes back, like consult-line."
   "Alt+KeyM KeyF KeyG" 'search-project
   "Alt+KeyM KeyF KeyS" 'search-project-literal
   "Alt+KeyM KeyF KeyL" 'search-lines
-  "Alt+KeyM KeyF KeyD" 'find-folder
-  "Alt+KeyM KeyF KeyZ" 'zoxide-jump)
+  "Alt+KeyM KeyF KeyD" 'find-folder)

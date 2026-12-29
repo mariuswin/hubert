@@ -1,5 +1,5 @@
 # Hubert
-test
+
 SHORT: Extremely zen text editor, with paper like user interface and super immersive and natural cooperation with your AI. Infinitely configurable like emacs but delivered with a sane, polished and opinionated standard configuration.
 
 Can be used in conjuction with Gliver in Guix for a fully configured Guile Scheme system.
@@ -346,14 +346,18 @@ or a regular expression, case-insensitive unless it has a capital) or fzf
 | Ctrl+O | Files below this folder, like fd (hidden and git-ignored skipped, up to 50,000) | orderless |
 | Ctrl+Shift+F | File contents in the project (nearest folder with `.git`), like ripgrep; every word must match. `#term#filter` searches for `term` and filters the results by `filter`. Up to 200,000 hits | orderless |
 | Ctrl+Alt+F, Alt+M F S | The same, but the typed text is one fixed string, spaces and punctuation included, like `rg -F` | orderless |
-| Ctrl+R (file browser), Alt+M F Z | zoxide's folders, then all others | orderless |
 | Alt+O B | Open buffers | orderless |
-| Alt+O A | Programs to start (the installed applications); a program runs on its own and its window opens beside Hubert's; one that needs a terminal runs in `(option 'terminal)` | orderless |
-| Ctrl+Shift+P | Command palette: every command with its docstring and key | orderless |
+| Ctrl+Shift+P | Command palette: every command with its docstring and key; words match the name and the first line of the docstring (`jj` finds `vc`). A page's commands appear only on that page, the file browser's only in it | orderless |
 
 The Emacs `M-m f` leader works too: Alt+M F R (recent), F G (project
 search), F L (lines), F D (folders), F F (Open dialog). Alt+O Alt+J opens
 the file browser at the current file.
+
+Programs are commands: `(define-program 'firefox "firefox" "The web
+browser")` in your config makes `firefox`, which Ctrl+Shift+P finds by
+name or description ("browser") and starts on its own, outside Hubert;
+`#:terminal #t` runs it in `(option 'terminal)`. Hubert reads no
+`.desktop` files: the programs are the ones your config names.
 
 File lists come from `fd` and content search from `rg`, which must be on
 `PATH` (the dev shell has both); your `~/.config/fd/ignore` and
@@ -408,7 +412,7 @@ gives `E2 W5`.
 
 ### Changes page (git and jj)
 
-**Alt+O G** (`changes`) shows the repository of the folder you are looking
+**Alt+O G** (`vc`) shows the repository of the folder you are looking
 at on the `*changes*` page: jj when it has a `.jj` folder (also next to
 `.git`), else git. Its lines are what the program prints (`git status
 --porcelain`, `jj diff --summary`). On a file's line: **Enter** opens it,
@@ -445,7 +449,7 @@ listing and does type-to-select.
 | F5 | Refresh |
 | Shift+Enter | Open with the system app (`xdg-open`) |
 | Alt+Shift+C | Copy the full path |
-| Ctrl+O, Ctrl+R | Find a file below this folder; jump to a zoxide folder |
+| Ctrl+O | Find a file below this folder (Ctrl+Shift+O picks any folder, zoxide's among them) |
 
 Without keys, from Ctrl+Shift+P: `dired-copy-to` and `dired-move-to` (pick
 the destination among zoxide's and recent folders), `dired-mark-matching`
