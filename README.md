@@ -69,7 +69,7 @@ Options:
 
 ```
 hubert [FILE] [--font FAMILY] [--font-size PX] [--no-wrap] [--size WxH] [--fullscreen]
-       [--standalone] [--bench-scroll [--bench-out FILE] [--bench-frames-scale F]]
+       [--standalone] [--wait] [--bench-scroll [--bench-out FILE] [--bench-frames-scale F]]
 ```
 
 One Hubert process serves every window on a display: when one is already
@@ -77,6 +77,9 @@ running, `hubert FILE` opens FILE in a new window of it and returns at once
 (like `emacsclient -c`). The new window looks like the others; `--font`,
 `--size` and `--no-wrap` apply only when a new process starts.
 `--standalone` starts a separate process, for example to measure startup.
+`hubert --wait FILE` returns only when that window closes, or when Ctrl+W
+closes FILE: set `EDITOR="hubert --wait"` and git's commit messages open in
+Hubert.
 
 Without `--font`, Hubert uses the first installed family of Inter, Noto Sans,
 IBM Plex Sans, Cantarell, Source Sans 3, Ubuntu, DejaVu Sans, Liberation Sans,
@@ -290,7 +293,7 @@ These are the bindings in `scheme/hubert/*.scm`.
 | Escape | Drop extra cursors, then the selection |
 | Ctrl+S, Ctrl+Shift+S | Save, save as (portal file dialog) |
 | Ctrl+W | Close the buffer (asks before discarding unsaved changes) |
-| Ctrl+Q | Quit (asks before discarding unsaved changes) |
+| Ctrl+Q | Close this window (asks before discarding its unsaved changes); Hubert ends with its last window |
 
 Mouse: click to place the cursor, Shift+click and drag to select, wheel to
 scroll, drag the scrollbar on the right.

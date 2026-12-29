@@ -10,7 +10,9 @@
 //! The first `hubert` listens on a Unix socket (one per display). A later
 //! `hubert FILE` on the same display sends FILE there, and the running
 //! process opens it in a new window, without a second process (as
-//! `emacsclient -c` does). `--standalone` starts a process of its own.
+//! `emacsclient -c` does). With `--wait` the command returns only when that
+//! window closes, so Hubert can be `EDITOR` for git. `--standalone` starts a
+//! process of its own.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -54,11 +56,15 @@ pub struct Open {
     /// The scroll benchmark: frame pacing off, and a hook once the file is
     /// loaded.
     pub bench: Option<crate::bench::ScrollBench>,
+    /// A `hubert --wait` waiting on the socket: told `done` when the window
+    /// closes.
+    pub waiter: Option<UnixStream>,
 }
 
 struct Entry {
     handle: AnyWindowHandle,
     ws: WeakEntity<Workspace>,
+    waiter: Option<UnixStream>,
 }
 
 pub struct Windows {
@@ -74,6 +80,18 @@ impl Global for Windows {}
 pub fn init(link: Link, requests: UnboundedReceiver<Request>, defaults: Defaults, cx: &mut App) {
     cx.set_global(Windows { link, defaults, next: 1, open: HashMap::new() });
     route(requests, cx);
+    // A closed window leaves the table; a `hubert --wait` on it is let go.
+    cx.on_window_closed(|cx, closed| {
+        let windows = cx.global_mut::<Windows>();
+        let gone: Vec<WindowId> =
+            windows.open.iter().filter(|(_, e)| e.handle.window_id() == closed).map(|(id, _)| *id).collect();
+        for id in gone {
+            if let Some(Entry { waiter: Some(mut w), .. }) = windows.open.remove(&id) {
+                let _ = w.write_all(b"done\n");
+            }
+        }
+    })
+    .detach();
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(TICK).await;
@@ -113,7 +131,7 @@ pub fn open(how: Open, cx: &mut App) {
         thermal_frame_interval: if bench_mode { None } else { defaults.thermal_frame_interval },
         ..Default::default()
     };
-    let Open { file, bench, .. } = how;
+    let Open { file, bench, waiter, .. } = how;
     let window = cx.open_window(options, move |window, cx| {
         let ws = cx.new(|cx| {
             let mut ws = Workspace::new(d.theme, d.style, d.wrap, d.ui_font, link, settings, window, cx);
@@ -126,6 +144,11 @@ pub fn open(how: Open, cx: &mut App) {
                 }));
             }
             if let Some(path) = file {
+                // Closing the waited-for file closes its window, as
+                // emacsclient's C-x # finishes the edit.
+                if waiter.is_some() {
+                    ws.close_window_with = Some(path.clone());
+                }
                 ws.open_path(path, None, window, cx);
             }
             ws
@@ -152,7 +175,9 @@ pub fn open(how: Open, cx: &mut App) {
             ws.update(cx, |ws, cx| ws.quit(&crate::workspace::Quit, window, cx));
             false
         });
-        cx.global_mut::<Windows>().open.insert(id, Entry { handle: window.window_handle(), ws: ws.downgrade() });
+        cx.global_mut::<Windows>()
+            .open
+            .insert(id, Entry { handle: window.window_handle(), ws: ws.downgrade(), waiter });
         ws
     });
     cx.spawn(async move |cx| {
@@ -245,32 +270,44 @@ fn socket_path() -> PathBuf {
     dir.join(format!("hubert-{display}.sock"))
 }
 
-/// Hands `file` to a Hubert running on this display. True if one took it.
-/// The line is `open\tPATH` (`open-fullscreen\tPATH`), PATH absolute or
-/// empty.
-pub fn hand_over(file: Option<&Path>, fullscreen: bool) -> bool {
+/// Hands `file` to a Hubert running on this display. True if one took it;
+/// with `wait`, only once its window has closed. The line is
+/// `open<TAB>FLAGS<TAB>PATH`: FLAGS a comma list of `fullscreen` and
+/// `wait`, PATH absolute or empty.
+pub fn hand_over(file: Option<&Path>, fullscreen: bool, wait: bool) -> bool {
     let Ok(mut stream) = UnixStream::connect(socket_path()) else { return false };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let file = file.map(|f| std::path::absolute(f).unwrap_or_else(|_| f.to_path_buf()));
-    let verb = if fullscreen { "open-fullscreen" } else { "open" };
-    let line = format!("{verb}\t{}\n", file.as_deref().map(|f| f.to_string_lossy()).unwrap_or_default());
+    let flags: Vec<&str> = [(fullscreen, "fullscreen"), (wait, "wait")].iter().filter(|f| f.0).map(|f| f.1).collect();
+    let line =
+        format!("open\t{}\t{}\n", flags.join(","), file.as_deref().map(|f| f.to_string_lossy()).unwrap_or_default());
     if stream.write_all(line.as_bytes()).is_err() {
         return false;
     }
+    let mut reader = BufReader::new(stream);
     let mut reply = String::new();
-    BufReader::new(stream).read_line(&mut reply).is_ok() && reply.trim() == "ok"
+    if reader.read_line(&mut reply).is_err() || reply.trim() != "ok" {
+        return false;
+    }
+    if wait {
+        // As long as the window is open; a Hubert that ends also ends it.
+        let _ = reader.get_ref().set_read_timeout(None);
+        let mut done = String::new();
+        let _ = reader.read_line(&mut done);
+    }
+    true
 }
 
-/// What a line from `hand_over` asks for.
-fn parse_line(line: &str) -> Option<Open> {
-    let (verb, rest) = line.trim_end_matches('\n').split_once('\t')?;
-    let fullscreen = match verb {
-        "open" => false,
-        "open-fullscreen" => true,
-        _ => return None,
-    };
-    let file = (!rest.is_empty()).then(|| PathBuf::from(rest));
-    Some(Open { file, fullscreen, bench: None })
+/// What a line from `hand_over` asks for, and whether it waits.
+fn parse_line(line: &str) -> Option<(Open, bool)> {
+    let mut fields = line.trim_end_matches('\n').splitn(3, '\t');
+    if fields.next()? != "open" {
+        return None;
+    }
+    let flags: Vec<&str> = fields.next()?.split(',').collect();
+    let path = fields.next()?;
+    let file = (!path.is_empty()).then(|| PathBuf::from(path));
+    Some((Open { file, fullscreen: flags.contains(&"fullscreen"), ..Default::default() }, flags.contains(&"wait")))
 }
 
 /// Listens for other `hubert` commands on this display.
@@ -303,11 +340,14 @@ pub fn serve(cx: &mut App) {
             if reader.read_line(&mut line).is_err() {
                 continue;
             }
-            let Some(how) = parse_line(&line) else { continue };
+            let Some((mut how, wait)) = parse_line(&line) else { continue };
+            let _ = (&stream).write_all(b"ok\n");
+            if wait {
+                how.waiter = stream.try_clone().ok();
+            }
             if tx.unbounded_send(how).is_err() {
                 return;
             }
-            let _ = (&stream).write_all(b"ok\n");
         }
     });
     if let Err(e) = spawned {
@@ -334,12 +374,12 @@ mod tests {
 
     #[test]
     fn socket_lines() {
-        let o = parse_line("open\t/tmp/a b.txt\n").unwrap();
+        let (o, wait) = parse_line("open\t\t/tmp/a b.txt\n").unwrap();
         assert_eq!(o.file.as_deref(), Some(Path::new("/tmp/a b.txt")));
-        assert!(!o.fullscreen);
-        let o = parse_line("open-fullscreen\t\n").unwrap();
-        assert!(o.file.is_none() && o.fullscreen);
-        assert!(parse_line("close\t/tmp/a\n").is_none());
-        assert!(parse_line("open\n").is_none());
+        assert!(!o.fullscreen && !wait);
+        let (o, wait) = parse_line("open\tfullscreen,wait\t\n").unwrap();
+        assert!(o.file.is_none() && o.fullscreen && wait);
+        assert!(parse_line("close\t\t/tmp/a\n").is_none());
+        assert!(parse_line("open\t/tmp/a\n").is_none());
     }
 }

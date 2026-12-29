@@ -55,15 +55,18 @@ struct Args {
     size: Option<(f32, f32)>,
     fullscreen: bool,
     standalone: bool,
+    wait: bool,
 }
 
 const USAGE: &str = "usage: hubert [FILE] [--font FAMILY] [--font-size PX] [--no-wrap]
-              [--size WxH] [--fullscreen] [--standalone]
+              [--size WxH] [--fullscreen] [--standalone] [--wait]
               [--bench-scroll [--bench-out FILE] [--bench-frames-scale F]]
 
 A Hubert already running on this display opens FILE in a new window that
 looks like its others (--font, --size and --no-wrap apply to a new process
-only); --standalone starts a process of its own instead.
+only); --standalone starts a process of its own instead. With --wait,
+hubert returns only when that window closes (or the file's buffer is closed
+with Ctrl+W), so it can be EDITOR for git.
 
 Keys and commands are defined in Scheme (scheme/hubert/*.scm, then
 ~/.config/hubert/init.scm). Ctrl+Shift+P lists every command.";
@@ -80,6 +83,7 @@ fn parse_args() -> Result<Args, String> {
         size: None,
         fullscreen: false,
         standalone: false,
+        wait: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -96,6 +100,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--fullscreen" => a.fullscreen = true,
             "--standalone" => a.standalone = true,
+            "--wait" => a.wait = true,
             "--size" => {
                 let v = val("--size")?;
                 let (w, h) = v.split_once('x').ok_or("--size takes WxH")?;
@@ -157,9 +162,12 @@ fn main() {
 
     // One process for every window: a running Hubert takes the file.
     let shared = !args.standalone && !args.bench;
-    if shared && windows::hand_over(args.file.as_deref(), args.fullscreen) {
+    if shared && windows::hand_over(args.file.as_deref(), args.fullscreen, args.wait) {
         return;
     }
+    // Waiting with no Hubert running: a process of its own, which ends with
+    // its window instead of serving later ones.
+    let shared = shared && !args.wait;
 
     gpui_platform::application().run(move |cx: &mut App| {
         cx.set_prompt_builder(prompt::build);
@@ -180,7 +188,10 @@ fn main() {
         };
         windows::init(link, requests, defaults, cx);
         let bench = args.bench.then(|| bench::ScrollBench::new(args.bench_out.clone(), args.bench_scale));
-        windows::open(windows::Open { file: args.file.clone(), fullscreen: args.fullscreen, bench }, cx);
+        windows::open(
+            windows::Open { file: args.file.clone(), fullscreen: args.fullscreen, bench, ..Default::default() },
+            cx,
+        );
         if shared {
             windows::serve(cx);
         }

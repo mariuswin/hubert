@@ -62,11 +62,18 @@ query waits for the UI thread.
 
 One process has every window on a display. The first `hubert` listens on
 `$XDG_RUNTIME_DIR/hubert-$WAYLAND_DISPLAY.sock`; a later `hubert FILE`
-sends the line `open<TAB>/abs/path` (`open-fullscreen` for `--fullscreen`)
-there, gets `ok` and exits, and the running process opens FILE in a new
-window (as `emacsclient -c` does). `--standalone` and the scroll benchmark
-start a process of their own. The process ends with its last window and
-removes the socket.
+sends the line `open<TAB>FLAGS<TAB>/abs/path` there (FLAGS: `fullscreen`,
+`wait`), gets `ok` and exits, and the running process opens FILE in a new
+window (as `emacsclient -c` does). With `--wait` it exits only when the
+server writes `done`: when that window closes, or when Ctrl+W closes FILE's
+buffer, which then closes the window too; so `hubert --wait` can be git's
+editor. `--standalone`, the scroll benchmark and a `--wait` with no Hubert
+running start a process of their own. Ctrl+Q (`quit`) closes its own window;
+the process ends with its last window and removes the socket.
+
+A window's title is the buffer's name, then its project (the nearest folder
+with `.git`): `main.rs · hubert`, `src/ · hubert`. Gliver's tabs are narrow,
+and the name is what tells them apart.
 
 Startup: Hubert's own part (Scheme boot and load included, on its thread)
 is done about 8 ms after launch; the rest of the ~120 ms to the first

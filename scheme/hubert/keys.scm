@@ -66,7 +66,7 @@
 (define-builtin save-as "Save the current file under a new name.")
 (define-builtin open-dialog "Open a file with the system file dialog.")
 (define-builtin close-buffer "Close the current buffer.")
-(define-builtin quit "Quit Hubert (asks about unsaved changes).")
+(define-builtin quit "Close this window (asks about its unsaved changes); Hubert ends with its last window.")
 (define-builtin toggle-wrap "Turn soft wrap on or off.")
 
 ;;; ----- pickers ------------------------------------------------------------

@@ -236,6 +236,11 @@ pub struct Workspace {
     ui_font: SharedString,
     /// Called once after the first file finished loading (benchmark hook).
     pub on_loaded: Option<OnLoaded>,
+    /// Closing this file's buffer closes the window (`hubert --wait`).
+    pub close_window_with: Option<PathBuf>,
+    /// The project (folder with `.git`) of each folder a title was asked
+    /// for, so a frame does not look at the disk.
+    projects: std::cell::RefCell<HashMap<PathBuf, Option<String>>>,
     link: Link,
     keys: Keys,
     /// Child processes Scheme talks to (the agent's harness).
@@ -281,6 +286,8 @@ impl Workspace {
             title: String::new(),
             ui_font,
             on_loaded: None,
+            close_window_with: None,
+            projects: Default::default(),
             link,
             keys: Keys::default(),
             processes: Default::default(),
@@ -2081,9 +2088,19 @@ impl Workspace {
 
     fn close_buffer(&mut self, _: &CloseBuffer, window: &mut Window, cx: &mut Context<Self>) {
         let i = self.active;
-        let editors = self.active_editor().cloned().into_iter().collect();
+        let editors: Vec<Entity<Editor>> = self.active_editor().cloned().into_iter().collect();
+        let same = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let finishes = match (&self.close_window_with, editors.first().and_then(|e| e.read(cx).buffer.path().map(same)))
+        {
+            (Some(waited), Some(path)) => same(waited) == path,
+            _ => false,
+        };
         self.confirm_discard(editors, window, cx, move |ws, window, cx| {
             if i >= ws.items.len() {
+                return;
+            }
+            if finishes {
+                window.remove_window();
                 return;
             }
             ws.items.remove(i);
@@ -2150,9 +2167,11 @@ impl Workspace {
         .detach();
     }
 
+    /// Closes this window (asking about its unsaved changes); Hubert ends
+    /// with its last window.
     pub fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
         let editors = self.all_editors();
-        self.confirm_discard(editors, window, cx, |_, _, cx| cx.quit());
+        self.confirm_discard(editors, window, cx, |_, window, _| window.remove_window());
     }
 
     /// A built-in status line segment (see `status.rs`); None for names
@@ -2211,15 +2230,41 @@ impl Workspace {
         }
     }
 
+    /// `name · project`, or `name` outside a project (and in its top folder).
+    fn titled(&self, name: String, folder: Option<&Path>) -> String {
+        let Some(folder) = folder else { return name };
+        let project = self
+            .projects
+            .borrow_mut()
+            .entry(folder.to_path_buf())
+            .or_insert_with(|| {
+                let root = folder.ancestors().find(|d| d.join(".git").exists())?;
+                Some(root.file_name()?.to_string_lossy().into_owned())
+            })
+            .clone();
+        match project {
+            Some(p) if format!("{p}/") != name => format!("{name} · {p}"),
+            _ => name,
+        }
+    }
+
     /// The window title, the status line's left and right texts, and the
     /// running head.
     fn status(&self, cx: &App) -> (String, String, String, String) {
+        // The title names the buffer, then its project: Gliver's tabs are
+        // narrow, and the buffer is what tells them apart.
         let (context, title) = match self.items.get(self.active) {
             Some(Item::Text(e)) => {
                 let b = &e.read(cx).buffer;
-                ("text", format!("{}{} — Hubert", if b.is_modified() { "• " } else { "" }, b.display_name()))
+                let name = format!("{}{}", if b.is_modified() { "• " } else { "" }, b.display_name());
+                ("text", self.titled(name, b.path().and_then(Path::parent)))
             }
-            Some(Item::Dir(b)) => ("dired", format!("{} — Hubert", b.read(cx).title())),
+            Some(Item::Dir(b)) => {
+                let dir = &b.read(cx).dir;
+                let name = dir.file_name().map_or("/".into(), |n| format!("{}/", n.to_string_lossy()));
+                let name = if Some(dir.as_path()) == std::env::home_dir().as_deref() { "~".into() } else { name };
+                ("dired", self.titled(name, Some(dir)))
+            }
             None => return ("Hubert".into(), String::new(), String::new(), String::new()),
         };
         let named = |n: &str| self.segment(n, cx);
