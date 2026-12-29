@@ -1,5 +1,6 @@
 /* Functions over the macros of libguile.h, so Rust can call them.
    Everything here runs on the Scheme thread only. */
+#include <gc/gc.h>
 #include <libguile.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -68,5 +69,21 @@ void hs_define_gsubr(const char *name, int nargs, void *fn) {
   scm_c_define_gsubr(name, nargs, 0, 0, (scm_t_subr)fn);
 }
 
-void hs_init(void) { scm_init_guile(); }
+/* Which libraries' static data the collector scans for roots: Hubert's own
+   and Guile's (libguile, its extensions, libgc), not the others. Libraries
+   such as Vulkan's drivers are loaded and unloaded by the UI thread, which
+   the collector does not stop; scanning one while it is unmapped crashed
+   Hubert when a collection ran during startup. No Scheme object lives in
+   their data. */
+static int hs_static_roots(const char *name, void *start, size_t size) {
+  (void)start;
+  (void)size;
+  return name == NULL || name[0] == '\0' || strstr(name, "guile") != NULL ||
+         strstr(name, "libgc") != NULL;
+}
+
+void hs_init(void) {
+  GC_register_has_static_roots_callback(hs_static_roots);
+  scm_init_guile();
+}
 SCM hs_eval_string(const char *src) { return scm_c_eval_string(src); }
