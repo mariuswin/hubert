@@ -97,9 +97,6 @@ pub struct LineStyle {
     /// The line's text takes no height (all of it is hidden, for example
     /// inside a rendered multi-line formula); its blocks still show.
     pub collapse: bool,
-    /// A wrap width of its own, wider than the view's (code in rendered
-    /// markup may run past the measure, as tables do).
-    pub wrap: Option<f32>,
 }
 
 /// Space above and below a block object.

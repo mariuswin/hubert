@@ -151,6 +151,8 @@ pub struct TableBlock {
     /// (a cursor there shows the source).
     pub line_start: usize,
     pub line_end: usize,
+    /// The start char of each line: row `i` of the table is line `i`.
+    pub lines: Vec<usize>,
     pub table: Table,
 }
 
@@ -282,6 +284,158 @@ fn table(lines: &[&str], syntax: Syntax) -> Option<Table> {
     Some(Table { rows, align, header, org })
 }
 
+/// A cell's text as it reads: links show their text, and code and
+/// emphasis markers go.
+pub fn plain_cell(cell: &str, org: bool) -> String {
+    use std::sync::LazyLock;
+    static MD: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
+        [
+            (r"!?\[([^\]]*)\]\([^)]*\)", "$1"),
+            (r"`([^`]*)`", "$1"),
+            (r"\*\*(.+?)\*\*", "$1"),
+            (r"__(.+?)__", "$1"),
+            (r"\*([^*\s](?:[^*]*[^*\s])?)\*", "$1"),
+            (r"<[^>]+>", ""),
+        ]
+        .iter()
+        .map(|(re, to)| (Regex::new(re).unwrap(), *to))
+        .collect()
+    });
+    static ORG: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
+        let mut rules = vec![
+            (Regex::new(r"\[\[[^\]]*\]\[([^\]]*)\]\]").unwrap(), "$1"),
+            (Regex::new(r"\[\[([^\]]*)\]\]").unwrap(), "$1"),
+        ];
+        // =verbatim=, ~code~, *bold*, /italic/, +strike+, _under_: the
+        // marker after a space or an opening bracket, before a space or
+        // punctuation.
+        for m in ["=", "~", r"\*", "/", r"\+", "_"] {
+            let re = format!(r#"(^|[\s(\['"]){m}([^\s](?:.*?[^\s])?){m}($|[\s.,;:!?)\]'"-])"#);
+            rules.push((Regex::new(&re).unwrap(), "$1$2$3"));
+        }
+        rules
+    });
+    let mut text = cell.to_string();
+    for (re, to) in if org { ORG.iter() } else { MD.iter() } {
+        // Twice: neighbours such as `=a= =b=` share the space between.
+        text = re.replace_all(&text, *to).into_owned();
+        text = re.replace_all(&text, *to).into_owned();
+    }
+    text
+}
+
+/// What goes between two columns of a table set as text.
+pub const COLUMN_GAP: &str = " │ ";
+
+/// A table set as text in `room` columns of a monospace font, as a
+/// browser lays out an HTML table: columns as wide as their cells when
+/// that fits, else each keeps its longest word and the rest of the room
+/// goes to the columns that want more, and cells wrap at spaces within
+/// their column. For each row, its lines; a rule is one line of `─`.
+pub fn lay_out_table(table: &Table, room: usize) -> Vec<Vec<String>> {
+    let columns = table.align.len().max(1);
+    let cells: Vec<Vec<String>> =
+        table.rows.iter().map(|r| r.iter().map(|c| plain_cell(c, table.org)).collect()).collect();
+    let width = |s: &str| s.chars().count();
+    let mut natural = vec![1usize; columns];
+    let mut least = vec![1usize; columns];
+    for row in &cells {
+        for (c, cell) in row.iter().enumerate().take(columns) {
+            natural[c] = natural[c].max(width(cell));
+            least[c] = least[c].max(cell.split_whitespace().map(width).max().unwrap_or(0));
+        }
+    }
+    let gap = width(COLUMN_GAP);
+    let avail = room.saturating_sub(gap * (columns - 1)).max(columns);
+    let widths: Vec<usize> = if natural.iter().sum::<usize>() <= avail {
+        natural.clone()
+    } else if least.iter().sum::<usize>() >= avail {
+        // Not even the longest words fit: share the room by them, and
+        // break the words.
+        let total: usize = least.iter().sum();
+        let mut w: Vec<usize> = least.iter().map(|&l| (l * avail / total).max(1)).collect();
+        let mut left = avail.saturating_sub(w.iter().sum());
+        for x in w.iter_mut() {
+            if left == 0 {
+                break;
+            }
+            *x += 1;
+            left -= 1;
+        }
+        w
+    } else {
+        let extra = avail - least.iter().sum::<usize>();
+        let want: Vec<usize> = natural.iter().zip(&least).map(|(n, l)| n - l).collect();
+        let total: usize = want.iter().sum();
+        let mut w: Vec<usize> = least.iter().zip(&want).map(|(l, x)| l + x * extra / total.max(1)).collect();
+        let mut left = avail.saturating_sub(w.iter().sum());
+        // What the rounding left over goes to the columns still short.
+        for c in 0..columns {
+            if left > 0 && w[c] < natural[c] {
+                w[c] += 1;
+                left -= 1;
+            }
+        }
+        w
+    };
+    cells
+        .iter()
+        .map(|row| {
+            if row.is_empty() {
+                let rule: Vec<String> = widths.iter().map(|&w| "─".repeat(w)).collect();
+                return vec![rule.join("─┼─")];
+            }
+            let wrapped: Vec<Vec<String>> =
+                (0..columns).map(|c| wrap_cell(row.get(c).map_or("", String::as_str), widths[c])).collect();
+            let lines = wrapped.iter().map(Vec::len).max().unwrap_or(1).max(1);
+            (0..lines)
+                .map(|i| {
+                    let parts: Vec<String> = (0..columns)
+                        .map(|c| {
+                            let text = wrapped[c].get(i).map_or("", String::as_str);
+                            let pad = widths[c].saturating_sub(width(text));
+                            match table.align.get(c) {
+                                Some('r') => format!("{}{text}", " ".repeat(pad)),
+                                Some('c') => format!("{}{text}{}", " ".repeat(pad / 2), " ".repeat(pad - pad / 2)),
+                                _ => format!("{text}{}", " ".repeat(pad)),
+                            }
+                        })
+                        .collect();
+                    parts.join(COLUMN_GAP).trim_end().to_string()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A cell's text in lines of at most `width` chars, broken at spaces (and
+/// inside words longer than that).
+fn wrap_cell(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let mut word: Vec<char> = word.chars().collect();
+        let used = line.chars().count();
+        if used > 0 && used + 1 + word.len() <= width {
+            line.push(' ');
+            line.extend(&word);
+            continue;
+        }
+        if used > 0 {
+            lines.push(std::mem::take(&mut line));
+        }
+        while word.len() > width {
+            lines.push(word.drain(..width).collect());
+        }
+        line.extend(&word);
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
 /// Finds code blocks and multi-line formulas.
 pub fn scan(rope: &Rope, syntax: Syntax) -> Regions {
     let mut regions = Regions::default();
@@ -294,7 +448,8 @@ pub fn scan(rope: &Rope, syntax: Syntax) -> Regions {
         if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
             let texts: Vec<&str> = lines.iter().map(|l| l.2.as_str()).collect();
             if let Some(table) = table(&texts, syntax) {
-                regions.tables.push(TableBlock { line_start: first.0, line_end: last.1, table });
+                let lines = lines.iter().map(|l| l.0).collect();
+                regions.tables.push(TableBlock { line_start: first.0, line_end: last.1, lines, table });
             }
         }
         lines.clear();
@@ -476,5 +631,57 @@ mod tests {
         let plain = scan(&Rope::from_str("| a | b |\n| c | d |\n"), Syntax::Org);
         assert_eq!(plain.tables[0].table.header, 0, "no rule, no header");
         assert!(scan(&Rope::from_str("| a |\n"), Syntax::Text).tables.is_empty());
+    }
+
+    fn md_table(text: &str) -> Table {
+        scan(&Rope::from_str(text), Syntax::Markdown).tables.remove(0).table
+    }
+
+    #[test]
+    fn cells_read_without_their_markup() {
+        assert_eq!(plain_cell("**Bold** and `code` [site](https://x.y) <br>", false), "Bold and code site ");
+        assert_eq!(plain_cell("=a= ~b~ *c* /d/ [[https://x][link]] [[file:z]]", true), "a b c d link file:z");
+        assert_eq!(plain_cell("a/b/c and 2*3*4", true), "a/b/c and 2*3*4");
+    }
+
+    #[test]
+    fn a_table_that_fits_keeps_its_natural_widths() {
+        let t = md_table("| Name | Count |\n|:-----|------:|\n| `tea` | 3 |\n| cake | 12 |\n");
+        let rows = lay_out_table(&t, 80);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0], vec!["Name │ Count"]);
+        assert_eq!(rows[1], vec!["─────┼──────"]);
+        assert_eq!(rows[2], vec!["tea  │     3"]);
+        assert_eq!(rows[3], vec!["cake │    12"]);
+    }
+
+    #[test]
+    fn a_wide_table_wraps_its_cells_within_the_room() {
+        let long = "words ".repeat(30);
+        let t = md_table(&format!("| Key | Text |\n|---|---|\n| a | {long} |\n"));
+        let rows = lay_out_table(&t, 40);
+        assert!(rows[2].len() > 1, "the long cell wraps: {rows:?}");
+        for line in rows.iter().flatten() {
+            assert!(line.chars().count() <= 40, "{line:?}");
+        }
+        // The short column stays as wide as its header.
+        assert!(rows[2].iter().all(|l| l.starts_with("a   │ ") || l.starts_with("    │ ")), "{rows:?}");
+    }
+
+    #[test]
+    fn words_longer_than_the_room_break() {
+        let t = md_table(&format!("| A | B |\n|---|---|\n| {} | {} |\n", "x".repeat(50), "y".repeat(50)));
+        for line in lay_out_table(&t, 30).iter().flatten() {
+            assert!(line.chars().count() <= 30, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn table_rows_know_their_lines() {
+        let text = "intro\n| a | b |\n|---|---|\n| c | d |\n";
+        let r = scan(&Rope::from_str(text), Syntax::Markdown);
+        let starts: Vec<usize> =
+            text.match_indices('|').filter(|(i, _)| *i == 0 || &text[i - 1..*i] == "\n").map(|m| m.0).collect();
+        assert_eq!(r.tables[0].lines, starts);
     }
 }

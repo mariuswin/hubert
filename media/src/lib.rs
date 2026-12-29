@@ -1,4 +1,4 @@
-//! Pictures, formulas and tables rendered to pixels, for Hubert's object
+//! Pictures and formulas rendered to pixels, for Hubert's object
 //! workers.
 //!
 //! Everything here runs on a worker thread and returns straight-alpha
@@ -6,11 +6,9 @@
 
 mod math;
 mod picture;
-mod table;
 
 pub use math::formula;
 pub use picture::picture;
-pub use table::{Table, table};
 
 /// Pixels: `width` x `height`, straight-alpha RGBA, and for objects that
 /// sit in a line the baseline in pixels from the top.

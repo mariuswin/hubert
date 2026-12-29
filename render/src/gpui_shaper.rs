@@ -32,11 +32,8 @@ pub struct MarkupContext<'a> {
     pub math_size: f32,
     pub math_color: Rgba,
     pub scale: f32,
-    /// The text's font family (tables are set in it).
-    pub family: &'a str,
-    /// The room a table has, from the text's left edge to the window's
-    /// right edge (px): a wider table wraps its cells to fit.
-    pub table_width: f32,
+    /// The text's width (px): tables are set as text within it.
+    pub measure: f32,
 }
 
 impl MarkupContext<'_> {
@@ -53,18 +50,6 @@ impl MarkupContext<'_> {
             size: (self.math_size * 100.0).round() as u32,
             color: self.math_color.0,
             scale: (self.scale * 100.0).round() as u32,
-        };
-        Some(self.objects?.get(&key))
-    }
-
-    fn table(&self, table: &crate::markup::Table) -> Option<(u64, ObjectState)> {
-        let key = ObjectKey::Table {
-            table: table.clone(),
-            size: (self.math_size * 100.0).round() as u32,
-            color: self.math_color.0,
-            family: self.family.to_string(),
-            scale: (self.scale * 100.0).round() as u32,
-            width: self.table_width.max(1.0) as u32,
         };
         Some(self.objects?.get(&key))
     }
@@ -91,10 +76,9 @@ impl MarkupContext<'_> {
         let mut out = LineMarkup::default();
         if self.regions.in_code(char_start, end) {
             // Code keeps the code font under its colours (and no text
-            // ligatures such as TeX's `` and --), and may run as wide as a
-            // table before it wraps. Its fences go, as in a browser.
+            // ligatures such as TeX's `` and --). Its fences go, as in a
+            // browser.
             out.faces.push((0, text.len(), "markup.code".into()));
-            out.wrap = Some(self.table_width);
             let fence = text.trim_start();
             let lower = fence.to_ascii_lowercase();
             if (fence.starts_with("```")
@@ -135,28 +119,17 @@ impl MarkupContext<'_> {
             }
             return out;
         }
-        let LineMarkup { displays, blocks, collapse, .. } = &mut out;
-        let byte_of = |c: usize| crate::view::char_to_byte_clamped(text, c.saturating_sub(char_start));
-        // A table: typeset on its first line, its other lines take no
-        // height.
-        if let Some(t) = self.regions.table_at(char_start, end) {
-            if self.revealed(t.line_start, t.line_end) {
-                return out;
-            }
-            let Some((id, ObjectState::Ready { width, height, ascent })) = self.table(&t.table) else {
-                return out;
-            };
-            if char_start <= t.line_start {
-                displays.push(Display {
-                    start: 0,
-                    end: text.len(),
-                    kind: DisplayKind::Object { id, width, height, ascent, centre: true },
-                });
-            } else {
-                out.collapse = true;
-            }
+        // A table (not being edited, see above): set as text, its row
+        // by the style.
+        if let Some(i) =
+            self.regions.tables.iter().position(|t| t.line_start < end.max(char_start + 1) && char_start <= t.line_end)
+        {
+            let row = self.regions.tables[i].lines.partition_point(|&l| l <= char_start).saturating_sub(1);
+            out.table = Some((i, row));
             return out;
         }
+        let LineMarkup { displays, blocks, collapse, .. } = &mut out;
+        let byte_of = |c: usize| crate::view::char_to_byte_clamped(text, c.saturating_sub(char_start));
         // A formula over several lines.
         if let Some(m) = self.regions.math_at(char_start, end) {
             if self.revealed(m.line_start, m.line_end) {
@@ -240,8 +213,8 @@ struct LineMarkup {
     blocks: Vec<Block>,
     collapse: bool,
     faces: Vec<(usize, usize, String)>,
-    /// A wrap width of its own (see [`LineStyle::wrap`]).
-    wrap: Option<f32>,
+    /// A table row: (index of the table in the regions, row).
+    table: Option<(usize, usize)>,
 }
 
 #[derive(Clone)]
@@ -349,6 +322,8 @@ pub struct GpuiShaper<'a> {
     /// The old text of each proposal, by the char its line is shown
     /// below (sorted).
     notes: Vec<(usize, String)>,
+    /// Tables set as text so far, by their index in the regions.
+    tables: HashMap<usize, Vec<Vec<String>>>,
 }
 
 impl<'a> GpuiShaper<'a> {
@@ -368,7 +343,16 @@ impl<'a> GpuiShaper<'a> {
             .filter(|p| !p.old.is_empty())
             .map(|p| (if p.end > p.start { p.end - 1 } else { p.start }, p.old.clone()))
             .collect();
-        Self { text_system, table, styles: &buffer.styles, faces, tab_width, markup: None, notes }
+        Self {
+            text_system,
+            table,
+            styles: &buffer.styles,
+            faces,
+            tab_width,
+            markup: None,
+            notes,
+            tables: HashMap::new(),
+        }
     }
 
     /// The notes below the line of chars `start..=end`.
@@ -469,15 +453,27 @@ impl TextShaper for GpuiShaper<'_> {
                 }
                 runs.last().map_or(0, |r| r.1)
             };
-            let LineMarkup { displays, blocks, collapse, faces, wrap } = m.line(char_start, text, style_at);
+            let LineMarkup { mut displays, blocks, collapse, faces, table } = m.line(char_start, text, style_at);
             if !faces.is_empty() {
                 style.runs = self.lay_faces(&style.runs, &faces);
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 style.runs.hash(&mut h);
-                wrap.map(f32::to_bits).hash(&mut h);
                 style.key = h.finish() | 1;
             }
-            style.wrap = wrap;
+            if let Some((i, row)) = table {
+                let (lines, id) = self.table_row(i, row);
+                if let Some((first, rest)) = lines.split_first() {
+                    displays.push(Display {
+                        start: 0,
+                        end: text.len(),
+                        kind: DisplayKind::Text { text: first.clone(), style: id },
+                    });
+                    style.notes = rest.iter().map(|t| Note { text: t.clone(), style: id }).collect();
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    style.notes.hash(&mut h);
+                    style.key ^= h.finish().rotate_left(7) | 1;
+                }
+            }
             if !displays.is_empty() || !blocks.is_empty() || collapse {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 style.key.hash(&mut h);
@@ -508,7 +504,7 @@ impl TextShaper for GpuiShaper<'_> {
                 style.key.hash(&mut h);
                 notes.hash(&mut h);
                 style.key = h.finish() | 1;
-                style.notes = notes;
+                style.notes.extend(notes);
             }
         }
         style
@@ -516,6 +512,30 @@ impl TextShaper for GpuiShaper<'_> {
 }
 
 impl GpuiShaper<'_> {
+    /// The lines of row `row` of table `i` set as text in the table face
+    /// (a monospace font, so the columns line up), and that face's style;
+    /// a header row in bold. Each table is laid out once per shaper.
+    fn table_row(&mut self, i: usize, row: usize) -> (Vec<String>, StyleId) {
+        let Some(m) = &self.markup else { return (Vec::new(), 0) };
+        let (regions, measure) = (m.regions, m.measure);
+        let table = &regions.tables[i].table;
+        let header = row < table.header;
+        let mut face = self.faces.default_face().clone();
+        for name in ["markup.table"].into_iter().chain(header.then_some("markup.bold")) {
+            if let Some(id) = self.faces.id(name) {
+                face = face.merged(self.faces.get(id));
+            }
+        }
+        let id = self.table.intern(&face, self.faces);
+        if !self.tables.contains_key(&i) {
+            let sample = "0".repeat(10);
+            let advance = (self.shape(&sample, &[(sample.len(), id)]).width / 10.0).max(1.0);
+            let room = (measure / advance).floor().max(8.0) as usize;
+            self.tables.insert(i, crate::markup::lay_out_table(table, room));
+        }
+        (self.tables[&i].get(row).cloned().unwrap_or_default(), id)
+    }
+
     /// Runs with named faces laid over byte ranges.
     fn lay_faces(&mut self, runs: &[(usize, StyleId)], faces: &[(usize, usize, String)]) -> Vec<(usize, StyleId)> {
         let mut cuts: Vec<usize> = vec![0];

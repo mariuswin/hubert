@@ -12,7 +12,7 @@ the code; how it got here is in the git history.
 | Real GUI, not a terminal | GPUI window with a custom editor element; no character grid anywhere | Done |
 | Proportional fonts | Shaped text and x-offset layout; no column assumptions | Done |
 | Mixed font sizes and styles | Styled ranges; variable line heights | Done |
-| Inline images | Inline and block objects anchored to buffer positions | Pictures, formulas and tables done |
+| Inline images | Inline and block objects anchored to buffer positions | Pictures and formulas done; tables as text |
 | Inline video | GStreamer decoding into textures, visible items only | Planned (milestone 7) |
 | Physical key codes | xkb keycodes passed through to keymaps | Done |
 | Smooth 4K at high refresh rates | GPU rendering, viewport-only layout, rendering never waits | Done; measured on a virtual 4K output |
@@ -172,19 +172,23 @@ Multi-line constructs (code blocks, formulas over several lines, tables)
 come from one scan of the buffer per version, only for files with rendered
 markup. The lines with a cursor show their source.
 
-The page is laid out as a browser would, within the text column where it
-can and past it where it must. A table keeps its natural width when that
-fits between the text's left edge and the window's right edge; a wider one
-is set by Typst in exactly that room, its auto columns sharing it and
-wrapping their cells, like an HTML table (the room is rounded down to 32
-px, so resizing does not typeset it again for every pixel). Code blocks
-are set in the code font (also under their syntax colours, so the text
-font's TeX ligatures never turn two backticks into a quote) with their
-fences hidden, and their lines may run as wide as a table before they wrap
-(a line's own wrap width in its `LineStyle`). HTML pictures as READMEs
-write them work too: `<img src="…" width="120">` shows the picture at that
-width, and the `<picture>` and `<source>` around it are hidden; a line that
-held only hidden markup takes no height.
+Everything stays within the text column, as on a page. **Tables** are
+set as text, not as pictures: in the code font, so columns line up, with
+`│` between the columns, a `─┼─` rule for Markdown's delimiter row and
+Org's `|---+---|`, the header in bold, and the cells' markup gone (links
+show their text, code and emphasis lose their markers). Their layout is
+an HTML table's: every column as wide as its widest cell when that fits;
+else each keeps its longest word and the room left goes to the columns
+that want more, in proportion, and cells wrap at spaces within their
+column (`lay_out_table`). A row's first line replaces its source line;
+the lines a wrapped row needs more are notes below it. With the cursor in
+a table its source shows. **Code blocks** are set in the code font (also
+under their syntax colours, so the text font's TeX ligatures never turn
+two backticks into a quote) with their fences hidden, and wrap at the
+measure like the text. HTML pictures as READMEs write them work too:
+`<img src="…" width="120">` shows the picture at that width, and the
+`<picture>` and `<source>` around it are hidden; a line that held only
+hidden markup takes no height.
 
 ## Inline objects
 
@@ -213,11 +217,8 @@ LaTeX (or any formula with a backslash) is converted to Typst by the
 source. Cost: a clean release build takes about four minutes longer, and
 the binary grows by the bundled fonts.
 
-**Tables**, Markdown and Org, are typeset by Typst like a table in a paper:
-rules above, below and under the header, no vertical lines, columns aligned
-as the `:--:` row says (in Org, numbers to the right), with emphasis, code,
-links and formulas in the cells. With the cursor in a table its source
-shows in the code font.
+Tables were typeset by Typst too, until they were set as text (see
+Rendered markup): a picture could not wrap to the measure as text does.
 
 *Planned (milestone 7):* video, decoded with GStreamer on a worker thread
 into textures; only visible videos play. Large-file mode turns all media
