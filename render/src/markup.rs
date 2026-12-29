@@ -324,15 +324,26 @@ pub fn plain_cell(cell: &str, org: bool) -> String {
     text
 }
 
-/// What goes between two columns of a table set as text.
-pub const COLUMN_GAP: &str = " │ ";
+/// What goes between two columns of a table set as text (a line is
+/// drawn through its middle).
+pub const COLUMN_GAP: &str = "   ";
+
+/// A table set as text: for each row, its lines (a rule's is empty); in
+/// chars from the left, where the lines between the columns go, and the
+/// table's width.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableText {
+    pub rows: Vec<Vec<String>>,
+    pub separators: Vec<f32>,
+    pub width: usize,
+}
 
 /// A table set as text in `room` columns of a monospace font, as a
 /// browser lays out an HTML table: columns as wide as their cells when
 /// that fits, else each keeps its longest word and the rest of the room
 /// goes to the columns that want more, and cells wrap at spaces within
-/// their column. For each row, its lines; a rule is one line of `─`.
-pub fn lay_out_table(table: &Table, room: usize) -> Vec<Vec<String>> {
+/// their column.
+pub fn lay_out_table(table: &Table, room: usize) -> TableText {
     let columns = table.align.len().max(1);
     let cells: Vec<Vec<String>> =
         table.rows.iter().map(|r| r.iter().map(|c| plain_cell(c, table.org)).collect()).collect();
@@ -378,12 +389,19 @@ pub fn lay_out_table(table: &Table, room: usize) -> Vec<Vec<String>> {
         }
         w
     };
-    cells
+    let mut separators = Vec::new();
+    let mut x = 0;
+    for w in &widths[..columns - 1] {
+        x += w;
+        separators.push(x as f32 + gap as f32 / 2.0);
+        x += gap;
+    }
+    let total = widths.iter().sum::<usize>() + gap * (columns - 1);
+    let rows = cells
         .iter()
         .map(|row| {
             if row.is_empty() {
-                let rule: Vec<String> = widths.iter().map(|&w| "─".repeat(w)).collect();
-                return vec![rule.join("─┼─")];
+                return vec![String::new()];
             }
             let wrapped: Vec<Vec<String>> =
                 (0..columns).map(|c| wrap_cell(row.get(c).map_or("", String::as_str), widths[c])).collect();
@@ -405,7 +423,8 @@ pub fn lay_out_table(table: &Table, room: usize) -> Vec<Vec<String>> {
                 })
                 .collect()
         })
-        .collect()
+        .collect();
+    TableText { rows, separators, width: total }
 }
 
 /// A cell's text in lines of at most `width` chars, broken at spaces (and
@@ -647,31 +666,32 @@ mod tests {
     #[test]
     fn a_table_that_fits_keeps_its_natural_widths() {
         let t = md_table("| Name | Count |\n|:-----|------:|\n| `tea` | 3 |\n| cake | 12 |\n");
-        let rows = lay_out_table(&t, 80);
+        let TableText { rows, separators, width } = lay_out_table(&t, 80);
         assert_eq!(rows.len(), 4);
-        assert_eq!(rows[0], vec!["Name │ Count"]);
-        assert_eq!(rows[1], vec!["─────┼──────"]);
-        assert_eq!(rows[2], vec!["tea  │     3"]);
-        assert_eq!(rows[3], vec!["cake │    12"]);
+        assert_eq!(rows[0], vec!["Name   Count"]);
+        assert_eq!(rows[1], vec![""]);
+        assert_eq!(rows[2], vec!["tea        3"]);
+        assert_eq!(rows[3], vec!["cake      12"]);
+        assert_eq!((separators, width), (vec![5.5], 12));
     }
 
     #[test]
     fn a_wide_table_wraps_its_cells_within_the_room() {
         let long = "words ".repeat(30);
         let t = md_table(&format!("| Key | Text |\n|---|---|\n| a | {long} |\n"));
-        let rows = lay_out_table(&t, 40);
+        let rows = lay_out_table(&t, 40).rows;
         assert!(rows[2].len() > 1, "the long cell wraps: {rows:?}");
         for line in rows.iter().flatten() {
             assert!(line.chars().count() <= 40, "{line:?}");
         }
         // The short column stays as wide as its header.
-        assert!(rows[2].iter().all(|l| l.starts_with("a   │ ") || l.starts_with("    │ ")), "{rows:?}");
+        assert!(rows[2].iter().all(|l| l.starts_with("a     ") || l.starts_with("      ")), "{rows:?}");
     }
 
     #[test]
     fn words_longer_than_the_room_break() {
         let t = md_table(&format!("| A | B |\n|---|---|\n| {} | {} |\n", "x".repeat(50), "y".repeat(50)));
-        for line in lay_out_table(&t, 30).iter().flatten() {
+        for line in lay_out_table(&t, 30).rows.iter().flatten() {
             assert!(line.chars().count() <= 30, "{line:?}");
         }
     }

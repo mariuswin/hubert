@@ -173,9 +173,12 @@ come from one scan of the buffer per version, only for files with rendered
 markup. The lines with a cursor show their source.
 
 Everything stays within the text column, as on a page. **Tables** are
-set as text, not as pictures: in the code font, so columns line up, with
-`│` between the columns, a `─┼─` rule for Markdown's delimiter row and
-Org's `|---+---|`, the header in bold, and the cells' markup gone (links
+set as text, not as pictures: in the code font, so columns line up, the
+header in bold, and lines between the columns and for Markdown's
+delimiter row and Org's `|---+---|`. The lines are strokes of the line
+layout (`Stroke`) painted over the whole height of each line, so those
+of rows one under the other join, as `│` glyphs with line spacing between
+them would not; and the cells' markup gone (links
 show their text, code and emphasis lose their markers). Their layout is
 an HTML table's: every column as wide as its widest cell when that fits;
 else each keeps its longest word and the room left goes to the columns

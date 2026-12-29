@@ -97,6 +97,18 @@ pub struct LineStyle {
     /// The line's text takes no height (all of it is hidden, for example
     /// inside a rendered multi-line formula); its blocks still show.
     pub collapse: bool,
+    /// Lines drawn over the line (a table's borders).
+    pub strokes: Vec<Stroke>,
+}
+
+/// A line drawn over a text line, x in px from the text's left edge, in
+/// a colour (RGBA). A vertical one runs the line's whole height, so those
+/// of lines one under the other join; a horizontal one runs through the
+/// middle of its first row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stroke {
+    Vertical { x: f32, color: u32 },
+    Horizontal { x: f32, width: f32, color: u32 },
 }
 
 /// Space above and below a block object.
@@ -196,6 +208,7 @@ pub struct LineLayout<L> {
     pub pieces: Vec<Piece<L>>,
     pub blocks: Vec<PlacedBlock>,
     pub notes: Vec<PlacedNote<L>>,
+    pub strokes: Vec<Stroke>,
     pub width: f32,
     height: f32,
 }
@@ -366,6 +379,7 @@ impl<L: Clone> LineLayout<L> {
             pieces: Vec::new(),
             blocks: Vec::new(),
             notes: Vec::new(),
+            strokes: style.strokes.clone(),
             width,
             height: 0.0,
         };

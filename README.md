@@ -232,11 +232,11 @@ LaTeX). They use Typst's New Computer Modern Math in the text colour; one
 that does not compile shows its source.
 
 Tables, Markdown (with its `|---|` row) and Org, are set as text within
-the measure, like an HTML table: the pipes and dashes become `│` and `─┼─`
-in the code font, columns aligned as the `:--:` row says (in Org, columns
-of numbers to the right), the cells' markup hidden, and a cell too long
-for its column wraps inside it. With the cursor in a table its source
-shows, so you edit it as written.
+the measure, like an HTML table: the pipes and dashes become joined lines,
+the cells are in the code font with their markup hidden, columns align as
+the `:--:` row says (in Org, columns of numbers to the right), and a cell
+too long for its column wraps inside it. With the cursor in a table its
+source shows, so you edit it as written.
 The rules are Scheme data in `markup.scm`: a regular expression with an
 action per group (`hide`, a replacement string, `(face "markup.bold")`,
 `math`, `image`, ...); `(add-markup-rule! 'markdown (markup-rule

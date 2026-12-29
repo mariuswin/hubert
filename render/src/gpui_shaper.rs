@@ -15,7 +15,7 @@ use gpui::{
 use hubert_core::Buffer;
 use hubert_core::style::{Face, FaceSize, Faces, Rgba, Slant, StyleLayer};
 
-use crate::layout::{Block, Display, DisplayKind, LineStyle, Metrics, Note, Shaped, StyleId, TextShaper};
+use crate::layout::{Block, Display, DisplayKind, LineStyle, Metrics, Note, Shaped, Stroke, StyleId, TextShaper};
 use crate::markup::{Action, Regions, Rules};
 use crate::objects::{ObjectKey, ObjectState, ObjectStore};
 
@@ -323,7 +323,7 @@ pub struct GpuiShaper<'a> {
     /// below (sorted).
     notes: Vec<(usize, String)>,
     /// Tables set as text so far, by their index in the regions.
-    tables: HashMap<usize, Vec<Vec<String>>>,
+    tables: HashMap<usize, (crate::markup::TableText, f32)>,
 }
 
 impl<'a> GpuiShaper<'a> {
@@ -461,17 +461,21 @@ impl TextShaper for GpuiShaper<'_> {
                 style.key = h.finish() | 1;
             }
             if let Some((i, row)) = table {
-                let (lines, id) = self.table_row(i, row);
+                let (lines, id, strokes) = self.table_row(i, row);
                 if let Some((first, rest)) = lines.split_first() {
+                    // An empty text would not show: a rule row is a space.
+                    let first = if first.is_empty() { " ".to_string() } else { first.clone() };
                     displays.push(Display {
                         start: 0,
                         end: text.len(),
-                        kind: DisplayKind::Text { text: first.clone(), style: id },
+                        kind: DisplayKind::Text { text: first, style: id },
                     });
                     style.notes = rest.iter().map(|t| Note { text: t.clone(), style: id }).collect();
                     let mut h = std::collections::hash_map::DefaultHasher::new();
                     style.notes.hash(&mut h);
+                    format!("{strokes:?}").hash(&mut h);
                     style.key ^= h.finish().rotate_left(7) | 1;
+                    style.strokes = strokes;
                 }
             }
             if !displays.is_empty() || !blocks.is_empty() || collapse {
@@ -513,10 +517,11 @@ impl TextShaper for GpuiShaper<'_> {
 
 impl GpuiShaper<'_> {
     /// The lines of row `row` of table `i` set as text in the table face
-    /// (a monospace font, so the columns line up), and that face's style;
-    /// a header row in bold. Each table is laid out once per shaper.
-    fn table_row(&mut self, i: usize, row: usize) -> (Vec<String>, StyleId) {
-        let Some(m) = &self.markup else { return (Vec::new(), 0) };
+    /// (a monospace font, so the columns line up), that face's style (a
+    /// header row in bold) and the row's borders. Each table is laid out
+    /// once per shaper.
+    fn table_row(&mut self, i: usize, row: usize) -> (Vec<String>, StyleId, Vec<Stroke>) {
+        let Some(m) = &self.markup else { return (Vec::new(), 0, Vec::new()) };
         let (regions, measure) = (m.regions, m.measure);
         let table = &regions.tables[i].table;
         let header = row < table.header;
@@ -531,9 +536,16 @@ impl GpuiShaper<'_> {
             let sample = "0".repeat(10);
             let advance = (self.shape(&sample, &[(sample.len(), id)]).width / 10.0).max(1.0);
             let room = (measure / advance).floor().max(8.0) as usize;
-            self.tables.insert(i, crate::markup::lay_out_table(table, room));
+            self.tables.insert(i, (crate::markup::lay_out_table(table, room), advance));
         }
-        (self.tables[&i].get(row).cloned().unwrap_or_default(), id)
+        let (text, advance) = &self.tables[&i];
+        let color = self.faces.default_face().foreground.map_or(0x000000ff, |c| c.0);
+        let mut strokes: Vec<Stroke> =
+            text.separators.iter().map(|&x| Stroke::Vertical { x: (x * advance).round(), color }).collect();
+        if table.rows.get(row).is_some_and(Vec::is_empty) {
+            strokes.push(Stroke::Horizontal { x: 0.0, width: text.width as f32 * advance, color });
+        }
+        (text.rows.get(row).cloned().unwrap_or_default(), id, strokes)
     }
 
     /// Runs with named faces laid over byte ranges.
