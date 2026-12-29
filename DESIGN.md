@@ -583,7 +583,7 @@ buffer (see Schemium's design).
 |---|---|---|
 | GPUI breaking changes (pre-1.0) | Rework in the view layer | Pinned version; the layout engine is behind `TextShaper` |
 | helix-core API churn | Merge work on every update | Pinned tag; vendor it if updates cost too much |
-| Physical-key patch to GPUI | Maintaining a vendored backend | Ten lines; offer it upstream |
+| Patches to GPUI (physical keys, keymap order) | Maintaining a vendored backend | About twenty lines; offer them upstream |
 | Video frame upload at 4K | Dropped frames | Measure in milestone 7; fall back to lower-resolution decoding |
 | Guile GC pauses on a large heap | Delayed commands (rendering unaffected) | Keep the Guile heap small; bulk data stays in Rust |
 | Guile slower than Chez for Scheme logic | Slower Scheme commands | Hot paths in Rust; keys bound to built-ins skip Scheme |
