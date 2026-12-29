@@ -164,6 +164,9 @@ pub struct Editor {
     /// redo, which leaves tables as they are.
     table_at: Option<usize>,
     undoing: bool,
+    /// The cursor after the last command, for which way it went into a
+    /// table's hidden pipes.
+    last_head: usize,
     /// Code blocks and multi-line formulas, for a buffer version.
     pub(crate) regions: Option<(u64, Arc<Regions>)>,
     /// Rendered formulas and pictures (shared by the app).
@@ -216,6 +219,7 @@ impl Editor {
             markup: None,
             table_at: None,
             undoing: false,
+            last_head: 0,
             regions: None,
             objects: None,
             _objects_task: None,
@@ -453,20 +457,42 @@ impl Editor {
             Some((_, s @ (Syntax::Markdown | Syntax::Org))) => *s,
             _ => return false,
         };
-        let text = self.buffer.text();
+        let text = self.buffer.text().clone();
         let sel = self.buffer.selection();
         // A selection being made stays as it is; the table aligns once the
         // cursor is a point again.
         if sel.iter().count() > 1 || !sel.primary().is_empty() {
             return false;
         }
-        let head = sel.primary().head;
+        let mut head = sel.primary().head;
+        let last_head = std::mem::replace(&mut self.last_head, head);
         let n = text.char_to_line(head);
         let line_of = |i: usize| -> String { text.line(i).chars().filter(|c| *c != '\n' && *c != '\r').collect() };
         let is_table = |l: &str| l.trim_start().starts_with('|');
         if !is_table(&line_of(n)) {
             self.table_at = None;
             return false;
+        }
+        // The pipes and padding are hidden: the cursor goes on past them
+        // into the next cell (or back to the previous one), never stays
+        // where typing would break the row.
+        let line = line_of(n);
+        let start = text.line_to_char(n);
+        let col = head - start;
+        let ranges: Vec<(usize, usize)> = hubert_core::table::cell_ranges(&line, syntax)
+            .into_iter()
+            .map(|(a, b)| (line[..a].chars().count(), line[..b].chars().count()))
+            .collect();
+        if !ranges.is_empty() && !ranges.iter().any(|&(a, b)| a <= col && col <= b) {
+            let forward = head >= last_head;
+            let before = ranges.iter().rev().find(|&&(_, b)| b < col).map(|r| r.1);
+            let after = ranges.iter().find(|&&(a, _)| a > col).map(|r| r.0);
+            let to = if forward { after.or(before) } else { before.or(after) };
+            if let Some(to) = to {
+                head = start + to;
+                self.buffer.set_selection(Selection::point(head));
+                self.last_head = head;
+            }
         }
         let (mut first, mut last) = (n, n);
         while first > 0 && is_table(&line_of(first - 1)) {
@@ -499,6 +525,7 @@ impl Editor {
         let kind = self.buffer.pending_kind().unwrap_or(EditKind::Other);
         self.buffer.replace_range(from, to, &aligned.join("\n"), kind);
         self.buffer.set_selection(Selection::point(line_start + new_col));
+        self.last_head = line_start + new_col;
         true
     }
 

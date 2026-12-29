@@ -231,14 +231,15 @@ Formulas render with Typst: `$pi r^2$` in the line, `$$ … $$` displayed
 LaTeX). They use Typst's New Computer Modern Math in the text colour; one
 that does not compile shows its source.
 
-Tables, Markdown (with its `|---|` row) and Org, are set as text within
-the measure, like an HTML table in a paper: the pipes and dashes become
-joined lines, the cells are in the text font with their markup hidden,
-columns align as the `:--:` row says (in Org, columns of numbers to the
-right), and a cell too long for its column wraps inside it. With the
-cursor in a table its source shows, unwrapped and kept aligned as in
-Emacs's org-mode: moving into a table and every edit in it pad the cells
-so the pipes line up.
+Tables, Markdown (with its `|---|` row) and Org, look like a table in a
+paper, as Typst would set them: rules above, below and under the header,
+no vertical lines, cells in the text font with their markup rendered,
+columns sized as an HTML table's (a long cell wraps inside its column)
+and aligned as the `:--:` row says (in Org, columns of numbers to the
+right). They are their own text laid out in columns, so a table looks
+the same while you edit it; only the cursor's row shows its markup. The
+source is kept aligned as in Emacs's org-mode: moving into a table and
+every edit in it pad the cells so the pipes line up in the file.
 The rules are Scheme data in `markup.scm`: a regular expression with an
 action per group (`hide`, a replacement string, `(face "markup.bold")`,
 `math`, `image`, ...); `(add-markup-rule! 'markdown (markup-rule

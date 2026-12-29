@@ -17,7 +17,7 @@ use gpui::{
 
 use crate::editor::{Editor, FrameSample};
 use crate::gpui_shaper::{GpuiShaper, MarkupContext, hsla};
-use crate::layout::{LineLayout, PieceKind, Stroke};
+use crate::layout::{LineLayout, PieceKind};
 
 pub const SCROLLBAR_WIDTH: f32 = 10.0;
 
@@ -285,25 +285,15 @@ impl Element for EditorElement {
                     }
                 }
                 for n in &layout.notes {
-                    let origin = point(p.text_origin.x + px(n.x), p.text_origin.y + px(*y + n.top));
+                    let origin = point(p.text_origin.x, p.text_origin.y + px(*y + n.top));
                     let h = n.line.ascent + n.line.descent;
                     let _ = n.line.paint(origin, h, TextAlign::Left, None, window, cx);
                 }
                 for s in &layout.strokes {
-                    let (top, height) = (p.text_origin.y + px(*y), layout.height());
-                    let (at, extent, color) = match *s {
-                        Stroke::Vertical { x, color } => {
-                            (point(p.text_origin.x + px(x), top), size(px(1.0), px(height)), color)
-                        }
-                        Stroke::Horizontal { x, width, color } => {
-                            let mid = (height / 2.0).round();
-                            (point(p.text_origin.x + px(x), top + px(mid)), size(px(width), px(1.0)), color)
-                        }
-                    };
-                    window.paint_quad(fill(
-                        Bounds::new(at, extent),
-                        crate::gpui_shaper::hsla(hubert_core::style::Rgba(color)),
-                    ));
+                    let edge = if s.bottom { layout.height() - s.thickness } else { 0.0 };
+                    let at = point(p.text_origin.x + px(s.x), p.text_origin.y + px(*y + edge));
+                    let quad = Bounds::new(at, size(px(s.width), px(s.thickness)));
+                    window.paint_quad(fill(quad, crate::gpui_shaper::hsla(hubert_core::style::Rgba(s.color))));
                 }
                 for b in &layout.blocks {
                     let origin = point(p.text_origin.x + px(b.x), p.text_origin.y + px(*y + b.y));
@@ -383,8 +373,8 @@ fn selection_rects(
             if a > b || (a == b && extra == 0.0) {
                 continue;
             }
-            let x1 = v.layout.x_of_byte(a) - row.x_start;
-            let x2 = v.layout.x_of_byte(b) - row.x_start + extra;
+            let x1 = v.layout.x_of_byte(a) - row.x_start + row.x;
+            let x2 = v.layout.x_of_byte(b) - row.x_start + row.x + extra;
             let top = v.y + row.y;
             let (y, h) = match underline {
                 Some(t) => (top + row.height - t, t),

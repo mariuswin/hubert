@@ -168,7 +168,6 @@ impl Theme {
             ("markup.list", color(0xcf222e)),
             ("markup.raw", mono_face(0x953800)),
             // A table's source while the cursor is in it: columns line up.
-            ("markup.table", Face { family: Some(mono.into()), ..Default::default() }),
             ("markup.code", Face { family: Some(mono.into()), ..Default::default() }),
             ("diff.plus", color(0x116329)),
             ("diff.minus", color(0xcf222e)),

@@ -172,31 +172,40 @@ Multi-line constructs (code blocks, formulas over several lines, tables)
 come from one scan of the buffer per version, only for files with rendered
 markup. The lines with a cursor show their source.
 
-Everything stays within the text column, as on a page. **Tables** are
-set as text, not as pictures, in the text font: each cell's text is
-measured in pixels (the header's in bold), and their layout is an HTML
-table's: every column as wide as its widest cell when that fits; else
-each keeps its longest word and the room left goes to the columns that
-want more, in proportion, and cells wrap within their column by pixel
-width as the text does (`lay_out_table`, cached in the style table until
-the table, the measure or the faces change). The cells' markup goes
-(links show their text, code and emphasis lose their markers). A row's
-source line takes no height; its lines are notes, positioned text pieces
-below the line that may share a row, one per cell at its column's x. The
-lines between the columns and for Markdown's delimiter row and Org's
-`|---+---|` are strokes of the line layout (`Stroke`) painted over the
-whole height of each line, so those of rows one under the other join, as
-`│` glyphs with line spacing between them would not. With the cursor in
-a table its source shows, in the code font and unwrapped (as Org
-truncates lines; wrapped, the pipes could not line up), and the source is
-kept aligned as Emacs's org-mode does: when the cursor comes into a table
-and after each edit in it, `table::align_table` pads every cell to its
-column's width and draws the rules (`|---+---|`, Markdown's delimiter row
-with its colons) to the full width. The cursor keeps its place in its
-cell, so a space typed before the next word stays; the alignment joins
-the edit's undo step, and undo and redo do not align. Vertical motion
-lays lines out with the same markup context as painting, so a row down
-is the row below on screen. **Code blocks** are set in the code font (also
+Everything stays within the text column, as on a page. **Tables** look
+as Typst set them when they were pictures, a table in a paper
+(booktabs): a heavy rule above and below, a light one under the header
+and for each rule row (Markdown's delimiter row, Org's `|---+---|`), no
+vertical lines, cells inset 0.6 em to the sides, rows as tall as
+Typst's, the header in bold, the table centred in the measure. They are
+the lines' own text, not pictures: a table row is laid out as cells side
+by side (`LineStyle::cells`), each cell's bytes wrapped within its
+column's width and placed at its x, the pipes and padding between them
+hidden; rows on one level share a y and a baseline. The cells' inline
+markup renders as on any line, and as on any line the cursor's row
+shows its markup, so the table looks the same while you edit it. The
+columns are an HTML table's: every column as wide as its widest cell
+when that fits; else each keeps its longest word and the room left goes
+to the columns that want more, in proportion (`column_widths`). The
+cells are measured in their lines styled exactly as drawn
+(highlighting, markup, the cursor's row as written), and the result is
+cached in the style table until the table, the measure, the cursor's
+row, the highlighting or the faces change. Rules are strokes of the line
+layout (`Stroke`) along a line's top or bottom edge.
+
+The source stays aligned as Emacs's org-mode keeps it: when the cursor
+comes into a table and after each edit in it, `table::align_table` pads
+every cell to its column's width and draws the rule rows to the full
+width (Markdown's delimiter row keeps its colons), so the file reads as
+a table anywhere. The cursor keeps its place in its cell, so a space
+typed before the next word stays; the alignment joins the edit's undo
+step, and undo and redo do not align. As the pipes are hidden, the
+cursor never stays among them: moving into one, it goes on into the
+next cell or back into the previous one, the way it was going. A rule
+row with the cursor on it shows its source. Vertical motion lays lines
+out with the same markup context as painting and moves by rows on
+screen (in a table row, a cell's next line), so a row down is the row
+below. **Code blocks** are set in the code font (also
 under their syntax colours, so the text font's TeX ligatures never turn
 two backticks into a quote) with their fences hidden, and wrap at the
 measure like the text. HTML pictures as READMEs write them work too:

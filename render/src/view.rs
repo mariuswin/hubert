@@ -221,7 +221,7 @@ impl<L: Clone> ViewLayout<L> {
     ) -> (Arc<LineLayout<L>>, Arc<str>) {
         let text = Self::line_text(rope, line);
         let style: LineStyle = shaper.style_line(rope.line_to_char(line), &text);
-        let wrap = if style.unwrapped { None } else { self.wrap_width };
+        let wrap = self.wrap_width;
         let key = style.key ^ self.style_key.rotate_left(17);
         let (layout, text) =
             self.cache.get_or_build(&text, key, wrap, || LineLayout::build(&text, &style, shaper, wrap));
@@ -374,22 +374,22 @@ impl<L: Clone> ViewLayout<L> {
         let lines = rope.len_lines();
         while left > 0.0 {
             let step = layout.rows[row].height.max(1.0);
-            if up {
-                if row > 0 {
-                    row -= 1;
-                } else if line > 0 {
+            // The row beside on screen: in a table row, the cell's next
+            // line, else the next line's row nearest the goal.
+            if let Some(r) = layout.row_beside(row, goal, !up) {
+                row = r;
+            } else if up {
+                if line > 0 {
                     line -= 1;
                     (layout, text) = self.layout_line(rope, line, shaper);
-                    row = layout.rows.len() - 1;
+                    row = layout.edge_row(goal, false);
                 } else {
                     return 0;
                 }
-            } else if row + 1 < layout.rows.len() {
-                row += 1;
             } else if line + 1 < lines {
                 line += 1;
                 (layout, text) = self.layout_line(rope, line, shaper);
-                row = 0;
+                row = layout.edge_row(goal, true);
             } else {
                 return rope.len_chars();
             }

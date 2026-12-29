@@ -15,7 +15,9 @@ use gpui::{
 use hubert_core::Buffer;
 use hubert_core::style::{Face, FaceSize, Faces, Rgba, Slant, StyleLayer};
 
-use crate::layout::{Block, Display, DisplayKind, LineStyle, Metrics, Note, Shaped, Stroke, StyleId, TextShaper};
+use crate::layout::{
+    Align, Block, Cell, Display, DisplayKind, LineStyle, Metrics, Note, Shaped, Stroke, StyleId, TextShaper,
+};
 use crate::markup::{Action, Regions, Rules};
 use crate::objects::{ObjectKey, ObjectState, ObjectStore};
 
@@ -101,14 +103,13 @@ impl MarkupContext<'_> {
                 _ => None,
             })
             .collect();
-        // A table being edited: its source in the code face, so the
-        // columns line up.
-        if let Some(t) = self.regions.table_at(char_start, end)
-            && self.revealed(t.line_start, t.line_end)
+        // A table row: its cells are placed by the style (see
+        // `table_line`), its inline markup rendered as on any line.
+        if let Some(i) =
+            self.regions.tables.iter().position(|t| t.line_start < end.max(char_start + 1) && char_start <= t.line_end)
         {
-            out.faces.insert(0, (0, text.len(), "markup.table".into()));
-            out.unwrapped = true;
-            return out;
+            let row = self.regions.tables[i].lines.partition_point(|&l| l <= char_start).saturating_sub(1);
+            out.table = Some((i, row));
         }
         if revealed {
             // The source shows; its pictures stay below it, so moving
@@ -118,15 +119,6 @@ impl MarkupContext<'_> {
                     out.blocks.push(Block { id, width, height });
                 }
             }
-            return out;
-        }
-        // A table (not being edited, see above): set as text, its row
-        // by the style.
-        if let Some(i) =
-            self.regions.tables.iter().position(|t| t.line_start < end.max(char_start + 1) && char_start <= t.line_end)
-        {
-            let row = self.regions.tables[i].lines.partition_point(|&l| l <= char_start).saturating_sub(1);
-            out.table = Some((i, row));
             return out;
         }
         let LineMarkup { displays, blocks, collapse, .. } = &mut out;
@@ -216,8 +208,6 @@ struct LineMarkup {
     faces: Vec<(usize, usize, String)>,
     /// A table row: (index of the table in the regions, row).
     table: Option<(usize, usize)>,
-    /// See [`LineStyle::unwrapped`].
-    unwrapped: bool,
 }
 
 #[derive(Clone)]
@@ -234,6 +224,18 @@ pub fn hsla(c: Rgba) -> Hsla {
     rgba(c.0).into()
 }
 
+/// Where a table's columns go: each column's x and width, the table's x
+/// and width (px from the text's left edge), and the padding above and
+/// below its rows.
+#[derive(Debug, Default)]
+pub struct TableColumns {
+    pub starts: Vec<f32>,
+    pub widths: Vec<f32>,
+    pub x: f32,
+    pub width: f32,
+    pub pad: f32,
+}
+
 /// Interned resolved styles. Style 0 is the default face.
 pub struct StyleTable {
     styles: Vec<ResolvedStyle>,
@@ -244,8 +246,8 @@ pub struct StyleTable {
     /// Row height as a multiple of the font size.
     pub line_height: f32,
     generation: u64,
-    /// Rendered tables laid out, by their table, room and styles.
-    pub tables: HashMap<u64, std::sync::Arc<crate::markup::TableText>>,
+    /// Where rendered tables' columns go (see `table_columns`).
+    pub tables: HashMap<u64, std::sync::Arc<TableColumns>>,
 }
 
 impl StyleTable {
@@ -329,6 +331,8 @@ pub struct GpuiShaper<'a> {
     /// The old text of each proposal, by the char its line is shown
     /// below (sorted).
     notes: Vec<(usize, String)>,
+    /// Styling a table line to measure its cells (see `measure_line`).
+    measuring: bool,
 }
 
 impl<'a> GpuiShaper<'a> {
@@ -348,7 +352,7 @@ impl<'a> GpuiShaper<'a> {
             .filter(|p| !p.old.is_empty())
             .map(|p| (if p.end > p.start { p.end - 1 } else { p.start }, p.old.clone()))
             .collect();
-        Self { text_system, table, styles: &buffer.styles, faces, tab_width, markup: None, notes }
+        Self { text_system, table, styles: &buffer.styles, faces, tab_width, markup: None, notes, measuring: false }
     }
 
     /// The notes below the line of chars `start..=end`.
@@ -361,7 +365,7 @@ impl<'a> GpuiShaper<'a> {
             let old = old.strip_suffix('\n').unwrap_or(old);
             for l in old.split('\n') {
                 let text = l.trim_end_matches('\r').replace('\t', "    ");
-                out.push(Note::line(text, style));
+                out.push(Note { text, style });
             }
         }
         out
@@ -449,27 +453,22 @@ impl TextShaper for GpuiShaper<'_> {
                 }
                 runs.last().map_or(0, |r| r.1)
             };
-            let LineMarkup { displays, blocks, collapse, faces, table, unwrapped } = m.line(char_start, text, style_at);
+            let revealed = m.revealed(char_start, char_start + text.chars().count());
+            let LineMarkup { mut displays, blocks, mut collapse, faces, table } = m.line(char_start, text, style_at);
             if !faces.is_empty() {
                 style.runs = self.lay_faces(&style.runs, &faces);
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 style.runs.hash(&mut h);
-                unwrapped.hash(&mut h);
                 style.key = h.finish() | 1;
             }
-            style.unwrapped = unwrapped;
-            let mut collapse = collapse;
             if let Some((i, row)) = table {
-                // The row's source line takes no height; its lines are
-                // notes, a cell each at its column's x.
-                let (notes, strokes) = self.table_row(i, row);
+                let measuring = self.measuring;
+                self.table_line(i, row, text, revealed, &mut style, &mut displays, &mut collapse, measuring);
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                notes.hash(&mut h);
-                format!("{strokes:?}").hash(&mut h);
-                style.key ^= h.finish().rotate_left(7) | 1;
-                style.notes = notes;
-                style.strokes = strokes;
-                collapse = true;
+                style.key.hash(&mut h);
+                style.runs.hash(&mut h);
+                format!("{:?}{:?}{:?}", style.cells, style.pad, style.strokes).hash(&mut h);
+                style.key = h.finish() | 1;
             }
             if !displays.is_empty() || !blocks.is_empty() || collapse {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -509,58 +508,172 @@ impl TextShaper for GpuiShaper<'_> {
 }
 
 impl GpuiShaper<'_> {
-    /// Row `row` of table `i` as notes, a cell each at its column's x in
-    /// the text font (a header row in bold), and the row's borders. A
-    /// table's layout is kept in the style table, so it is measured again
-    /// only when the table, the room or the faces change.
-    fn table_row(&mut self, i: usize, row: usize) -> (Vec<Note>, Vec<Stroke>) {
-        let Some(m) = &self.markup else { return (Vec::new(), Vec::new()) };
+    /// Lays out row `row` of table `i` as a table in a paper (booktabs),
+    /// the cursor in it or not: the pipes and padding hidden, each cell's
+    /// text in its column (wrapping there), the header in bold, padding
+    /// above and below, a heavy rule above the first row and below the
+    /// last and a light one for each rule row. A rule row with the cursor
+    /// on it shows its source.
+    #[allow(clippy::too_many_arguments)]
+    fn table_line(
+        &mut self,
+        i: usize,
+        row: usize,
+        text: &str,
+        revealed: bool,
+        style: &mut LineStyle,
+        displays: &mut Vec<Display>,
+        collapse: &mut bool,
+        measuring: bool,
+    ) {
+        let Some(m) = &self.markup else { return };
+        let (regions, cursors) = (m.regions, m.cursors);
+        let block = &regions.tables[i];
+        let table = &block.table;
+        // The row the cursor is on measures as written (its markup shows).
+        let cursor_row = cursors
+            .iter()
+            .find(|&&c| block.line_start <= c && c <= block.line_end)
+            .map(|&c| block.lines.partition_point(|&l| l <= c).saturating_sub(1));
+        if measuring {
+            // Only what changes the cells' widths.
+            if row < table.header {
+                style.runs = self.lay_faces(&style.runs, &[(0, text.len(), "markup.bold".into())]);
+            }
+            let syntax = if table.org { hubert_core::fill::Syntax::Org } else { hubert_core::fill::Syntax::Markdown };
+            let hide = between_cells(&hubert_core::table::cell_ranges(text, syntax), text.len());
+            displays.retain(|d| hide.iter().all(|&(a, b)| d.end <= a || d.start >= b));
+            return;
+        }
+        let cols = self.table_columns(i, cursor_row);
+        let size = f32::from(self.table.get(0).size);
+        let color = self.faces.default_face().foreground.map_or(0x000000ff, |c| c.0);
+        let rule = |thickness: f32, bottom: bool| Stroke { x: cols.x, width: cols.width, thickness, bottom, color };
+        let first = table.rows.iter().position(|r| !r.is_empty());
+        let last = table.rows.iter().rposition(|r| !r.is_empty());
+        if table.rows.get(row).is_none_or(Vec::is_empty) {
+            if revealed {
+                return;
+            }
+            *displays = vec![Display { start: 0, end: text.len(), kind: DisplayKind::Hide }];
+            *collapse = true;
+            if first.is_some_and(|f| f < row) && last.is_some_and(|l| row < l) {
+                style.strokes.push(rule(size * 0.04, false));
+            }
+            return;
+        }
+        let syntax = if table.org { hubert_core::fill::Syntax::Org } else { hubert_core::fill::Syntax::Markdown };
+        let ranges = hubert_core::table::cell_ranges(text, syntax);
+        let hide = between_cells(&ranges, text.len());
+        displays.retain(|d| hide.iter().all(|&(a, b)| d.end <= a || d.start >= b));
+        displays.extend(hide.iter().map(|&(start, end)| Display { start, end, kind: DisplayKind::Hide }));
+        displays.sort_by_key(|d| d.start);
+        *collapse = false;
+        if row < table.header {
+            style.runs = self.lay_faces(&style.runs, &[(0, text.len(), "markup.bold".into())]);
+        }
+        style.cells = ranges
+            .iter()
+            .zip(cols.starts.iter().zip(&cols.widths))
+            .enumerate()
+            .map(|(c, (&(start, end), (&x, &width)))| Cell {
+                start,
+                end,
+                x,
+                width,
+                align: match table.align.get(c) {
+                    Some('r') => Align::Right,
+                    Some('c') => Align::Centre,
+                    _ => Align::Left,
+                },
+            })
+            .collect();
+        style.pad = (cols.pad, cols.pad);
+        if first == Some(row) {
+            style.strokes.push(rule(size * 0.07, false));
+        }
+        if last == Some(row) {
+            style.strokes.push(rule(size * 0.07, true));
+        }
+    }
+
+    /// Where the columns of table `i` go: each cell measured as it shows
+    /// (its markup rendered, except on the cursor's row), the widths shared
+    /// as an HTML table shares them, with Typst's cell inset (0.6 em to the
+    /// sides, rows as tall as Typst's), the table centred in the measure.
+    /// Kept in the style table until the table, the measure, the cursor's
+    /// row, the highlighting or the faces change.
+    fn table_columns(&mut self, i: usize, cursor_row: Option<usize>) -> std::sync::Arc<TableColumns> {
+        let Some(m) = &self.markup else { return Default::default() };
         let (regions, measure) = (m.regions, m.measure);
         let table = &regions.tables[i].table;
-        let body = self.faces.default_face().clone();
-        let mut bold = body.clone();
-        if let Some(id) = self.faces.id("markup.bold") {
-            bold = bold.merged(self.faces.get(id));
-        }
-        let (body_id, bold_id) = (self.table.intern(&body, self.faces), self.table.intern(&bold, self.faces));
-        let gap = (f32::from(self.table.get(body_id).size) * 1.2).round();
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (table, measure.to_bits(), body_id, bold_id).hash(&mut h);
+        // The highlighting (which arrives after the text) changes widths.
+        (table, measure.to_bits(), cursor_row, self.styles.revision()).hash(&mut h);
         let key = h.finish();
-        let text = match self.table.tables.get(&key) {
-            Some(t) => t.clone(),
-            None => {
-                let mut measure_text = |t: &str, header: bool| {
-                    if t.is_empty() {
-                        return 0.0;
+        if let Some(c) = self.table.tables.get(&key) {
+            return c.clone();
+        }
+        let columns = table.align.len().max(1);
+        let mut natural = vec![0.0f32; columns];
+        let mut least = vec![0.0f32; columns];
+        let block = &regions.tables[i];
+        let syntax = if table.org { hubert_core::fill::Syntax::Org } else { hubert_core::fill::Syntax::Markdown };
+        for (r, cells) in table.rows.iter().enumerate() {
+            let (Some(&start), Some(text)) = (block.lines.get(r), block.texts.get(r)) else { continue };
+            if cells.is_empty() {
+                continue;
+            }
+            // Measured in the line as it is drawn: its highlighting, its
+            // markup (but not on the cursor's row), bold in the header.
+            let ranges = hubert_core::table::cell_ranges(text, syntax);
+            let layout = self.measure_line(start, text);
+            for (c, &(a, b)) in ranges.iter().enumerate().take(columns) {
+                natural[c] = natural[c].max(layout.x_of_byte(b) - layout.x_of_byte(a));
+                let cell = &text[a..b];
+                let mut word = None;
+                for (o, ch) in cell.char_indices().chain(std::iter::once((cell.len(), ' '))) {
+                    match (word, ch.is_whitespace()) {
+                        (None, false) => word = Some(o),
+                        (Some(w), true) => {
+                            least[c] = least[c].max(layout.x_of_byte(a + o) - layout.x_of_byte(a + w));
+                            word = None;
+                        }
+                        _ => {}
                     }
-                    self.shape(t, &[(t.len(), if header { bold_id } else { body_id })]).width
-                };
-                let t = std::sync::Arc::new(crate::markup::lay_out_table(table, measure, gap, &mut measure_text));
-                if self.table.tables.len() > 64 {
-                    self.table.tables.clear();
                 }
-                self.table.tables.insert(key, t.clone());
-                t
-            }
-        };
-        let style = if row < table.header { bold_id } else { body_id };
-        let mut notes = Vec::new();
-        for line in text.rows.get(row).map_or(&[][..], Vec::as_slice) {
-            if line.is_empty() {
-                notes.push(Note::line(String::new(), style));
-            }
-            for (j, (x, cell)) in line.iter().enumerate() {
-                notes.push(Note { text: cell.clone(), style, x: x.round() as u32, joins: j > 0 });
             }
         }
-        let color = self.faces.default_face().foreground.map_or(0x000000ff, |c| c.0);
-        let mut strokes: Vec<Stroke> =
-            text.separators.iter().map(|&x| Stroke::Vertical { x: x.round(), color }).collect();
-        if table.rows.get(row).is_some_and(Vec::is_empty) {
-            strokes.push(Stroke::Horizontal { x: 0.0, width: text.width, color });
+        let size = f32::from(self.table.get(0).size);
+        let inset = (size * 0.6).round();
+        let gap = 2.0 * inset;
+        let widths = crate::markup::column_widths(&natural, &least, measure - 2.0 * inset, gap);
+        let width = widths.iter().sum::<f32>() + gap * (columns - 1) as f32 + 2.0 * inset;
+        let x = ((measure - width) / 2.0).max(0.0).round();
+        let mut starts = Vec::with_capacity(columns);
+        let mut at = x + inset;
+        for w in &widths {
+            starts.push(at);
+            at += w + gap;
         }
-        (notes, strokes)
+        let row_h = self.metrics(0).row_height;
+        let pad = ((size * 1.95 - row_h) / 2.0).max(size * 0.12).round();
+        let cols = std::sync::Arc::new(TableColumns { starts, widths, x, width, pad });
+        if self.table.tables.len() > 64 {
+            self.table.tables.clear();
+        }
+        self.table.tables.insert(key, cols.clone());
+        cols
+    }
+
+    /// A table line laid out unwrapped as it is drawn (the same styling:
+    /// highlighting, markup unless the cursor is on it, bold in the
+    /// header), without its cells: for measuring them.
+    fn measure_line(&mut self, char_start: usize, text: &str) -> crate::layout::LineLayout<ShapedLine> {
+        self.measuring = true;
+        let style = self.style_line(char_start, text);
+        self.measuring = false;
+        crate::layout::LineLayout::build(text, &style, self, None)
     }
 
     /// Runs with named faces laid over byte ranges.
@@ -641,4 +754,20 @@ impl GpuiShaper<'_> {
         }
         LineStyle { runs, key: h.finish() | 1, ..Default::default() }
     }
+}
+
+/// The bytes of a table line between its cells (pipes and padding).
+fn between_cells(cells: &[(usize, usize)], len: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for &(a, b) in cells {
+        if a > at {
+            out.push((at, a));
+        }
+        at = b;
+    }
+    if len > at {
+        out.push((at, len));
+    }
+    out
 }

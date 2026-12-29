@@ -148,6 +148,27 @@ pub fn align_table(lines: &[&str], syntax: Syntax) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// The bytes of each cell's text in a table line, trimmed: what shows of
+/// it when the pipes and padding are hidden. A last cell without its
+/// closing pipe counts if it holds text.
+pub fn cell_ranges(line: &str, syntax: Syntax) -> Vec<(usize, usize)> {
+    let byte: Vec<usize> = line.char_indices().map(|(b, _)| b).chain(std::iter::once(line.len())).collect();
+    let mut p = pipes(line, syntax);
+    let chars = byte.len() - 1;
+    if p.last().is_some_and(|&l| !line[byte[l + 1]..].trim().is_empty()) {
+        p.push(chars);
+    }
+    p.windows(2)
+        .map(|w| {
+            let (a, b) = (byte[w[0] + 1], byte[w[1]]);
+            let cell = &line[a..b];
+            let start = a + (cell.len() - cell.trim_start().len());
+            let end = (b - (cell.len() - cell.trim_end().len())).max(start);
+            (start, end)
+        })
+        .collect()
+}
+
 /// Where the cursor at char `col` of a table line is: its cell, and its
 /// offset from the start of the cell's text (0 in the space before it).
 pub fn cursor_in_cell(line: &str, col: usize, syntax: Syntax) -> (usize, usize) {
@@ -189,6 +210,18 @@ mod tests {
         let lines = ["  | Item | Price |", "|-", "| tea | 2.50 |", "| cake | 4 |"];
         let out = align_table(&lines, Syntax::Org).unwrap();
         assert_eq!(out, vec!["  | Item | Price |", "  |------+-------|", "  | tea  |  2.50 |", "  | cake |     4 |"]);
+    }
+
+    #[test]
+    fn cell_ranges_are_the_trimmed_texts() {
+        let line = "| a  | `x|y` | é |";
+        let r = cell_ranges(line, Syntax::Markdown);
+        let texts: Vec<&str> = r.iter().map(|&(a, b)| &line[a..b]).collect();
+        assert_eq!(texts, vec!["a", "`x|y`", "é"]);
+        let open = "| a | b";
+        let texts: Vec<&str> = cell_ranges(open, Syntax::Org).iter().map(|&(a, b)| &open[a..b]).collect();
+        assert_eq!(texts, vec!["a", "b"]);
+        assert_eq!(cell_ranges("|  |", Syntax::Org), vec![(3, 3)]);
     }
 
     #[test]

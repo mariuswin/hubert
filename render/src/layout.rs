@@ -67,23 +67,12 @@ pub struct Block {
 }
 
 /// A line of text shown below a line that is not in the buffer (the old
-/// text of a proposal, a rendered table's row). No cursor goes into it.
+/// text of a proposal). No cursor goes into it.
 #[derive(Debug, Clone, PartialEq, Hash)]
 pub struct Note {
     /// No tab and no line break.
     pub text: String,
     pub style: StyleId,
-    /// Where it starts, in whole px from the text's left edge.
-    pub x: u32,
-    /// It sits on the row of the note before (a table's next cell).
-    pub joins: bool,
-}
-
-impl Note {
-    /// A note on a row of its own at the left edge.
-    pub fn line(text: String, style: StyleId) -> Self {
-        Self { text, style, x: 0, joins: false }
-    }
 }
 
 /// A note laid out below the rows: `top` is the top of its glyphs relative
@@ -91,7 +80,6 @@ impl Note {
 #[derive(Debug, Clone)]
 pub struct PlacedNote<L> {
     pub top: f32,
-    pub x: f32,
     pub line: L,
 }
 
@@ -109,21 +97,43 @@ pub struct LineStyle {
     /// The line's text takes no height (all of it is hidden, for example
     /// inside a rendered multi-line formula); its blocks still show.
     pub collapse: bool,
-    /// Lines drawn over the line (a table's borders).
+    /// Lines drawn over the line (a table's rules).
     pub strokes: Vec<Stroke>,
-    /// The line does not wrap (a table's source: wrapped, its pipes would
-    /// not line up), as Org truncates lines.
-    pub unwrapped: bool,
+    /// A table row: the line is laid out as these cells side by side, each
+    /// wrapping within its column; bytes outside them should be hidden.
+    pub cells: Vec<Cell>,
+    /// Space above and below the rows (px): a table row's padding.
+    pub pad: (f32, f32),
 }
 
-/// A line drawn over a text line, x in px from the text's left edge, in
-/// a colour (RGBA). A vertical one runs the line's whole height, so those
-/// of lines one under the other join; a horizontal one runs through the
-/// middle of the line.
+/// A table cell: bytes `start..end` of the line, set in the column at `x`
+/// (px from the text's left edge), `width` wide, aligned in it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Stroke {
-    Vertical { x: f32, color: u32 },
-    Horizontal { x: f32, width: f32, color: u32 },
+pub struct Cell {
+    pub start: usize,
+    pub end: usize,
+    pub x: f32,
+    pub width: f32,
+    pub align: Align,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Align {
+    Left,
+    Centre,
+    Right,
+}
+
+/// A rule drawn over a text line from `x` (px from the text's left edge),
+/// `width` long and `thickness` thick, along the line's top or bottom
+/// edge, in a colour (RGBA).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stroke {
+    pub x: f32,
+    pub width: f32,
+    pub thickness: f32,
+    pub bottom: bool,
+    pub color: u32,
 }
 
 /// Space above and below a block object.
@@ -158,6 +168,9 @@ pub struct Row {
     pub start: usize,
     pub end: usize,
     pub x_start: f32,
+    /// Where the row is painted (px from the text's left edge): 0, or a
+    /// table cell's column.
+    pub x: f32,
     /// Top of the row relative to the line top.
     pub y: f32,
     pub height: f32,
@@ -167,7 +180,7 @@ pub struct Row {
 
 impl Row {
     fn span(start: usize, end: usize, x_start: f32) -> Self {
-        Row { start, end, x_start, y: 0.0, height: 0.0, baseline: 0.0 }
+        Row { start, end, x_start, x: 0.0, y: 0.0, height: 0.0, baseline: 0.0 }
     }
 }
 
@@ -386,7 +399,15 @@ impl<L: Clone> LineLayout<L> {
         boundaries.dedup_by_key(|b| b.0);
         let width = x;
 
-        let mut rows = wrap_rows(text, &boundaries, wrap_width);
+        // Rows, and the level each is on: rows on one level share a y (the
+        // cells of a table row side by side).
+        let (mut rows, levels) = if style.cells.is_empty() {
+            let rows = wrap_rows(text, &boundaries, wrap_width);
+            let levels = (0..rows.len()).collect();
+            (rows, levels)
+        } else {
+            cell_rows(text, &style.cells, &boundaries)
+        };
         let mut layout = LineLayout {
             len: text.len(),
             rows: Vec::new(),
@@ -399,7 +420,7 @@ impl<L: Clone> LineLayout<L> {
             height: 0.0,
         };
         if style.collapse {
-            rows = vec![Row { start: 0, end: text.len(), x_start: 0.0, y: 0.0, height: 0.0, baseline: 0.0 }];
+            rows = vec![Row { start: 0, end: text.len(), x_start: 0.0, x: 0.0, y: 0.0, height: 0.0, baseline: 0.0 }];
             layout.rows = rows;
             layout.place_notes(&style.notes, shaper);
             layout.place_blocks(&style.blocks, wrap_width);
@@ -426,7 +447,7 @@ impl<L: Clone> LineLayout<L> {
                 pieces.push((
                     Piece {
                         row: r,
-                        x: seg.x + x_local - row.x_start,
+                        x: seg.x + x_local - row.x_start + row.x,
                         kind: PieceKind::Text(line),
                         ascent: seg.metrics.ascent,
                         descent: seg.metrics.descent,
@@ -437,7 +458,7 @@ impl<L: Clone> LineLayout<L> {
         }
         for sp in specials {
             let r = rows.partition_point(|row| row.start <= sp.start).saturating_sub(1);
-            let mut x = sp.x - rows[r].x_start;
+            let mut x = sp.x - rows[r].x_start + rows[r].x;
             if let (true, Some(w), PieceKind::Object { width, .. }) = (sp.centre, wrap_width, &sp.kind) {
                 x = ((w - width) / 2.0).max(0.0);
             }
@@ -447,9 +468,11 @@ impl<L: Clone> LineLayout<L> {
             ));
         }
 
-        // Row metrics: the tallest piece sets the height, one baseline.
-        let mut y = 0.0;
-        for (r, row) in rows.iter_mut().enumerate() {
+        // Row metrics: the tallest piece on a level sets its height, and
+        // its rows share one baseline.
+        let n_levels = levels.iter().max().map_or(0, |l| l + 1);
+        let mut level_m = vec![(0.0f32, 0.0f32, 0.0f32); n_levels];
+        for (r, row) in rows.iter().enumerate() {
             let mut asc: f32 = 0.0;
             let mut desc: f32 = 0.0;
             let mut h: f32 = 0.0;
@@ -463,12 +486,23 @@ impl<L: Clone> LineLayout<L> {
                 let m = shaper.metrics(style_at(runs, row.start));
                 (asc, desc, h) = (m.ascent, m.descent, m.row_height);
             }
-            let h = h.max(asc + desc).round();
-            row.y = y;
+            let m = &mut level_m[levels[r]];
+            *m = (m.0.max(asc), m.1.max(desc), m.2.max(h));
+        }
+        let mut level_y = Vec::with_capacity(n_levels);
+        let mut y = style.pad.0;
+        for m in level_m.iter_mut() {
+            m.2 = m.2.max(m.0 + m.1).round();
+            level_y.push(y);
+            y += m.2;
+        }
+        for (r, row) in rows.iter_mut().enumerate() {
+            let (asc, desc, h) = level_m[levels[r]];
+            row.y = level_y[levels[r]];
             row.height = h;
             row.baseline = ((h - asc - desc) / 2.0 + asc).round();
-            y += h;
         }
+        let y = y + style.pad.1;
         layout.height = y;
         layout.rows = rows;
         layout.pieces = pieces.into_iter().map(|(p, _)| p).collect();
@@ -477,24 +511,17 @@ impl<L: Clone> LineLayout<L> {
         layout
     }
 
-    /// Puts notes below the rows, one row each unless they join the row
-    /// before.
+    /// Puts notes below the rows, one row each.
     fn place_notes<S: TextShaper<Line = L>>(&mut self, notes: &[Note], shaper: &mut S) {
-        let mut row_h = 0.0f32;
-        for (i, n) in notes.iter().enumerate() {
+        for n in notes {
             let text = if n.text.is_empty() { " " } else { n.text.as_str() };
             let shaped = shaper.shape(text, &[(text.len(), n.style)]);
             let m = shaper.metrics(n.style);
             let h = m.row_height.max(m.ascent + m.descent).round();
-            if i > 0 && !n.joins {
-                self.height += row_h;
-                row_h = 0.0;
-            }
-            row_h = row_h.max(h);
             let top = self.height + ((h - m.ascent - m.descent) / 2.0).round();
-            self.notes.push(PlacedNote { top, x: n.x as f32, line: shaped.line });
+            self.notes.push(PlacedNote { top, line: shaped.line });
+            self.height += h;
         }
-        self.height += row_h;
     }
 
     /// Puts block objects below the rows, centred in the text width and
@@ -538,10 +565,49 @@ impl<L: Clone> LineLayout<L> {
         i.saturating_sub(1)
     }
 
-    /// (row, x within row) for a cursor at `byte`.
+    /// (row, x from the text's left edge) for a cursor at `byte`.
     pub fn position_of_byte(&self, byte: usize) -> (usize, f32) {
         let row = self.row_of_byte(byte);
-        (row, self.x_of_byte(byte) - self.rows[row].x_start)
+        let r = &self.rows[row];
+        (row, self.x_of_byte(byte) - r.x_start + r.x)
+    }
+
+    /// The row a row lower (or higher) on screen, nearest to x: the next
+    /// row, or in a table row the cell's next line. None past the edge.
+    pub fn row_beside(&self, row: usize, x: f32, down: bool) -> Option<usize> {
+        let y = self.rows[row].y;
+        let level = self.rows.iter().map(|r| r.y).filter(|&ry| if down { ry > y } else { ry < y }).fold(
+            None,
+            |best: Option<f32>, ry| match best {
+                Some(b) if (down && b <= ry) || (!down && b >= ry) => Some(b),
+                _ => Some(ry),
+            },
+        )?;
+        self.nearest_on(level, x)
+    }
+
+    /// The top (or bottom) row nearest to x.
+    pub fn edge_row(&self, x: f32, top: bool) -> usize {
+        let ys = self.rows.iter().map(|r| r.y);
+        let level = if top { ys.fold(f32::INFINITY, f32::min) } else { ys.fold(f32::NEG_INFINITY, f32::max) };
+        self.nearest_on(level, x).unwrap_or(0)
+    }
+
+    /// Of the rows at y, the one whose painted span is nearest to x.
+    fn nearest_on(&self, y: f32, x: f32) -> Option<usize> {
+        let span = |r: &Row| {
+            let w = self.x_of_byte(r.end) - r.x_start;
+            if x < r.x {
+                r.x - x
+            } else if x > r.x + w {
+                x - r.x - w
+            } else {
+                0.0
+            }
+        };
+        (0..self.rows.len())
+            .filter(|&i| self.rows[i].y == y)
+            .min_by(|&a, &b| span(&self.rows[a]).total_cmp(&span(&self.rows[b])))
     }
 
     /// The cursor position in `row` closest to x (x within the row).
@@ -549,7 +615,7 @@ impl<L: Clone> LineLayout<L> {
         let row_idx = row.min(self.rows.len() - 1);
         let r = self.rows[row_idx];
         let last_row = row_idx + 1 == self.rows.len();
-        let target = r.x_start + x;
+        let target = r.x_start + x - r.x;
         let lo = self.boundaries.partition_point(|&(b, _)| b < r.start);
         let hi = self.boundaries.partition_point(|&(b, _)| b <= r.end);
         let mut best = r.start;
@@ -570,8 +636,48 @@ impl<L: Clone> LineLayout<L> {
 
     /// The cursor position for a point relative to the line's top-left.
     pub fn byte_at_point(&self, x: f32, y: f32) -> usize {
-        self.byte_at_x(self.row_at_y(y.max(0.0)), x)
+        let row = self.row_at_y(y.max(0.0));
+        // In a table row: the nearest cell at that height.
+        let row = self.nearest_on(self.rows[row].y, x).unwrap_or(row);
+        self.byte_at_x(row, x)
     }
+}
+
+/// The rows of a table row: each cell's text wrapped within its column,
+/// its lines on levels 0, 1, ...
+fn cell_rows(text: &str, cells: &[Cell], boundaries: &[(usize, f32)]) -> (Vec<Row>, Vec<usize>) {
+    let mut rows = Vec::new();
+    let mut levels = Vec::new();
+    for c in cells {
+        let lo = boundaries.partition_point(|&(b, _)| b < c.start);
+        let hi = boundaries.partition_point(|&(b, _)| b <= c.end);
+        let sub = &boundaries[lo..hi.max(lo + 1).min(boundaries.len())];
+        let x_at = |b: usize| {
+            let i = boundaries.partition_point(|&(bb, _)| bb < b);
+            boundaries.get(i).map_or(0.0, |&(_, x)| x)
+        };
+        let cell_rows = if c.end > c.start {
+            // Half a pixel of slack: a column as wide as its text holds it.
+            wrap_range(text, sub, Some(c.width.max(1.0) + 0.5), c.end)
+        } else {
+            vec![Row::span(c.start, c.start, x_at(c.start))]
+        };
+        for (level, mut row) in cell_rows.into_iter().enumerate() {
+            let w = x_at(row.end) - row.x_start;
+            row.x = match c.align {
+                Align::Left => c.x,
+                Align::Right => c.x + (c.width - w).max(0.0),
+                Align::Centre => c.x + ((c.width - w) / 2.0).max(0.0),
+            };
+            rows.push(row);
+            levels.push(level);
+        }
+    }
+    if rows.is_empty() {
+        rows.push(Row::span(0, 0, 0.0));
+        levels.push(0);
+    }
+    (rows, levels)
 }
 
 /// Breaks a line into rows no wider than `wrap_width` pixels.
@@ -580,9 +686,14 @@ impl<L: Clone> LineLayout<L> {
 /// whitespace may hang past the edge. A word wider than the row breaks
 /// between clusters. Every row holds at least one cluster.
 pub fn wrap_rows(text: &str, boundaries: &[(usize, f32)], wrap_width: Option<f32>) -> Vec<Row> {
-    let len = text.len();
+    wrap_range(text, boundaries, wrap_width, text.len())
+}
+
+/// [`wrap_rows`] for the bytes from the first of `boundaries` to `len`.
+fn wrap_range(text: &str, boundaries: &[(usize, f32)], wrap_width: Option<f32>, len: usize) -> Vec<Row> {
     let Some(w) = wrap_width.filter(|w| *w > 0.0) else {
-        return vec![Row::span(0, len, 0.0)];
+        let (start, x) = boundaries.first().copied().unwrap_or((0, 0.0));
+        return vec![Row::span(start, len, x)];
     };
     let is_space = |from: usize, to: usize| text[from..to].chars().all(char::is_whitespace);
     let mut rows = Vec::new();
@@ -678,7 +789,7 @@ pub(crate) mod tests {
     fn notes_go_below_the_rows_and_add_their_height() {
         let style = LineStyle {
             runs: vec![(3, 0)],
-            notes: vec![Note::line("old one".into(), 0), Note::line(String::new(), 0)],
+            notes: vec![Note { text: "old one".into(), style: 0 }, Note { text: String::new(), style: 0 }],
             ..Default::default()
         };
         let l = LineLayout::build("new", &style, &mut FakeShaper, None);
@@ -747,7 +858,7 @@ pub(crate) mod tests {
     #[test]
     fn empty_line_has_one_row() {
         let l = plain("", Some(100.0));
-        assert_eq!(l.rows, vec![Row { start: 0, end: 0, x_start: 0.0, y: 0.0, height: 20.0, baseline: 13.0 }]);
+        assert_eq!(l.rows, vec![Row { start: 0, end: 0, x_start: 0.0, x: 0.0, y: 0.0, height: 20.0, baseline: 13.0 }]);
         assert_eq!(l.position_of_byte(0), (0, 0.0));
         assert_eq!(l.byte_at_point(50.0, 5.0), 0);
     }
@@ -847,6 +958,37 @@ pub(crate) mod tests {
         // The object sets the row: ascent 40 + descent 10.
         assert_eq!(l.rows[0].height, 50.0);
         assert_eq!(l.rows[0].baseline, 40.0);
+    }
+
+    #[test]
+    fn table_cells_sit_side_by_side_and_wrap_in_their_columns() {
+        // "| ab | cd ef |": pipes and padding hidden, two cells.
+        let text = "| ab | cd ef |";
+        let hide = |start, end| Display { start, end, kind: DisplayKind::Hide };
+        let style = LineStyle {
+            runs: vec![(text.len(), 0)],
+            displays: vec![hide(0, 2), hide(4, 7), hide(12, 14)],
+            cells: vec![
+                Cell { start: 2, end: 4, x: 0.0, width: 30.0, align: Align::Left },
+                Cell { start: 7, end: 12, x: 40.0, width: 25.0, align: Align::Left },
+            ],
+            pad: (3.0, 5.0),
+            ..Default::default()
+        };
+        let l = LineLayout::build(text, &style, &mut FakeShaper, Some(500.0));
+        // "ab" on level 0; "cd" and "ef" on levels 0 and 1 of the second
+        // column.
+        let rows: Vec<(&str, f32, f32)> = l.rows.iter().map(|r| (text[r.start..r.end].trim(), r.x, r.y)).collect();
+        assert_eq!(rows, vec![("ab", 0.0, 3.0), ("cd", 40.0, 3.0), ("ef", 40.0, 23.0)]);
+        assert_eq!(l.height(), 3.0 + 40.0 + 5.0);
+        // A cursor in the second cell is drawn in its column.
+        assert_eq!(l.position_of_byte(8), (1, 50.0));
+        // Down from "cd" is "ef" below it; down from "ab" leaves the line.
+        assert_eq!(l.row_beside(1, 50.0, true), Some(2));
+        assert_eq!(l.row_beside(2, 50.0, true), None);
+        assert_eq!(l.row_beside(2, 5.0, false), Some(0), "up from ef, nearest x, is ab");
+        // A click in the second column lands in its text.
+        assert_eq!(l.byte_at_point(41.0, 25.0), 10);
     }
 
     #[test]
