@@ -233,11 +233,12 @@ that does not compile shows its source.
 
 Tables, Markdown (with its `|---|` row) and Org, are set as text within
 the measure, like an HTML table in a paper: the pipes and dashes become
-joined lines, the cells are in the text font with their markup hidden, columns align as
-the `:--:` row says (in Org, columns of numbers to the right), and a cell
-too long for its column wraps inside it. With the cursor in a table its
-source shows, unwrapped and kept aligned as in Emacs's org-mode: moving
-into a table and every edit in it pad the cells so the pipes line up.
+joined lines, the cells are in the text font with their markup hidden,
+columns align as the `:--:` row says (in Org, columns of numbers to the
+right), and a cell too long for its column wraps inside it. With the
+cursor in a table its source shows, unwrapped and kept aligned as in
+Emacs's org-mode: moving into a table and every edit in it pad the cells
+so the pipes line up.
 The rules are Scheme data in `markup.scm`: a regular expression with an
 action per group (`hide`, a replacement string, `(face "markup.bold")`,
 `math`, `image`, ...); `(add-markup-rule! 'markdown (markup-rule
