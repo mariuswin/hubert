@@ -158,6 +158,87 @@ pub struct TableBlock {
     pub table: Table,
 }
 
+impl TableBlock {
+    /// The row the first of `cursors` in the table is on.
+    pub fn cursor_row(&self, cursors: &[usize]) -> Option<usize> {
+        cursors
+            .iter()
+            .find(|&&c| self.line_start <= c && c <= self.line_end)
+            .map(|&c| self.lines.partition_point(|&l| l <= c).saturating_sub(1))
+    }
+}
+
+/// A line a proposal changed as it was before: the whole line, and the
+/// bytes of it the proposal replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OldLine {
+    pub text: String,
+    pub from: usize,
+    pub to: usize,
+    /// A row of a table's header.
+    pub header: bool,
+}
+
+impl OldLine {
+    /// The replaced text itself.
+    pub fn old(&self) -> &str {
+        &self.text[self.from..self.to]
+    }
+
+    pub fn in_table(&self) -> bool {
+        self.text.trim_start().starts_with('|')
+    }
+
+    /// A table's rule (`|---|:--|`, `|---+---|`).
+    pub fn is_rule(&self) -> bool {
+        let t = self.text.trim();
+        t.starts_with('|') && t.contains('-') && t.chars().all(|c| "|-:+ ".contains(c))
+    }
+
+    /// A table row with cells.
+    pub fn is_row(&self) -> bool {
+        self.in_table() && !self.is_rule()
+    }
+
+    /// The row's cells, and whether the proposal replaced any of each
+    /// (all, if it only replaced what is between them).
+    pub fn cells(&self, syntax: Syntax) -> Vec<((usize, usize), bool)> {
+        let ranges = hubert_core::table::cell_ranges(&self.text, syntax);
+        let hit = |&(a, b): &(usize, usize)| a < self.to && self.from < b;
+        let any = ranges.iter().any(hit);
+        ranges.into_iter().map(|r| (r, !any || hit(&r))).collect()
+    }
+}
+
+/// The lines of a proposal's old text, `old`, now chars `start..end` of
+/// `rope`, completed with what stands before and after it on its lines.
+pub fn old_lines(rope: &Rope, start: usize, end: usize, old: &str) -> Vec<OldLine> {
+    let line_start = rope.line_to_char(rope.char_to_line(start));
+    let lead: String = rope.slice(line_start..start).chars().collect();
+    let ends_line = old.ends_with('\n') || (end > start && rope.char(end - 1) == '\n');
+    let tail: String = if ends_line {
+        String::new()
+    } else {
+        rope.slice(end..).chars().take_while(|c| !"\r\n".contains(*c)).collect()
+    };
+    let body = old.strip_suffix('\n').unwrap_or(old);
+    let last = body.split('\n').count() - 1;
+    body.split('\n')
+        .enumerate()
+        .map(|(i, l)| {
+            let l = l.trim_end_matches('\r');
+            let mut text = if i == 0 { lead.clone() } else { String::new() };
+            let from = text.len();
+            text.push_str(l);
+            let to = text.len();
+            if i == last {
+                text.push_str(&tail);
+            }
+            OldLine { text, from, to, header: false }
+        })
+        .collect()
+}
+
 /// What spans lines: code blocks (left alone), multi-line formulas and
 /// tables.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -402,6 +483,23 @@ pub fn scan(rope: &Rope, syntax: Syntax) -> Regions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proposals_old_lines_are_whole_lines() {
+        // One cell's text replaced: the row around it is known again.
+        let rope = Rope::from_str("| a | b |\n|---|---|\n| x | 55 |\n");
+        let l = old_lines(&rope, 26, 28, "61");
+        assert_eq!((l.len(), l[0].text.as_str(), l[0].old()), (1, "| x | 61 |", "61"));
+        assert_eq!(l[0].cells(Syntax::Markdown), vec![((2, 3), false), ((6, 8), true)]);
+        // Whole rows, with their line break or without.
+        for (end, old) in [(30, "| y | 1 |\n| z | 2 |"), (31, "| y | 1 |\n| z | 2 |\n")] {
+            let l = old_lines(&rope, 20, end, old);
+            assert_eq!(l.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["| y | 1 |", "| z | 2 |"]);
+            assert!(l.iter().all(|l| l.is_row() && l.cells(Syntax::Markdown).iter().all(|c| c.1)));
+        }
+        let l = old_lines(&rope, 0, 19, "| a |\n|:-:|");
+        assert!(l[0].is_row() && l[1].is_rule() && !l[1].is_row());
+    }
 
     fn markdown() -> Rules {
         let r = |p: &str, a: Vec<Option<Action>>, opaque| Rule::new(p, a, opaque).unwrap();

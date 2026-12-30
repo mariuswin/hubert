@@ -18,7 +18,7 @@ use hubert_core::style::{Face, FaceSize, Faces, Rgba, Slant, StyleLayer};
 use crate::layout::{
     Align, Block, Cell, Display, DisplayKind, LineStyle, Metrics, Note, Shaped, Stroke, StyleId, TextShaper,
 };
-use crate::markup::{Action, Regions, Rules};
+use crate::markup::{Action, Found, OldLine, Regions, Rules};
 use crate::objects::{ObjectKey, ObjectState, ObjectStore};
 
 /// What rendered markup needs to know while lines are styled.
@@ -39,6 +39,14 @@ pub struct MarkupContext<'a> {
 }
 
 impl MarkupContext<'_> {
+    /// The syntax of table `i`.
+    fn syntax(&self, i: usize) -> hubert_core::fill::Syntax {
+        match self.regions.tables[i].table.org {
+            true => hubert_core::fill::Syntax::Org,
+            false => hubert_core::fill::Syntax::Markdown,
+        }
+    }
+
     fn revealed(&self, start: usize, end: usize) -> bool {
         let i = self.cursors.partition_point(|&c| c < start);
         self.cursors.get(i).is_some_and(|&c| c <= end)
@@ -148,6 +156,32 @@ impl MarkupContext<'_> {
             // Its last line, with text after the closing delimiter.
             displays.push(Display { start: 0, end: byte_of(m.end), kind: DisplayKind::Hide });
         }
+        self.inline(text, found, style_at, displays, blocks);
+        // A line that only held a picture link takes no height of its own.
+        let only_hidden = displays.iter().all(|d| matches!(d.kind, DisplayKind::Hide));
+        let mut rest = String::new();
+        let mut at = 0;
+        for d in displays.iter() {
+            rest.push_str(&text[at..d.start]);
+            at = d.end;
+        }
+        rest.push_str(&text[at..]);
+        let blank = only_hidden && rest.trim().is_empty();
+        // A line that held only hidden markup (a picture link, an HTML
+        // wrapper such as <picture>) takes no height either.
+        *collapse = !displays.is_empty() && blank;
+        out
+    }
+
+    /// The displays and blocks of the rules' actions in one line.
+    fn inline(
+        &self,
+        text: &str,
+        found: Vec<Found>,
+        style_at: impl Fn(usize) -> StyleId,
+        displays: &mut Vec<Display>,
+        blocks: &mut Vec<Block>,
+    ) {
         for f in found {
             if displays.last().is_some_and(|d: &Display| f.start < d.end) {
                 continue;
@@ -181,20 +215,6 @@ impl MarkupContext<'_> {
             };
             displays.push(Display { start: f.start, end: f.end, kind });
         }
-        // A line that only held a picture link takes no height of its own.
-        let only_hidden = displays.iter().all(|d| matches!(d.kind, DisplayKind::Hide));
-        let mut rest = String::new();
-        let mut at = 0;
-        for d in displays.iter() {
-            rest.push_str(&text[at..d.start]);
-            at = d.end;
-        }
-        rest.push_str(&text[at..]);
-        let blank = only_hidden && rest.trim().is_empty();
-        // A line that held only hidden markup (a picture link, an HTML
-        // wrapper such as <picture>) takes no height either.
-        *collapse = !displays.is_empty() && blank;
-        out
     }
 }
 
@@ -328,9 +348,9 @@ pub struct GpuiShaper<'a> {
     pub faces: &'a Faces,
     pub tab_width: f32,
     pub markup: Option<MarkupContext<'a>>,
-    /// The old text of each proposal, by the char its line is shown
+    /// The old lines of each proposal, by the char their line is shown
     /// below (sorted).
-    notes: Vec<(usize, String)>,
+    notes: Vec<(usize, Vec<OldLine>)>,
     /// Styling a table line to measure its cells (see `measure_line`).
     measuring: bool,
 }
@@ -350,26 +370,162 @@ impl<'a> GpuiShaper<'a> {
             .proposals()
             .iter()
             .filter(|p| !p.old.is_empty())
-            .map(|p| (if p.end > p.start { p.end - 1 } else { p.start }, p.old.clone()))
+            .map(|p| {
+                let at = if p.end > p.start { p.end - 1 } else { p.start };
+                (at, crate::markup::old_lines(buffer.text(), p.start, p.end, &p.old))
+            })
             .collect();
         Self { text_system, table, styles: &buffer.styles, faces, tab_width, markup: None, notes, measuring: false }
     }
 
-    /// The notes below the line of chars `start..=end`.
+    /// The notes below the line of chars `start..=end`: the old lines of
+    /// the proposals ending on it. In a rendered table old rows are set as
+    /// rows of it, in its columns; other lines as they were written.
     fn notes_in(&mut self, start: usize, end: usize) -> Vec<Note> {
-        let Some(id) = self.faces.id("proposal.old") else { return Vec::new() };
-        let face = self.faces.default_face().merged(self.faces.get(id));
-        let style = self.table.intern(&face, self.faces);
+        let Some(old_face) = self.faces.id("proposal.old") else { return Vec::new() };
+        let table = self.markup.as_ref().and_then(|m| {
+            let i = m.regions.tables.iter().position(|t| t.line_start <= end && start <= t.line_end)?;
+            let block = &m.regions.tables[i];
+            let row = block.lines.partition_point(|&l| l <= start).saturating_sub(1);
+            Some((i, row, block.cursor_row(m.cursors)))
+        });
         let mut out = Vec::new();
-        for (_, old) in self.notes.iter().filter(|(at, _)| (start..=end).contains(at)) {
-            let old = old.strip_suffix('\n').unwrap_or(old);
-            for l in old.split('\n') {
-                let text = l.trim_end_matches('\r').replace('\t', "    ");
+        if let Some((i, row, cursor_row)) = table {
+            let rows = self.old_rows(i);
+            if rows.iter().any(|(r, _)| *r == row) {
+                let cols = self.table_columns(i, cursor_row);
+                for (_, line) in rows.iter().filter(|(r, _)| *r == row) {
+                    out.push(self.old_row(i, line, &cols));
+                }
+            }
+        }
+        let face = self.faces.default_face().merged(self.faces.get(old_face));
+        let mono = self.faces.id("markup.code").map(|id| face.merged(self.faces.get(id)));
+        let plain = self.table.intern(&face, self.faces);
+        let mono = mono.map_or(plain, |f| self.table.intern(&f, self.faces));
+        let set_as_rows = |lines: &[OldLine]| table.is_some() && lines.iter().any(|l| l.is_row());
+        for (_, lines) in self.notes.iter().filter(|(at, _)| (start..=end).contains(at)) {
+            let rows_set = set_as_rows(lines);
+            for l in lines.iter().filter(|l| !(rows_set && l.in_table())) {
+                // The pipes of a table's source line up in the code font.
+                let id = if self.markup.is_some() && l.in_table() { mono } else { plain };
+                let text = l.old().replace('\t', "    ");
+                let style = LineStyle { runs: vec![(text.len(), id)], ..Default::default() };
                 out.push(Note { text, style });
             }
         }
         out
     }
+
+    /// The proposals' old rows of table `i`, each with the row it is shown
+    /// below: the last one its proposal touches (above a rule, not below).
+    fn old_rows(&self, i: usize) -> Vec<(usize, OldLine)> {
+        let Some(m) = &self.markup else { return Vec::new() };
+        let block = &m.regions.tables[i];
+        let mut out = Vec::new();
+        for (at, lines) in self.notes.iter().filter(|(at, _)| (block.line_start..=block.line_end).contains(at)) {
+            let row = block.lines.partition_point(|l| l <= at).saturating_sub(1);
+            let full = |r: &usize| !block.table.rows[*r].is_empty();
+            let row = (0..=row).rev().find(full).unwrap_or(row);
+            // Old rows above an old rule were the header.
+            let rule = lines.iter().position(|l| l.is_rule());
+            for (n, l) in lines.iter().enumerate().filter(|(_, l)| l.is_row()) {
+                let header = row < block.table.header || rule.is_some_and(|r| n < r);
+                out.push((row, OldLine { header, ..l.clone() }));
+            }
+        }
+        out
+    }
+
+    /// An old table row as it shows: its markup rendered, `ranges` (its
+    /// cells and whether each shows) apart hidden, in the old text's face.
+    fn old_row_style(&mut self, line: &OldLine, ranges: &[((usize, usize), bool)]) -> LineStyle {
+        let len = line.text.len();
+        let shown: Vec<(usize, usize)> = ranges.iter().filter(|(_, s)| *s).map(|(r, _)| *r).collect();
+        let hide = between_cells(&shown, len);
+        let found = self.markup.as_ref().map(|m| m.rules.find(&line.text)).unwrap_or_default();
+        let mut faces: Vec<(usize, usize, String)> = found
+            .iter()
+            .filter_map(|f| match &f.action {
+                Action::Face(name) => Some((f.start, f.end, name.clone())),
+                _ => None,
+            })
+            .collect();
+        if line.header {
+            faces.push((0, len, "markup.bold".into()));
+        }
+        faces.push((0, len, "proposal.old".into()));
+        let runs = self.lay_faces(&[(len, 0)], &faces);
+        let old = runs.first().map_or(0, |r| r.1);
+        let (mut displays, mut blocks) = (Vec::new(), Vec::new());
+        if let Some(m) = &self.markup {
+            m.inline(&line.text, found, |_| old, &mut displays, &mut blocks);
+        }
+        displays.retain(|d| hide.iter().all(|&(a, b)| d.end <= a || d.start >= b));
+        displays.extend(hide.iter().map(|&(start, end)| Display { start, end, kind: DisplayKind::Hide }));
+        displays.sort_by_key(|d| d.start);
+        LineStyle { runs, displays, ..Default::default() }
+    }
+
+    /// An old row of table `i` set in its columns.
+    fn old_row(&mut self, i: usize, line: &OldLine, cols: &TableColumns) -> Note {
+        let (syntax, align) = match &self.markup {
+            Some(m) => (m.syntax(i), m.regions.tables[i].table.align.clone()),
+            None => (hubert_core::fill::Syntax::Markdown, Vec::new()),
+        };
+        let ranges = line.cells(syntax);
+        let mut style = self.old_row_style(line, &ranges);
+        style.cells = cells_in(&ranges, cols, &align);
+        style.pad = (cols.pad, cols.pad);
+        Note { text: line.text.clone(), style }
+    }
+}
+
+/// Widens a table's columns to a row's cells, laid out unwrapped: the
+/// whole cell (`natural`) and its longest word (`least`).
+fn widen(
+    text: &str,
+    ranges: &[(usize, usize)],
+    layout: &crate::layout::LineLayout<ShapedLine>,
+    natural: &mut [f32],
+    least: &mut [f32],
+) {
+    for (c, &(a, b)) in ranges.iter().enumerate().take(natural.len()) {
+        natural[c] = natural[c].max(layout.x_of_byte(b) - layout.x_of_byte(a));
+        let cell = &text[a..b];
+        let mut word = None;
+        for (o, ch) in cell.char_indices().chain(std::iter::once((cell.len(), ' '))) {
+            match (word, ch.is_whitespace()) {
+                (None, false) => word = Some(o),
+                (Some(w), true) => {
+                    least[c] = least[c].max(layout.x_of_byte(a + o) - layout.x_of_byte(a + w));
+                    word = None;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Cells (those that show) in a table's columns.
+fn cells_in(ranges: &[((usize, usize), bool)], cols: &TableColumns, align: &[char]) -> Vec<Cell> {
+    ranges
+        .iter()
+        .zip(cols.starts.iter().zip(&cols.widths))
+        .enumerate()
+        .filter(|(_, ((_, shown), _))| *shown)
+        .map(|(c, (&((start, end), _), (&x, &width)))| Cell {
+            start,
+            end,
+            x,
+            width,
+            align: match align.get(c) {
+                Some('r') => Align::Right,
+                Some('c') => Align::Centre,
+                _ => Align::Left,
+            },
+        })
+        .collect()
 }
 
 impl TextShaper for GpuiShaper<'_> {
@@ -493,12 +649,12 @@ impl TextShaper for GpuiShaper<'_> {
                 style.collapse = collapse;
             }
         }
-        if !self.notes.is_empty() {
+        if !self.notes.is_empty() && !self.measuring {
             let notes = self.notes_in(char_start, char_start + text.chars().count());
             if !notes.is_empty() {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 style.key.hash(&mut h);
-                notes.hash(&mut h);
+                format!("{notes:?}").hash(&mut h);
                 style.key = h.finish() | 1;
                 style.notes.extend(notes);
             }
@@ -531,10 +687,7 @@ impl GpuiShaper<'_> {
         let block = &regions.tables[i];
         let table = &block.table;
         // The row the cursor is on measures as written (its markup shows).
-        let cursor_row = cursors
-            .iter()
-            .find(|&&c| block.line_start <= c && c <= block.line_end)
-            .map(|&c| block.lines.partition_point(|&l| l <= c).saturating_sub(1));
+        let cursor_row = block.cursor_row(cursors);
         if measuring {
             // Only what changes the cells' widths.
             if row < table.header {
@@ -572,22 +725,8 @@ impl GpuiShaper<'_> {
         if row < table.header {
             style.runs = self.lay_faces(&style.runs, &[(0, text.len(), "markup.bold".into())]);
         }
-        style.cells = ranges
-            .iter()
-            .zip(cols.starts.iter().zip(&cols.widths))
-            .enumerate()
-            .map(|(c, (&(start, end), (&x, &width)))| Cell {
-                start,
-                end,
-                x,
-                width,
-                align: match table.align.get(c) {
-                    Some('r') => Align::Right,
-                    Some('c') => Align::Centre,
-                    _ => Align::Left,
-                },
-            })
-            .collect();
+        let ranges: Vec<_> = ranges.into_iter().map(|r| (r, true)).collect();
+        style.cells = cells_in(&ranges, &cols, &table.align);
         style.pad = (cols.pad, cols.pad);
         if first == Some(row) {
             style.strokes.push(rule(size * 0.07, false));
@@ -610,39 +749,36 @@ impl GpuiShaper<'_> {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         // The highlighting (which arrives after the text) changes widths.
         (table, measure.to_bits(), cursor_row, self.styles.revision()).hash(&mut h);
+        // A proposal's old rows stand in the same columns.
+        let old: Vec<OldLine> = self.old_rows(i).into_iter().map(|(_, l)| l).collect();
+        old.hash(&mut h);
         let key = h.finish();
         if let Some(c) = self.table.tables.get(&key) {
             return c.clone();
         }
-        let columns = table.align.len().max(1);
-        let mut natural = vec![0.0f32; columns];
-        let mut least = vec![0.0f32; columns];
         let block = &regions.tables[i];
         let syntax = if table.org { hubert_core::fill::Syntax::Org } else { hubert_core::fill::Syntax::Markdown };
+        let old_columns = old.iter().map(|l| hubert_core::table::cell_ranges(&l.text, syntax).len()).max();
+        let columns = table.align.len().max(old_columns.unwrap_or(0)).max(1);
+        let mut natural = vec![0.0f32; columns];
+        let mut least = vec![0.0f32; columns];
+        // Measured in the line as it is drawn: its highlighting, its
+        // markup (but not on the cursor's row), bold in the header.
         for (r, cells) in table.rows.iter().enumerate() {
             let (Some(&start), Some(text)) = (block.lines.get(r), block.texts.get(r)) else { continue };
-            if cells.is_empty() {
-                continue;
+            if !cells.is_empty() {
+                let ranges = hubert_core::table::cell_ranges(text, syntax);
+                let layout = self.measure_line(start, text);
+                widen(text, &ranges, &layout, &mut natural, &mut least);
             }
-            // Measured in the line as it is drawn: its highlighting, its
-            // markup (but not on the cursor's row), bold in the header.
-            let ranges = hubert_core::table::cell_ranges(text, syntax);
-            let layout = self.measure_line(start, text);
-            for (c, &(a, b)) in ranges.iter().enumerate().take(columns) {
-                natural[c] = natural[c].max(layout.x_of_byte(b) - layout.x_of_byte(a));
-                let cell = &text[a..b];
-                let mut word = None;
-                for (o, ch) in cell.char_indices().chain(std::iter::once((cell.len(), ' '))) {
-                    match (word, ch.is_whitespace()) {
-                        (None, false) => word = Some(o),
-                        (Some(w), true) => {
-                            least[c] = least[c].max(layout.x_of_byte(a + o) - layout.x_of_byte(a + w));
-                            word = None;
-                        }
-                        _ => {}
-                    }
-                }
-            }
+        }
+        for l in &old {
+            let ranges = l.cells(syntax);
+            let style = self.old_row_style(l, &ranges);
+            let layout = crate::layout::LineLayout::build(&l.text, &style, self, None);
+            // A cell that does not show takes no room.
+            let ranges: Vec<_> = ranges.into_iter().map(|(r, shown)| if shown { r } else { (r.0, r.0) }).collect();
+            widen(&l.text, &ranges, &layout, &mut natural, &mut least);
         }
         let size = f32::from(self.table.get(0).size);
         let inset = (size * 0.6).round();

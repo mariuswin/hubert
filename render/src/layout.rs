@@ -68,19 +68,19 @@ pub struct Block {
 
 /// A line of text shown below a line that is not in the buffer (the old
 /// text of a proposal). No cursor goes into it.
-#[derive(Debug, Clone, PartialEq, Hash)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Note {
     /// No tab and no line break.
     pub text: String,
-    pub style: StyleId,
+    /// Styled as any line: it wraps, and as a table row it has cells.
+    pub style: LineStyle,
 }
 
-/// A note laid out below the rows: `top` is the top of its glyphs relative
-/// to the line top.
+/// A note laid out below the rows, `top` relative to the line top.
 #[derive(Debug, Clone)]
 pub struct PlacedNote<L> {
     pub top: f32,
-    pub line: L,
+    pub layout: LineLayout<L>,
 }
 
 /// The styles of one line: runs of (byte length, style) covering the text,
@@ -422,7 +422,7 @@ impl<L: Clone> LineLayout<L> {
         if style.collapse {
             rows = vec![Row { start: 0, end: text.len(), x_start: 0.0, x: 0.0, y: 0.0, height: 0.0, baseline: 0.0 }];
             layout.rows = rows;
-            layout.place_notes(&style.notes, shaper);
+            layout.place_notes(&style.notes, shaper, wrap_width);
             layout.place_blocks(&style.blocks, wrap_width);
             return layout;
         }
@@ -506,21 +506,18 @@ impl<L: Clone> LineLayout<L> {
         layout.height = y;
         layout.rows = rows;
         layout.pieces = pieces.into_iter().map(|(p, _)| p).collect();
-        layout.place_notes(&style.notes, shaper);
+        layout.place_notes(&style.notes, shaper, wrap_width);
         layout.place_blocks(&style.blocks, wrap_width);
         layout
     }
 
-    /// Puts notes below the rows, one row each.
-    fn place_notes<S: TextShaper<Line = L>>(&mut self, notes: &[Note], shaper: &mut S) {
+    /// Puts notes below the rows, each laid out as a line.
+    fn place_notes<S: TextShaper<Line = L>>(&mut self, notes: &[Note], shaper: &mut S, wrap_width: Option<f32>) {
         for n in notes {
-            let text = if n.text.is_empty() { " " } else { n.text.as_str() };
-            let shaped = shaper.shape(text, &[(text.len(), n.style)]);
-            let m = shaper.metrics(n.style);
-            let h = m.row_height.max(m.ascent + m.descent).round();
-            let top = self.height + ((h - m.ascent - m.descent) / 2.0).round();
-            self.notes.push(PlacedNote { top, line: shaped.line });
-            self.height += h;
+            let layout = LineLayout::build(&n.text, &n.style, shaper, wrap_width);
+            let top = self.height;
+            self.height += layout.height;
+            self.notes.push(PlacedNote { top, layout });
         }
     }
 
@@ -789,15 +786,37 @@ pub(crate) mod tests {
     fn notes_go_below_the_rows_and_add_their_height() {
         let style = LineStyle {
             runs: vec![(3, 0)],
-            notes: vec![Note { text: "old one".into(), style: 0 }, Note { text: String::new(), style: 0 }],
+            notes: vec![note("old one", LineStyle::default()), note("", LineStyle::default())],
             ..Default::default()
         };
         let l = LineLayout::build("new", &style, &mut FakeShaper, None);
         assert_eq!(l.rows.len(), 1);
         assert_eq!(l.notes.len(), 2);
-        assert_eq!(l.notes[0].line, "old one");
-        assert!(l.notes[0].top >= 20.0 && l.notes[1].top >= 40.0);
+        assert_eq!(l.notes[0].layout.pieces[0].text().unwrap(), "old one");
+        assert_eq!((l.notes[0].top, l.notes[1].top), (20.0, 40.0));
         assert_eq!(l.height(), 60.0);
+    }
+
+    fn note(text: &str, style: LineStyle) -> Note {
+        Note { text: text.into(), style }
+    }
+
+    #[test]
+    fn notes_wrap_and_sit_in_table_cells() {
+        // A long note wraps in the text width instead of running past it.
+        let style = LineStyle { notes: vec![note("aaaa bbbb", LineStyle::default())], ..Default::default() };
+        let l = LineLayout::build("new", &style, &mut FakeShaper, Some(50.0));
+        assert_eq!(l.notes[0].layout.rows.len(), 2);
+        assert_eq!(l.height(), 60.0);
+        // As a table row its cells go where the row's own cells are.
+        let cell = |start, end, x, align| Cell { start, end, x, width: 60.0, align };
+        let cells = vec![cell(0, 2, 100.0, Align::Left), cell(2, 4, 200.0, Align::Right)];
+        let old = LineStyle { cells: cells.clone(), pad: (5.0, 5.0), ..Default::default() };
+        let style = LineStyle { cells, pad: (5.0, 5.0), notes: vec![note("aabb", old)], ..Default::default() };
+        let l = LineLayout::build("aabb", &style, &mut FakeShaper, Some(300.0));
+        let xs = |l: &LineLayout<String>| l.pieces.iter().map(|p| p.x).collect::<Vec<_>>();
+        assert_eq!(xs(&l), xs(&l.notes[0].layout));
+        assert_eq!((l.notes[0].top, l.height()), (30.0, 60.0));
     }
 
     #[test]

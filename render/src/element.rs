@@ -153,7 +153,8 @@ impl Element for EditorElement {
             let lines: Vec<_> = ed.view.visible().iter().map(|v| (v.y, v.layout.clone())).collect();
             let mut images = HashMap::new();
             if let Some(store) = &ed.objects {
-                for (_, l) in &lines {
+                for l in lines.iter().flat_map(|(_, l)| std::iter::once(&**l).chain(l.notes.iter().map(|n| &n.layout)))
+                {
                     let ids = l
                         .pieces
                         .iter()
@@ -278,55 +279,13 @@ impl Element for EditorElement {
         }
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for (y, layout) in &p.lines {
-                for piece in &layout.pieces {
-                    let Some(line) = piece.text() else { continue };
-                    let row = layout.rows[piece.row];
-                    let x = p.text_origin.x + px(piece.x);
-                    let top = p.text_origin.y + px(*y + row.y);
-                    let _ = line.paint_background(point(x, top), px(row.height), TextAlign::Left, None, window, cx);
-                }
+                paint_backgrounds(layout, p.text_origin, *y, window, cx);
             }
             for (r, color) in &p.rects {
                 window.paint_quad(fill(*r, *color));
             }
             for (y, layout) in &p.lines {
-                for piece in &layout.pieces {
-                    let row = layout.rows[piece.row];
-                    let baseline = p.text_origin.y + px(*y + row.y + row.baseline);
-                    match &piece.kind {
-                        PieceKind::Text(line) => {
-                            // Every piece's baseline sits on the row's baseline.
-                            let (ascent, descent) = (line.ascent, line.descent);
-                            let origin = point(p.text_origin.x + px(piece.x), baseline - ascent);
-                            let _ = line.paint(origin, ascent + descent, TextAlign::Left, None, window, cx);
-                        }
-                        &PieceKind::Object { id, width, height } => {
-                            let origin = point(p.text_origin.x + px(piece.x), baseline - px(piece.ascent));
-                            paint_object(
-                                &p.images,
-                                id,
-                                Bounds::new(origin, size(px(width), px(height))),
-                                bounds,
-                                window,
-                            );
-                        }
-                    }
-                }
-                for n in &layout.notes {
-                    let origin = point(p.text_origin.x, p.text_origin.y + px(*y + n.top));
-                    let h = n.line.ascent + n.line.descent;
-                    let _ = n.line.paint(origin, h, TextAlign::Left, None, window, cx);
-                }
-                for s in &layout.strokes {
-                    let edge = if s.bottom { layout.height() - s.thickness } else { 0.0 };
-                    let at = point(p.text_origin.x + px(s.x), p.text_origin.y + px(*y + edge));
-                    let quad = Bounds::new(at, size(px(s.width), px(s.thickness)));
-                    window.paint_quad(fill(quad, crate::gpui_shaper::hsla(hubert_core::style::Rgba(s.color))));
-                }
-                for b in &layout.blocks {
-                    let origin = point(p.text_origin.x + px(b.x), p.text_origin.y + px(*y + b.y));
-                    paint_object(&p.images, b.id, Bounds::new(origin, size(px(b.width), px(b.height))), bounds, window);
-                }
+                paint_line(layout, p.text_origin, *y, &p.images, bounds, window, cx);
             }
             if let Some(c) = p.agent_cursor {
                 window.paint_quad(fill(c, p.agent_cursor_color));
@@ -358,6 +317,66 @@ impl Element for EditorElement {
         self.editor.update(cx, |ed, _| {
             ed.last_sample = Some(FrameSample { layout_us, paint_us, lines, shaped });
         });
+    }
+}
+
+/// The backgrounds of a line's text with its top at `y`, and of its notes'.
+fn paint_backgrounds(
+    layout: &LineLayout<ShapedLine>,
+    origin: gpui::Point<Pixels>,
+    y: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for piece in &layout.pieces {
+        let Some(line) = piece.text() else { continue };
+        let row = layout.rows[piece.row];
+        let at = point(origin.x + px(piece.x), origin.y + px(y + row.y));
+        let _ = line.paint_background(at, px(row.height), TextAlign::Left, None, window, cx);
+    }
+    for n in &layout.notes {
+        paint_backgrounds(&n.layout, origin, y + n.top, window, cx);
+    }
+}
+
+/// A line with its top at `y`: text, objects, notes, rules and pictures.
+fn paint_line(
+    layout: &LineLayout<ShapedLine>,
+    text_origin: gpui::Point<Pixels>,
+    y: f32,
+    images: &HashMap<u64, Arc<RenderImage>>,
+    clip: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for piece in &layout.pieces {
+        let row = layout.rows[piece.row];
+        let baseline = text_origin.y + px(y + row.y + row.baseline);
+        match &piece.kind {
+            PieceKind::Text(line) => {
+                // Every piece's baseline sits on the row's baseline.
+                let (ascent, descent) = (line.ascent, line.descent);
+                let origin = point(text_origin.x + px(piece.x), baseline - ascent);
+                let _ = line.paint(origin, ascent + descent, TextAlign::Left, None, window, cx);
+            }
+            &PieceKind::Object { id, width, height } => {
+                let origin = point(text_origin.x + px(piece.x), baseline - px(piece.ascent));
+                paint_object(images, id, Bounds::new(origin, size(px(width), px(height))), clip, window);
+            }
+        }
+    }
+    for n in &layout.notes {
+        paint_line(&n.layout, text_origin, y + n.top, images, clip, window, cx);
+    }
+    for s in &layout.strokes {
+        let edge = if s.bottom { layout.height() - s.thickness } else { 0.0 };
+        let at = point(text_origin.x + px(s.x), text_origin.y + px(y + edge));
+        let quad = Bounds::new(at, size(px(s.width), px(s.thickness)));
+        window.paint_quad(fill(quad, hsla(hubert_core::style::Rgba(s.color))));
+    }
+    for b in &layout.blocks {
+        let origin = point(text_origin.x + px(b.x), text_origin.y + px(y + b.y));
+        paint_object(images, b.id, Bounds::new(origin, size(px(b.width), px(b.height))), clip, window);
     }
 }
 
