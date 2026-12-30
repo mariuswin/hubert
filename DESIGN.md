@@ -623,8 +623,8 @@ and unread notes are on one page without a new mechanism.
 
 Version control by the file primitives: jj's state is a folder of plain
 files, and renaming, moving, saving and deleting there are the commands.
-Reading works with every tool (rg finds when a line was written); writing
-goes through Hubert. It replaces the vc page and the editable jj log once
+Reading works with every tool (rg inside `.vc` finds when a line was
+written); writing goes through Hubert. It replaces the vc page and the editable jj log once
 it works. jj only.
 
 ```
@@ -674,13 +674,13 @@ are refused, and Hubert says so. When a write cannot be applied (a patch
 that no longer fits), the folder is written again from jj and the message
 says why.
 
-Search: `.vc` must stay out of jj and git but be found by rg and fd.
-Schemium's global git ignore (`~/.config/git/ignore`) lists `.vc/` and
-`.ignore`; Hubert writes a one-line `.ignore` (`!/.vc/`) into the project,
-which rg and fd read, so they search `.vc` though it is hidden (tried
-with jj colocated and not, git, rg and fd). Cost: a new `.ignore` you want
-committed needs `jj file track`. Hubert's own searches include `.vc`
-themselves.
+Search: the changes repeat your code, so `.vc` is out of every search
+from the project and in every search inside it. Schemium's global git
+ignore (`~/.config/git/ignore`) lists `.vc/`: jj and git never track it,
+and rg and fd skip it from the project but search it when started inside
+`.vc` or given it (`rg word .vc`) (tried with jj colocated and not, git,
+rg and fd). Hubert's project search does the same: inside `.vc` its root
+is `.vc`, not the project.
 
 ## Language servers
 
