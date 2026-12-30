@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="logo/hubert-dark.svg">
-  <img src="logo/hubert-light.svg" alt="Hubert: an H cut out of a square" width="120">
+  <img src="logo/hubert-light.svg" alt="Hubert: a brush-stroke h cut out of a square" width="120">
 </picture>
 
 # Hubert
