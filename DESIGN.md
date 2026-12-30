@@ -314,11 +314,11 @@ through the input method.
   so they keep their order, but for 100 ms at most: a command that takes
   longer runs on in the background. Typing and built-in keys work again,
   keys bound to Scheme commands still run after it in order, and the status
-  line says "NAME is running … Ctrl+G stops it". Ctrl+G sends the process
+  line says "NAME is running … Escape stops it". Escape then sends the process
   SIGUSR2; Guile's handler stops the running event at its next safe point
   ("Stopped NAME") and ignores the signal between events. That is what
   VS Code and Sublime Text do with slow extensions (Emacs and Neovim make
-  every key wait), plus Emacs' C-g.
+  every key wait), plus Emacs' C-g (here Escape).
 - CUA by default (`scheme/hubert/keys.scm`): the usual CUA keys plus the
   word and line keys of VS Code (delete by word or to the line edge, delete,
   move and duplicate lines, open a line, outdent, select lines, Escape drops

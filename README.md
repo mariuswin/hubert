@@ -161,7 +161,7 @@ editing, clipboard, undo, picker movement) runs at once on the UI thread, even w
 its hooks. A key bound to a Scheme command is sent to the Scheme thread;
 keys typed while that command runs wait and then run in order, for 100 ms
 at most: a longer command runs on in the background, typing and built-in
-keys work again, and the status line says so. **Ctrl+G** stops a Scheme
+keys work again, and the status line says so. **Escape** stops a Scheme
 command that runs too long. Rendering
 never waits for Scheme. The built-in files are compiled to Guile bytecode at
 build time and load in under 10 ms; `init.scm` is evaluated without
@@ -333,7 +333,7 @@ scroll, drag the scrollbar on the right.
 
 ### Searches
 
-Each search opens a picker: Up/Down, Ctrl+N/Ctrl+P or Tab/Shift+Tab
+Each search opens a picker: Up/Down or Tab/Shift+Tab
 move, PageUp/PageDown page, Enter accepts, Escape cancels, Alt+. previews in the editor. Where
 typed text is an answer too (the compile command), Alt+Enter takes it as
 written.

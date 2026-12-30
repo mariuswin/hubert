@@ -8,7 +8,7 @@
 //! at once, a Scheme command is sent to the Scheme thread. While a Scheme
 //! command runs, later keys wait in a queue, so they keep their order, but
 //! for [`KEY_WAIT`] at most: a longer command runs on in the background,
-//! typing and built-in keys work again, and Ctrl+G stops it. The
+//! typing and built-in keys work again, and Escape stops it. The
 //! searches are Scheme commands (`scheme/hubert/search.scm`) that open
 //! pickers with candidate sources from [`crate::search`].
 
@@ -124,10 +124,10 @@ enum Step {
     Walk { root: PathBuf, kind: Kind, limit: usize, group: usize },
 }
 
-/// Ctrl+G, which stops a Scheme command that runs too long.
+/// Escape while a Scheme command runs: it stops the command.
 fn is_interrupt(ks: &Keystroke) -> bool {
     let m = &ks.modifiers;
-    ks.key == "g" && m.control && !m.alt && !m.shift && !m.platform
+    ks.key == "escape" && !m.control && !m.alt && !m.shift && !m.platform
 }
 
 fn dir_candidate(d: &Path, group: usize) -> Candidate {
@@ -1167,12 +1167,12 @@ impl Workspace {
     fn show_running(&mut self, cx: &mut Context<Self>) {
         if let Some(w) = self.keys.waited.front().filter(|w| w.background) {
             let what = w.name.as_deref().unwrap_or("Scheme");
-            self.set_message(format!("{what} is running … Ctrl+G stops it"), cx);
+            self.set_message(format!("{what} is running … Escape stops it"), cx);
             self.running_message = Some(self.message_gen);
         }
     }
 
-    /// Ctrl+G while Scheme is busy: Scheme's handler for the signal stops
+    /// Escape while Scheme is busy: Scheme's handler for the signal stops
     /// the running command at its next safe point (`scheme/hubert/core.scm`).
     fn interrupt_scheme(&mut self, cx: &mut Context<Self>) {
         // SAFETY: sends a signal to this process; Guile's handler only

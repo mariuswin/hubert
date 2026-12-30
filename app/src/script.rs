@@ -301,7 +301,7 @@ mod tests {
         );
         assert!(matches!(km.lookup(Focus::Text, None, &seq("Ctrl+KeyP")), Lookup::Bound(b) if !b.builtin));
         assert!(
-            matches!(km.lookup(Focus::Picker, None, &seq("Ctrl+KeyP")), Lookup::Bound(b) if b.command == "picker-previous")
+            matches!(km.lookup(Focus::Picker, None, &seq("ArrowUp")), Lookup::Bound(b) if b.command == "picker-previous")
         );
         assert!(
             matches!(km.lookup(Focus::Dired, None, &seq("Ctrl+KeyC")), Lookup::Bound(b) if b.command == "dired-copy")
@@ -337,7 +337,7 @@ mod tests {
         assert!(v.items()[1].as_str().unwrap().contains("car"), "{v:?}");
         assert_eq!(head(&next(&answer)), "done");
 
-        // Ctrl+G's signal stops an event that runs on and on; the loop goes on.
+        // Escape's signal stops an event that runs on and on; the loop goes on.
         assert!(link.send(Value::List(vec![Value::sym("eval"), Value::str("(let loop () (loop))")])));
         std::thread::sleep(std::time::Duration::from_millis(200));
         unsafe { libc::kill(libc::getpid(), libc::SIGUSR2) };

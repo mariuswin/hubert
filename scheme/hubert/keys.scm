@@ -184,8 +184,8 @@
 
 (define-keymap picker-map)
 (bind-all! picker-map
-  "ArrowDown" 'picker-next         "Ctrl+KeyN" 'picker-next
-  "ArrowUp" 'picker-previous       "Ctrl+KeyP" 'picker-previous
+  "ArrowDown" 'picker-next
+  "ArrowUp" 'picker-previous
   "PageDown" 'picker-page-down     "PageUp" 'picker-page-up
   ;; Tab as in Gliver's palette and page's prompts.
   "Tab" 'picker-next                "Shift+Tab" 'picker-previous
@@ -195,7 +195,7 @@
   "Enter" 'picker-accept           "Shift+Enter" 'picker-accept
   ;; The input is one line: these would add line breaks to it.
   "Ctrl+Enter" 'picker-accept      "Ctrl+Shift+Enter" 'picker-accept
-  "Escape" 'picker-cancel          "Ctrl+KeyG" 'picker-cancel
+  "Escape" 'picker-cancel
   "Alt+Enter" 'picker-accept-input
   "Alt+KeyZ" 'picker-toggle-fuzzy
   "Alt+Period" 'picker-preview)

@@ -422,7 +422,7 @@ hidden."
       (abort-to-prompt *event-prompt* #f #f))
     thunk))
 
-;; Ctrl+G while an event runs too long: the UI thread sends SIGUSR2, and
+;; Escape while an event runs too long: the UI thread sends SIGUSR2, and
 ;; Guile runs this handler on the Scheme thread at the next safe point,
 ;; inside the event, whose guard reports "Stopped". Between events the
 ;; signal is ignored, so it cannot end the loop.
