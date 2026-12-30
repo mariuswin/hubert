@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="logo/hubert-dark.svg">
+  <img src="logo/hubert-light.svg" alt="Hubert: an H cut out of a square" width="120">
+</picture>
+
 # Hubert
 
 SHORT: Extremely zen text editor, with paper like user interface and super immersive and natural cooperation with your AI. Infinitely configurable like emacs but delivered with a sane, polished and opinionated standard configuration.
