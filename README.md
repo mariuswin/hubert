@@ -5,6 +5,11 @@
 
 # Hubert
 
+<p align="center">
+  <img src="docs/img/paper.png" alt="A Hubert window with an Org file about the flow past a cylinder: headings, typeset formulas, a picture of the streamlines, a table with rules like in a paper, and a plot" width="680"><br>
+  <sub>An Org file in the paper flavour. The formulas (Typst and LaTeX), the table and the pictures are rendered in the text you edit.</sub>
+</p>
+
 SHORT: Extremely zen text editor, with paper like user interface and super immersive and natural cooperation with your AI. Infinitely configurable like emacs but delivered with a sane, polished and opinionated standard configuration.
 
 Can be used in conjunction with Gliver in Guix for a fully configured Guile Scheme system.
@@ -213,6 +218,18 @@ The pieces work alone too: `(set-option! 'measure 80)` (Ctrl+Shift+P
 `fill-paragraph` refills a paragraph anywhere), `(set-option! 'status-style 'running-head)` (or `'bar`,
 `'none`), `(set-fonts! 'text '("Libertinus Serif") 'code '("Cascadia Code")
 'size 18)`, `(set-running-head! 'text '((name modified)))`.
+
+A flavour of your own is a `define-flavour` in `init.scm`, and it can go as
+far as you like:
+
+<p align="center">
+  <img src="docs/img/neon-deck.png" alt="Two Hubert windows in loud neon colours on dark purple: Rust code on the left, the init.scm that makes this look on the right, a hot pink status line below" width="860"><br>
+  <sub>Example of what an <code>init.scm</code> can do, not a part of Hubert: not built in, not maintained, not a recommendation. Left some Rust, right the file that makes the look.</sub>
+</p>
+
+The whole look is the 42 lines on the right,
+[docs/examples/neon-deck.scm](docs/examples/neon-deck.scm): a palette, faces
+with backgrounds and sizes, and a status line with a segment of its own.
 
 **Fonts.** Ctrl+Shift+P `choose-text-font`, `choose-code-font`,
 `choose-ui-font` list the installed families and show each as you move
