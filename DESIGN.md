@@ -844,6 +844,15 @@ thread.
   function (here or in `init.scm`) does nothing to its built-in callers;
   `script::tests` checks it.
 - What an expression prints comes when it ends, before its value.
+- `,source` finds a compiled procedure by the file and line the compiler
+  kept. The text of the built-in files is in the binary, since the folder
+  they were compiled in is gone on a machine that installed a package. What
+  you typed is remembered with its value; `init.scm` is searched for the
+  name.
+- `,to NAME` (option `repl-programs`) sends expressions elsewhere: one
+  process per expression, its output the answer. Hubert knows no protocol
+  and holds no connection; the command does (Schemium's `schemium repl`).
+  The prompt, history and the waiting are the same session's.
 
 ## Plugins
 

@@ -73,13 +73,17 @@ fn main() {
     }
 
     let names: Vec<String> = SOURCES.iter().map(|n| format!("{n:?}")).collect();
+    let texts: Vec<String> =
+        SOURCES.iter().map(|n| format!("({n:?}, include_str!({:?}))", dir.join(n).display().to_string())).collect();
     std::fs::write(
         out.join("scheme.rs"),
         format!(
             "/// The built-in Scheme files, in load order.\nconst SOURCES: &[&str] = &[{}];\n\
-             /// The same files compiled by `guild compile` (see build.rs).\nstatic COMPILED: &[u8] = include_bytes!({:?});\n",
+             /// The same files compiled by `guild compile` (see build.rs).\nstatic COMPILED: &[u8] = include_bytes!({:?});\n\
+             /// Their text, for the REPL's ,source.\nstatic TEXTS: &[(&str, &str)] = &[{}];\n",
             names.join(", "),
-            go.display().to_string()
+            go.display().to_string(),
+            texts.join(", ")
         ),
     )
     .unwrap();

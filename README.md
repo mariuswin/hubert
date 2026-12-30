@@ -428,7 +428,7 @@ built-in code and your `init.scm`, and a definition takes effect at once:
 redefine a function and the commands that call it use the new one. An
 expression may wait for you, as `(pick …)` and `(confirm …)` do.
 `,doc NAME` describes a command, option or procedure,
-`,apropos TEXT` finds names; **Ctrl+R** picks an earlier expression and
+`,source NAME` shows how it is defined, `,apropos TEXT` finds names; **Ctrl+R** picks an earlier expression and
 **Ctrl+C** drops one that is unfinished or waits.
 
 `hubert --repl` is the same from a terminal, for the Hubert on this
@@ -439,7 +439,19 @@ leaves. With a script on its input it prints only the results:
 echo '(open-file "/etc/hosts")' | hubert --repl
 ```
 
-It uses the socket `hubert FILE` uses, in your `$XDG_RUNTIME_DIR`: whoever
+Other programs that run Guile can be talked to from the same prompt.
+`,to NAME` (or the command `repl-to`) turns to one, `,to hubert` back:
+
+```scheme
+(set-option! 'repl-programs
+  '(("services" "schemium" "repl" "services")))
+```
+
+Each expression is the last argument of that command, and what the command
+prints is the answer. [Schemium](https://schemium.dev) sets it up for its
+window manager, its browser and your Shepherd.
+
+`hubert --repl` uses the socket `hubert FILE` uses, in your `$XDG_RUNTIME_DIR`: whoever
 can write to that (your own programs) can run code in Hubert.
 
 ### Agenda page

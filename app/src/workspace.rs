@@ -1637,6 +1637,11 @@ impl Workspace {
                 Value::List(names.into_iter().map(Value::Str).collect())
             }
             Some("builtins") => Value::List(builtins::NAMES.iter().map(|n| Value::sym(*n)).collect()),
+            Some("builtin-source") => items
+                .get(1)
+                .and_then(Value::as_str)
+                .and_then(crate::script::builtin_source)
+                .map_or(Value::Bool(false), Value::str),
             Some("dired-state") => self.browser().map_or(Value::Bool(false), |b| b.read(cx).state(cx)),
             Some("dired-entries") => self.browser().map_or(Value::List(vec![]), |b| b.read(cx).entries()),
             Some("dired-rename-plan") => match self.browser().map(|b| b.read(cx).rename_plan(cx)) {

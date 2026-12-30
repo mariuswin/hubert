@@ -30,6 +30,16 @@ use crate::keys::Keymaps;
 // SOURCES (the built-in file names) and COMPILED (their compiled code).
 include!(concat!(env!("OUT_DIR"), "/scheme.rs"));
 
+/// The text of the built-in Scheme file compiled from PATH, unless the
+/// files are loaded from a folder, which then has the text.
+pub fn builtin_source(path: &str) -> Option<&'static str> {
+    if std::env::var_os("HUBERT_SCHEME_DIR").is_some() {
+        return None;
+    }
+    let is = |name: &str| Path::new(path).ends_with(Path::new("scheme/hubert").join(name));
+    TEXTS.iter().find(|(name, _)| is(name)).map(|(_, text)| *text)
+}
+
 /// A window's number, for routing.
 pub type WindowId = u64;
 
@@ -490,6 +500,28 @@ mod tests {
         let v = next(&answer);
         assert_eq!(v.items()[2].get_str("prompt").as_deref(), Some("File in elsewhere"));
         assert_eq!(head(&next(&answer)), "done");
+
+        // ,source finds the text of a built-in function, a command and a
+        // redefined one, though the build folder may be gone.
+        let source = |q: &Value| match q.items() {
+            [name, Value::Str(path)] if *name == Value::sym("builtin-source") => {
+                builtin_source(path).map_or(Value::Bool(false), Value::str)
+            }
+            _ => Value::Bool(false),
+        };
+        for (name, file, start) in [
+            ("*options*", "", "No source is known"),
+            ("repl-prompt!", "repl.scm", "(define (repl-prompt! s)"),
+            ("shell-enter", "shell.scm", "(define-command (shell-enter)"),
+        ] {
+            let form = format!("(message \"~a\" (repl-help \",source {name}\"))");
+            assert!(link.send(Value::List(vec![Value::sym("eval"), Value::str(&form)])));
+            let v = next(&source);
+            let text = v.items()[1].as_str().unwrap_or_default().to_string();
+            assert!(text.contains(start) && text.contains(file), "{name}: {text}");
+            assert!(text.lines().count() < 40, "only the definition: {text}");
+            assert_eq!(head(&next(&source)), "done");
+        }
 
         // Every declared built-in exists in Rust.
         assert!(link.send(Value::List(vec![
