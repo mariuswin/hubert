@@ -118,7 +118,6 @@ impl Theme {
         faces.define("executable", color(0x116329));
         faces.define("dimmed", color(0x6e7781));
         faces.define("header", Face { weight: Some(700), foreground: fg(0x57606a), ..Default::default() });
-        faces.define("marked", Face { foreground: fg(0xbc4c00), weight: Some(700), ..Default::default() });
         faces.define("match", Face { foreground: fg(0x0969da), weight: Some(700), ..Default::default() });
         // A proposal waiting for an answer, and the text it replaces (shown
         // below it).

@@ -20,7 +20,7 @@
 ;;; panel-text border selected title dimmed accent warning status
 ;;; status-text status-border overlay. Faces: any scope name (keyword,
 ;;; string, comment, markup.heading.1, ...) or UI face (directory,
-;;; symlink, executable, dimmed, header, marked, match), with a colour
+;;; symlink, executable, dimmed, header, match), with a colour
 ;;; string and the flags bold regular italic upright underline strike, or
 ;;; (bg "#rrggbb").
 
@@ -85,7 +85,6 @@
       (executable ,(c 'green))
       (dimmed ,(c 'dim))
       (header ,(c 'dim) bold)
-      (marked ,(c 'orange) bold)
       (match ,(c 'accent) bold)
       ;; code
       (attribute ,(c 'orange))

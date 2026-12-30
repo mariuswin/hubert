@@ -269,7 +269,7 @@ the segments on the left and on the right. Built-in segments are filled in
 by Rust as it draws, so drawing never waits for Scheme: `modified`, `name`,
 `path`, `message`, `position`, `cursors`, `lines`, `language`,
 `line-ending`, `wrap`, `encoding`, `mode-name`, and in the file browser
-`marked`, `entries`, `hidden`. A string is shown as it is; a list of
+`chosen` ("3 chosen" when several lines are), `entries`, `hidden`. A string is shown as it is; a list of
 segments is joined by single spaces; empty segments are left out. A segment
 from `define-status-segment` is computed by Scheme after every event and
 sent when its text changes, so keep it quick.
@@ -456,8 +456,8 @@ listing and does type-to-select.
 | `.` | Show or hide dotfiles (hidden at first) |
 | `(` | Show or hide size and date |
 | Tab | Open or close the folder as a subtree |
-| Ctrl+Shift+Down/Up, Ctrl+Space, Ctrl+A, Escape | Mark and move, toggle mark, toggle all marks, unmark all |
-| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste files (marked ones, or the one at the cursor) |
+| Shift+Down/Up, Ctrl+Alt+Up/Down, Ctrl+A, Escape | Choose files as you select text: a selection over lines, a cursor on each (Ctrl+Alt+Down), all; Escape drops them. No marks of its own: the file commands act on every line a cursor or selection is on |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste files (the chosen ones, or the one at the cursor) |
 | Delete, Shift+Delete | Move to the trash, delete permanently (both ask first) |
 | F2 | Rename: edit the names as text, then Ctrl+S or Ctrl+Enter applies, Escape aborts. A name with `/` moves the file into that folder |
 | Ctrl+Shift+N | New file, or a folder if the name ends with `/` |
@@ -467,8 +467,8 @@ listing and does type-to-select.
 | Ctrl+O | Find a file below this folder (Ctrl+Shift+O picks any folder, zoxide's among them) |
 
 Without keys, from Ctrl+Shift+P: `dired-copy-to` and `dired-move-to` (pick
-the destination among zoxide's and recent folders), `dired-mark-matching`
-(mark names containing a text), `dired-unmark-all`.
+the destination among zoxide's and recent folders), `dired-select-matching`
+(select the names containing a text).
 
 The trash follows the freedesktop.org specification. A file on another
 drive (or btrfs subvolume) goes to `.Trash-$UID` at the top of that drive,

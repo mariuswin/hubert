@@ -38,7 +38,7 @@ struct Line {
 }
 
 const TYPEAHEAD_TIMEOUT: Duration = Duration::from_millis(500);
-/// Columns before a name: mark and space.
+/// Columns before a name: a margin.
 const PREFIX: usize = 2;
 
 pub struct FileBrowser {
@@ -48,7 +48,6 @@ pub struct FileBrowser {
     pub show_hidden: bool,
     pub show_details: bool,
     expanded: HashSet<PathBuf>,
-    marks: HashSet<PathBuf>,
     query: String,
     query_at: Instant,
     pub renaming: bool,
@@ -101,7 +100,6 @@ impl FileBrowser {
             show_hidden: false,
             show_details: false,
             expanded: HashSet::new(),
-            marks: HashSet::new(),
             query: String::new(),
             query_at: Instant::now(),
             renaming: false,
@@ -120,7 +118,6 @@ impl FileBrowser {
         let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
         self.dir = dir.clone();
         self.expanded.clear();
-        self.marks.clear();
         self.query.clear();
         self.renaming = false;
         self.editor.update(cx, |e, _| e.buffer.set_read_only(true));
@@ -164,8 +161,6 @@ impl FileBrowser {
             let _ = this.update(cx, |b, cx| match result {
                 Ok(lines) => {
                     b.lines = lines;
-                    let live: HashSet<&PathBuf> = b.lines.iter().map(|l| &l.entry.path).collect();
-                    b.marks.retain(|m| live.contains(m));
                     let focus = b.focus_after_load.take();
                     b.render_listing(focus, cx);
                 }
@@ -192,19 +187,14 @@ impl FileBrowser {
     /// Everything Scheme needs to decide what a key does (`dired-state`).
     pub fn state(&self, cx: &App) -> Value {
         let current = self.current(cx).map(|i| &self.lines[i]);
-        let marked: Vec<Value> = self
-            .lines
-            .iter()
-            .filter(|l| self.marks.contains(&l.entry.path))
-            .map(|l| path_value(&l.entry.path))
-            .collect();
+        let chosen: Vec<Value> = self.chosen(cx).iter().map(|p| path_value(p)).collect();
         let pair = |k: &str, v: Value| Value::List(vec![Value::sym(k), v]);
         Value::List(vec![
             pair("dir", path_value(&self.dir)),
             pair("current", current.map_or(Value::Bool(false), |l| path_value(&l.entry.path))),
             pair("current-kind", current.map_or(Value::Bool(false), |l| Value::sym(kind_name(l.entry.kind)))),
             pair("current-expanded", Value::Bool(current.is_some_and(|l| self.expanded.contains(&l.entry.path)))),
-            pair("marked", Value::List(marked)),
+            pair("chosen", Value::List(chosen)),
             pair("count", Value::Int(self.lines.len() as i64)),
             pair("hidden", Value::Bool(self.show_hidden)),
             pair("details", Value::Bool(self.show_details)),
@@ -223,9 +213,26 @@ impl FileBrowser {
         )
     }
 
-    /// Number of marked entries, for the status line.
-    pub fn marked_count(&self) -> usize {
-        self.marks.len()
+    /// The entries on every line a cursor or selection is on, in order:
+    /// what the file commands act on (no marks of its own).
+    pub fn chosen(&self, cx: &App) -> Vec<PathBuf> {
+        let ed = self.editor.read(cx);
+        let text = ed.buffer.text();
+        let mut lines: Vec<usize> = Vec::new();
+        for r in ed.buffer.selection().iter() {
+            let first = text.char_to_line(r.from());
+            let last = text.char_to_line(r.to());
+            let last = if last > first && r.to() == text.line_to_char(last) { last - 1 } else { last };
+            lines.extend(first..=last);
+        }
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+            .into_iter()
+            .filter_map(|l| l.checked_sub(1))
+            .filter_map(|i| self.lines.get(i))
+            .map(|l| l.entry.path.clone())
+            .collect()
     }
 
     pub fn entry_count(&self) -> usize {
@@ -251,11 +258,8 @@ impl FileBrowser {
         let renaming = self.renaming;
         for l in &self.lines {
             let line_start = text.chars().count();
-            let marked = self.marks.contains(&l.entry.path);
-            let mark = if marked { '*' } else { ' ' };
             let indent = "  ".repeat(l.depth);
-            text.push(mark);
-            text.push(' ');
+            text.push_str("  ");
             text.push_str(&indent);
             let name_start = line_start + PREFIX + indent.chars().count();
             text.push_str(&l.entry.name);
@@ -276,15 +280,6 @@ impl FileBrowser {
                     end: name_end,
                     face: face(f),
                     priority: 1,
-                    owner: OWNER_MODE,
-                });
-            }
-            if marked {
-                ranges.push(StyledRange {
-                    start: line_start,
-                    end: name_end,
-                    face: face("marked"),
-                    priority: 2,
                     owner: OWNER_MODE,
                 });
             }
@@ -370,18 +365,23 @@ impl FileBrowser {
         self.reload(Some(path), cx);
     }
 
-    /// Marks (`on`) or unmarks `paths`; `None` means every listed entry.
-    pub fn mark(&mut self, paths: Option<Vec<PathBuf>>, on: bool, cx: &mut Context<Self>) {
-        let paths = paths.unwrap_or_else(|| self.lines.iter().map(|l| l.entry.path.clone()).collect());
-        for p in paths {
-            if on {
-                self.marks.insert(p);
-            } else {
-                self.marks.remove(&p);
-            }
+    /// Selects the lines of `paths` (each a range over its line), the
+    /// way several cursors choose files.
+    pub fn select(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let lines: Vec<usize> =
+            self.lines.iter().enumerate().filter(|(_, l)| paths.contains(&l.entry.path)).map(|(i, _)| i + 1).collect();
+        if lines.is_empty() {
+            return;
         }
-        let f = self.current_path(cx);
-        self.render_listing(f, cx);
+        self.editor.update(cx, |e, cx| {
+            let text = e.buffer.text();
+            let ranges = lines
+                .iter()
+                .map(|&l| hubert_core::Range::new(text.line_to_char(l), hubert_core::buffer_line_end(text, l)))
+                .collect();
+            e.buffer.set_selection(hubert_core::Selection::new(ranges, 0));
+            e.moved(cx);
+        });
     }
 
     /// Moves the cursor `delta` entries (clamped).

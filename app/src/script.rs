@@ -350,7 +350,7 @@ mod tests {
             "dired-state" => Value::List(vec![
                 Value::List(vec![Value::sym("dir"), Value::str("/d")]),
                 Value::List(vec![Value::sym("current"), Value::str("/d/a.txt")]),
-                Value::List(vec![Value::sym("marked"), Value::List(vec![])]),
+                Value::List(vec![Value::sym("chosen"), Value::List(vec![])]),
             ]),
             "home" => Value::str("/home/u"),
             _ => Value::Bool(false),

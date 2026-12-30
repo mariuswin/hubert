@@ -1781,13 +1781,12 @@ impl Workspace {
                     b.set_expanded(p, flag(2), cx)
                 }
             }
-            "mark" => {
-                let paths = match args.get(1) {
-                    Some(Value::Bool(true)) => None,
-                    Some(v) => Some(v.items().iter().filter_map(Value::as_str).map(PathBuf::from).collect()),
-                    None => Some(Vec::new()),
-                };
-                b.mark(paths, flag(2), cx)
+            "select" => {
+                let paths: Vec<PathBuf> = args
+                    .get(1)
+                    .map(|v| v.items().iter().filter_map(Value::as_str).map(PathBuf::from).collect())
+                    .unwrap_or_default();
+                b.select(&paths, cx)
             }
             "move" => b.move_cursor(args.get(1).and_then(Value::as_int).unwrap_or(0), cx),
             "goto" => {
@@ -2519,7 +2518,7 @@ impl Workspace {
                     "wrap" => if editor.soft_wrap { "Wrap" } else { "" }.into(),
                     "encoding" => if buffer.has_bom() { "UTF-8 BOM" } else { "UTF-8" }.into(),
                     "mode-name" => "Text".into(),
-                    "marked" | "entries" | "hidden" => String::new(),
+                    "chosen" | "marked" | "entries" | "hidden" => String::new(),
                     _ => return None,
                 })
             }
@@ -2529,9 +2528,10 @@ impl Workspace {
                     "path" => b.title(),
                     "name" => b.dir.file_name().map(|n| format!("{}/", n.to_string_lossy())).unwrap_or("/".into()),
                     "message" => message(),
-                    "marked" => match b.marked_count() {
-                        0 => String::new(),
-                        n => format!("{n} marked"),
+                    // "marked" is the old name of the segment.
+                    "chosen" | "marked" => match b.chosen(cx).len() {
+                        0 | 1 => String::new(),
+                        n => format!("{n} chosen"),
                     },
                     "entries" => format!("{} entries", b.entry_count()),
                     "hidden" => if b.show_hidden { "dotfiles" } else { "" }.into(),

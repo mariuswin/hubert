@@ -1,14 +1,14 @@
 ;;; files.scm: the file browser (dired), in Scheme.
 ;;;
 ;;; Rust shows the listing: it reads folders on a background thread, draws
-;;; the entries and marks, moves the cursor, and does type-to-select
+;;; the entries, moves the cursor, and does type-to-select
 ;;; (letters and digits jump to the best match). Everything a key does is
 ;;; here, written over these primitives:
 ;;;
 ;;;   (dired-state)            the browser's state, an alist (see below)
 ;;;   (dired-entries)          every listed entry: ((path kind) ...)
 ;;;   (dired-do op args ...)   change the view: reload, hidden, details,
-;;;                            expand, mark, move, goto, rename-start,
+;;;                            expand, select, move, goto, rename-start,
 ;;;                            rename-end, typeahead-push/-pop/-clear
 ;;;   copy-files move-files trash-files delete-files rename-files
 ;;;   create-path              file jobs on a background thread (core.scm)
@@ -20,7 +20,8 @@
 (define (dired-state)
   "The file browser's state, or #f if there is none: an alist with dir,
 current (the path at the cursor or #f), current-kind (dir file executable
-symlink symlink-dir), current-expanded, marked (paths), count, hidden,
+symlink symlink-dir), current-expanded, chosen (the paths on every line
+a cursor or selection is on), count, hidden,
 details, renaming, typeahead (a type-to-select query is running)."
   (%query '(dired-state)))
 
@@ -32,10 +33,11 @@ details, renaming, typeahead (a type-to-select query is running)."
 
 (define (dir-kind? kind) (memq kind '(dir symlink-dir)))
 
-;; The marked entries, or the one at the cursor.
+;; The chosen entries (every line a cursor or selection is on: several
+;; cursors and selections are the marks), or the one at the cursor.
 (define (targets s)
-  (let ((marked (state-ref s 'marked)))
-    (cond ((pair? marked) marked)
+  (let ((chosen (state-ref s 'chosen)))
+    (cond ((pair? chosen) chosen)
           ((state-ref s 'current) => list)
           (else '()))))
 
@@ -129,10 +131,9 @@ details, renaming, typeahead (a type-to-select query is running)."
     (if (state-ref s 'typeahead) (dired-do 'typeahead-push " ") (dired-do 'move 1))))
 
 (define-command (dired-escape)
-  "Clear the type-to-select query, else unmark everything."
+  "Clear the type-to-select query, else drop extra cursors and the selection."
   (with-dired (s)
-    (cond ((state-ref s 'typeahead) (dired-do 'typeahead-clear))
-          ((pair? (state-ref s 'marked)) (dired-do 'mark #t #f)))))
+    (if (state-ref s 'typeahead) (dired-do 'typeahead-clear) (collapse-selection))))
 
 (define-command (dired-refresh)
   "Read the folder again."
@@ -164,40 +165,7 @@ details, renaming, typeahead (a type-to-select query is running)."
     (when (dir-kind? (state-ref s 'current-kind))
       (dired-do 'expand (state-ref s 'current) (not (state-ref s 'current-expanded))))))
 
-;;; ----- marks --------------------------------------------------------------
-
-(define (mark-and-move delta)
-  (with-dired (s)
-    (let ((p (state-ref s 'current)))
-      (when p
-        (dired-do 'mark (list p) #t)
-        (dired-do 'move delta)))))
-
-(define-command (dired-mark-down)
-  "Mark the entry and move down."
-  (mark-and-move 1))
-
-(define-command (dired-mark-up)
-  "Mark the entry and move up."
-  (mark-and-move -1))
-
-(define-command (dired-toggle-mark)
-  "Mark or unmark the entry at the cursor."
-  (with-dired (s)
-    (let ((p (state-ref s 'current)))
-      (when p (dired-do 'mark (list p) (not (member p (state-ref s 'marked))))))))
-
-(define-command (dired-toggle-all-marks)
-  "Swap marks: marked entries become unmarked and the others marked."
-  (with-dired (s)
-    (let* ((marked (state-ref s 'marked))
-           (others (filter (lambda (p) (not (member p marked))) (map car (dired-entries)))))
-      (dired-do 'mark marked #f)
-      (dired-do 'mark others #t))))
-
-(define-command (dired-unmark-all)
-  "Unmark every entry."
-  (dired-do 'mark #t #f))
+;;; ----- choosing -----------------------------------------------------------
 
 (define (string-contains? s part)
   (let ((n (string-length s)) (m (string-length part)))
@@ -206,16 +174,17 @@ details, renaming, typeahead (a type-to-select query is running)."
             ((string=? (substring s i (+ i m)) part) #t)
             (else (loop (+ i 1)))))))
 
-(define-command (dired-mark-matching)
-  "Mark the entries whose name contains a text (case-insensitive)."
+(define-command (dired-select-matching)
+  "Select the entries whose name contains a text (case-insensitive), one
+selection each: the file commands then act on all of them."
   (with-dired (s)
-    (let ((part (read-string "Mark names containing")))
+    (let ((part (read-string "Select names containing")))
       (when (and part (not (string=? part "")))
         (let* ((want (string-downcase part))
                (hits (filter (lambda (p) (string-contains? (string-downcase (name-of p)) want))
                              (map car (dired-entries)))))
-          (dired-do 'mark hits #t)
-          (message "Marked ~a item(s)" (length hits)))))))
+          (dired-do 'select hits)
+          (message "~a chosen" (length hits)))))))
 
 ;;; ----- the file clipboard -------------------------------------------------
 
@@ -228,7 +197,7 @@ details, renaming, typeahead (a type-to-select query is running)."
   (let ((k (shortest-key command))) (if k (string-append " — paste with " k) "")))
 
 (define-command (dired-copy)
-  "Copy the marked entries (or the one at the cursor) to the file clipboard."
+  "Copy the chosen entries (or the one at the cursor) to the file clipboard."
   (with-dired (s)
     (let ((paths (targets s)))
       (set! *file-clipboard* paths)
@@ -236,7 +205,7 @@ details, renaming, typeahead (a type-to-select query is running)."
       (message "Copied ~a~a" (describe paths) (key-hint 'dired-paste)))))
 
 (define-command (dired-cut)
-  "Cut the marked entries (or the one at the cursor) to the file clipboard."
+  "Cut the chosen entries (or the one at the cursor) to the file clipboard."
   (with-dired (s)
     (let ((paths (targets s)))
       (set! *file-clipboard* paths)
@@ -265,15 +234,14 @@ details, renaming, typeahead (a type-to-select query is running)."
           (when (and r (eq? (car r) 'dir))
             (let ((result (job paths (cadr r))))
               (report-job (if (eq? job copy-files) "Copied" "Moved") result)
-              (dired-do 'mark paths #f)
               (dired-do 'reload))))))))
 
 (define-command (dired-copy-to)
-  "Copy the marked entries (or the one at the cursor) to a folder you pick."
+  "Copy the chosen entries (or the one at the cursor) to a folder you pick."
   (transfer-to "Copy" copy-files))
 
 (define-command (dired-move-to)
-  "Move the marked entries (or the one at the cursor) to a folder you pick."
+  "Move the chosen entries (or the one at the cursor) to a folder you pick."
   (transfer-to "Move" move-files))
 
 ;;; ----- trash, delete, create ----------------------------------------------
@@ -290,11 +258,11 @@ details, renaming, typeahead (a type-to-select query is running)."
           (dired-do 'reload))))))
 
 (define-command (dired-trash)
-  "Move the marked entries (or the one at the cursor) to the trash."
+  "Move the chosen entries (or the one at the cursor) to the trash."
   (remove-entries #f))
 
 (define-command (dired-delete)
-  "Delete the marked entries (or the one at the cursor) permanently."
+  "Delete the chosen entries (or the one at the cursor) permanently."
   (remove-entries #t))
 
 ;; The entry of DIR that PATH is in: "/d/a/b/c" in "/d" -> "/d/a".
@@ -322,7 +290,7 @@ details, renaming, typeahead (a type-to-select query is running)."
               (message "Cannot create ~a: ~a" name (car (job-errors r)))))))))
 
 (define-command (dired-copy-path)
-  "Copy the paths of the marked entries (or the one at the cursor)."
+  "Copy the paths of the chosen entries (or the one at the cursor)."
   (with-dired (s)
     (let ((paths (targets s)))
       (when (pair? paths)
@@ -372,10 +340,6 @@ details, renaming, typeahead (a type-to-select query is running)."
   "." 'dired-dot
   "(" 'dired-toggle-details
   "Tab" 'dired-toggle-subtree
-  "Ctrl+Shift+ArrowDown" 'dired-mark-down
-  "Ctrl+Shift+ArrowUp" 'dired-mark-up
-  "Ctrl+Space" 'dired-toggle-mark
-  "Ctrl+KeyA" 'dired-toggle-all-marks
   "Escape" 'dired-escape
   "Space" 'dired-space
   "Ctrl+KeyC" 'dired-copy

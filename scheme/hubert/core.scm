@@ -337,7 +337,7 @@ lists of segments: a built-in segment name, a string, a segment from
 define-status-segment, or a list of segments joined by single spaces.
 Empty segments are left out; the rest are joined by SEPARATOR (default
 three spaces). Built-in segments: modified name path message position
-cursors lines language line-ending wrap encoding mode-name marked entries
+cursors lines language line-ending wrap encoding mode-name chosen entries
 hidden."
   (%request (cons* 'status-line context left right separator)))
 

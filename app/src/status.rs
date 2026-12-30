@@ -67,7 +67,7 @@ impl Default for StatusLine {
                 names(&["position", "cursors", "lines", "language", "line-ending", "wrap", "encoding"]),
             ),
         );
-        layouts.insert("dired".into(), (names(&["path", "message"]), names(&["marked", "mode-name"])));
+        layouts.insert("dired".into(), (names(&["path", "message"]), names(&["chosen", "mode-name"])));
         // Running heads (`set-running-head!`): only the left list is used.
         layouts.insert("head:text".into(), (vec![Segment::Group(names(&["name", "modified"]))], vec![]));
         layouts.insert("head:dired".into(), (names(&["path"]), vec![]));

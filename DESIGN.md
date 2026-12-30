@@ -443,7 +443,7 @@ a view in Rust.
 - The file browser is Scheme over a Rust view. Rust reads folders, draws
   the listing, the cursor, type-to-select, editing names during a rename,
   and runs file operations on a background thread. Every command is Scheme:
-  open, up, history, marks, the file clipboard, trash and delete with their
+  open, up, history, the file clipboard, trash and delete with their
   dialog, rename, create, copy path, open with the system app (`xdg-open`).
   File jobs suspend the command until they finish, so keys go on working
   during a long copy.
@@ -571,7 +571,7 @@ after this one. Ctrl+R picks from the page's history.
 A page is an output buffer whose lines are the view, a buffer keymap whose
 plain letters act on the cursor's line, or on every line a cursor or
 selection is on (`cursor-lines`): several cursors and selections are the
-marks, so a page needs no marking of its own,
+marks, so a page (and the file browser) needs no marking of its own,
 and `output-clear` to draw it again. No list widget: the page is text, so
 search, selection, copy and the mouse work on it as on any buffer.
 
