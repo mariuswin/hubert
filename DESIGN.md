@@ -619,6 +619,69 @@ is the overview across projects too: Schemer's notebooks under `~/chats`
 each have a `tasks.org` and an `inbox.org`, so every project's open work
 and unread notes are on one page without a new mechanism.
 
+## Planned: the vc folder
+
+Version control by the file primitives: jj's state is a folder of plain
+files, and renaming, moving, saving and deleting there are the commands.
+Reading works with every tool (rg finds when a line was written); writing
+goes through Hubert. It replaces the vc page and the editable jj log once
+it works. jj only.
+
+```
+.vc/                                   in the project, hidden
+  working/                             what changed in the working copy (@)
+    app/src/picker.rs.diff             one diff per file, at the file's path
+  log/                                 the last 100 changes, newest first
+    2026-12-30 1412 Fix the picker/
+      .id                              the change id
+      message                          the description, the truth
+      app/src/picker.rs.diff
+      DESIGN.md.diff
+```
+
+- Written when you open it (Alt+G), and again after every change Hubert
+  makes there or sees in the repository; not kept for every project all
+  the time.
+- A change's folder name is a label: date and time of the change, then the
+  first line of `message`. Hubert keeps it in sync both ways (edit
+  `message` and the folder is renamed; rename the folder and the first
+  line changes). The change id in `.id` is what counts.
+- A diff's path in the folder is the file's path. Where a moved diff lands
+  does not matter: its path is in the diff, and Hubert puts it in place
+  when it writes the folder again. Moving a folder of diffs moves them all.
+- Bookmarks are a line at the end of `message`: `bookmarks: main`.
+- Diffs in `working/` are read-only: nothing changes your files by saving
+  a diff. Text is changed in the files themselves (Enter on a hunk opens
+  the file there).
+
+| You do | jj runs |
+|---|---|
+| make a folder in `log/` (just the message as its name) and move diffs into it | `jj commit <paths> -m` (the new change goes below the working copy) |
+| open a working diff, delete hunks, Save As into a change's folder | the edited patch goes into that change |
+| delete a working diff (to the trash) | `jj restore <path>` |
+| move a diff from one change's folder to another | `jj squash --from A --into B <path>` |
+| move a diff from a change back to `working/` | `jj squash --from A --into @ <path>` |
+| delete a diff in a change | `jj restore --from A- --into A <path>` |
+| edit `message` and save, or rename the folder | `jj describe` |
+| delete a change's folder (to the trash) | `jj abandon` |
+| edit the `bookmarks:` line | `jj bookmark set` / `delete` |
+| push | a command, not a file operation |
+
+Every move is a rewrite of that change (same change id, new commit id; the
+changes after it are rebased by jj), one entry in jj's operation log, so
+`jj undo` takes back exactly the last gesture. Immutable changes (pushed)
+are refused, and Hubert says so. When a write cannot be applied (a patch
+that no longer fits), the folder is written again from jj and the message
+says why.
+
+Search: `.vc` must stay out of jj and git but be found by rg and fd.
+Schemium's global git ignore (`~/.config/git/ignore`) lists `.vc/` and
+`.ignore`; Hubert writes a one-line `.ignore` (`!/.vc/`) into the project,
+which rg and fd read, so they search `.vc` though it is hidden (tried
+with jj colocated and not, git, rg and fd). Cost: a new `.ignore` you want
+committed needs `jj file track`. Hubert's own searches include `.vc`
+themselves.
+
 ## Language servers
 
 LSP is built like the pages, with one new primitive: a JSON process
