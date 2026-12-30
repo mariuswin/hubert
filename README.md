@@ -318,6 +318,7 @@ Alt+S shell ...).
 | Alt+Left, Alt+Right | Back to where the cursor was before its last jump, forward again. A jump is a motion over more than ten lines (a search, a definition, Ctrl+End) or into another buffer; the list is the window's, across files |
 | Ctrl+Up/Down (+Shift) | Start of this or the previous paragraph, of the next one |
 | Ctrl+Alt+Right/Left, then a character (+Shift: select) | To the next, previous occurrence of the character on the line, just before it (vim's `f`/`t`). Keep Ctrl+Alt held and the arrow alone seeks the same character again (Ctrl+Alt+Right `,` Right Right: the third comma); after letting go, the chord twice does |
+| F2, Shift+F2 | Jump (flash): type a character or two, every match on the screen gets a label, type the label to go there (Shift: select to it). Escape cancels, Backspace shortens; F2 is the other mode, as in the file browser where letters jump and F2 edits |
 | Ctrl+Alt+Up/Down | Add a cursor a row above, below |
 | Ctrl+D, Ctrl+Shift+D | Select the word; add the next occurrence; select every occurrence |
 | Ctrl+Shift+L | Split the selections into one per line (then End: a cursor at every line end) |

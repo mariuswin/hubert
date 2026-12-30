@@ -61,6 +61,10 @@
 (define-builtin collapse-selection "Drop extra cursors, then the selection.")
 (define-builtin jump-back "Go back to where the cursor was before its last jump (a search, a definition, Ctrl+Home).")
 (define-builtin jump-forward "Go forward again to where jump-back came from.")
+(define-builtin flash-jump
+  "Jump to a match on the screen: type a character or two, then the label of the match.")
+(define-builtin flash-select
+  "Like flash-jump, selecting from the cursor to the match.")
 (define-builtin add-cursor-above "Add a cursor one row above the topmost cursor.")
 (define-builtin add-cursor-below "Add a cursor one row below the lowest cursor.")
 (define-builtin select-next-occurrence
@@ -124,6 +128,7 @@
   "Ctrl+Alt+Shift+ArrowLeft" 'select-seek-left
   "Ctrl+Alt+ArrowUp" 'add-cursor-above "Ctrl+Alt+ArrowDown" 'add-cursor-below
   "Alt+ArrowLeft" 'jump-back "Alt+ArrowRight" 'jump-forward
+  "F2" 'flash-jump "Shift+F2" 'flash-select
   "Ctrl+KeyD" 'select-next-occurrence "Ctrl+Shift+KeyD" 'select-all-occurrences
   "Ctrl+Shift+KeyL" 'split-lines
   "Home" 'move-line-start          "End" 'move-line-end

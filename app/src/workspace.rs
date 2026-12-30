@@ -994,7 +994,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.seek_key(ks, focus, cx) {
+        if self.flash_key(ks, focus, cx) || self.seek_key(ks, focus, cx) {
             return true;
         }
         let keymaps = self.link.keymaps();
@@ -1056,12 +1056,40 @@ impl Workspace {
         false
     }
 
+    /// A flash jump takes the typed characters (before any keymap: a page's
+    /// letters are commands), Backspace and Escape; other keys run and end
+    /// it.
+    fn flash_key(&mut self, ks: &Keystroke, focus: Focus, cx: &mut Context<Self>) -> bool {
+        if focus != Focus::Text {
+            return false;
+        }
+        let Some(Item::Text(e)) = self.items.get(self.active) else { return false };
+        if !e.read(cx).flash_active() {
+            return false;
+        }
+        let m = &ks.modifiers;
+        let e = e.clone();
+        match ks.key.as_str() {
+            "escape" => e.update(cx, |e, cx| e.cancel_flash(cx)),
+            "backspace" => e.update(cx, |e, cx| e.flash_backspace(cx)),
+            _ => {
+                let typed = ks.key_char.as_ref().filter(|_| !m.control && !m.alt && !m.platform);
+                let mut chars = typed.map(|t| t.chars()).into_iter().flatten();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) => e.update(cx, |e, cx| e.flash_type(c, cx)),
+                    _ => return false,
+                }
+            }
+        }
+        true
+    }
+
     /// A seek waiting for its character takes the next character key even
     /// with Ctrl or Alt held, so Ctrl+Alt can stay down through a seek and
     /// its repeats (Ctrl+Alt+Right, `,`, Right, Right ...).
     fn seek_key(&mut self, ks: &Keystroke, focus: Focus, cx: &mut Context<Self>) -> bool {
         let m = &ks.modifiers;
-        if focus != Focus::Text || !(m.control || m.alt) {
+        if focus != Focus::Text {
             return false;
         }
         let Some(Item::Text(e)) = self.items.get(self.active) else { return false };
@@ -2472,7 +2500,7 @@ impl Workspace {
                     "modified" => if buffer.is_modified() { "•" } else { "" }.into(),
                     "name" => buffer.display_name(),
                     "path" => buffer.path().map_or_else(|| buffer.display_name(), sources::abbreviate),
-                    "message" => message(),
+                    "message" => editor.flash_prompt().unwrap_or_else(message),
                     "position" => {
                         let (line, col) = buffer.cursor_line_col();
                         format!("Ln {}, Col {}", line + 1, col + 1)

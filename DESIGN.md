@@ -331,6 +331,11 @@ through the input method.
   Ctrl+Alt+Right/Left seek a typed character on the line (the cursor
   stops before it, so vim's `f` and `t` are one command, and Shift
   selects to there).
+- F2 is the other mode: in the file browser letters jump and F2 edits the
+  names; in text letters edit and F2 jumps (flash): typed characters
+  narrow the matches on the screen, each gets a label that is never a
+  character continuing a match, and the label jumps. One shot, so typing
+  never goes nowhere; the jump goes into the window's jump list.
 - GPUI's fallback dialog on Linux works only with the mouse, so Hubert has
   its own confirmation dialog (`app/src/prompt.rs`): Enter, Tab/arrows,
   Escape.

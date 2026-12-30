@@ -11,8 +11,8 @@ use std::time::Instant;
 
 use gpui::{
     App, Bounds, ContentMask, Corners, CursorStyle, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, RenderImage, ShapedLine, Style, TextAlign,
-    Window, fill, point, px, relative, size,
+    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, RenderImage, ShapedLine, SharedString, Style,
+    TextAlign, TextRun, Window, fill, point, px, relative, size,
 };
 
 use crate::editor::{Editor, FrameSample};
@@ -34,6 +34,8 @@ pub struct Prepainted {
     /// The agent's cursor, in its own colour, shown also without focus.
     agent_cursor: Option<Bounds<Pixels>>,
     agent_cursor_color: Hsla,
+    /// Flash jump labels: the box and the shaped letter in it.
+    labels: Vec<(Bounds<Pixels>, ShapedLine)>,
     thumb: Option<Bounds<Pixels>>,
     background: Option<Hsla>,
     cursor_color: Hsla,
@@ -193,6 +195,31 @@ impl Element for EditorElement {
                 Some(Bounds::new(point(text_origin.x + px(x - 1.0), text_origin.y + px(y)), size(px(2.), px(h))))
             });
 
+            // Flash jump labels, in the cursor's colour, over the character
+            // after each match.
+            let mut labels = Vec::new();
+            if let Some(f) = &ed.flash {
+                let base = ed.table.get(0);
+                let (font, font_size) = (base.font.clone(), base.size);
+                let ink = hsla(ed.theme.background);
+                for &(_, at, label) in &f.labels {
+                    let Some((x, y, h)) = ed.view.cursor_point(&rope, at) else { continue };
+                    let text = SharedString::from(label.to_string());
+                    let run = TextRun {
+                        len: text.len(),
+                        font: font.clone(),
+                        color: ink,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line = window.text_system().shape_line(text, font_size, &[run], None);
+                    let w = f32::from(line.width) + 4.0;
+                    let at = point(text_origin.x + px(x), text_origin.y + px(y));
+                    labels.push((Bounds::new(at, size(px(w), px(h))), line));
+                }
+            }
+
             // Scrollbar thumb from the height index.
             let range = ed.view.scroll_range();
             let thumb = (range > 0.0 && ed.show_scrollbar).then(|| {
@@ -218,6 +245,7 @@ impl Element for EditorElement {
                 cursors,
                 agent_cursor,
                 agent_cursor_color: hsla(ed.theme.agent_cursor),
+                labels,
                 thumb,
                 background: ed.paint_background.then(|| hsla(ed.theme.background)),
                 cursor_color: hsla(ed.theme.cursor),
@@ -307,6 +335,17 @@ impl Element for EditorElement {
                 for c in &p.cursors {
                     window.paint_quad(fill(*c, p.cursor_color));
                 }
+            }
+            for (b, line) in &p.labels {
+                window.paint_quad(fill(*b, p.cursor_color).corner_radii(px(2.)));
+                let _ = line.paint(
+                    point(b.origin.x + px(2.0), b.origin.y),
+                    b.size.height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
             }
             if let Some(t) = p.thumb {
                 window.paint_quad(fill(t, p.scrollbar_color).corner_radii(px(4.)));

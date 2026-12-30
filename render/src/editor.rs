@@ -89,12 +89,26 @@ actions!(
         MoveParagraphDown,
         SelectParagraphUp,
         SelectParagraphDown,
+        FlashJump,
+        FlashSelect,
     ]
 );
 
 /// A cursor motion over more lines than this is a jump, which Alt+Left
 /// returns from.
 pub const JUMP_LINES: usize = 10;
+
+/// Label characters for flash jumps, the home row first.
+const FLASH_LABELS: &str = "asdfghjklqwertyuiopzxcvbnm";
+
+/// A flash jump in progress.
+pub(crate) struct Flash {
+    /// Shift+F2: select from the cursor to the target.
+    extend: bool,
+    query: String,
+    /// (match start, where its label sits, the label).
+    pub(crate) labels: Vec<(usize, usize, char)>,
+}
 
 /// Inserts text at every cursor, as typing does. Used for keys that were
 /// queued behind a running Scheme command and for Scheme's `insert`.
@@ -196,6 +210,9 @@ pub struct Editor {
     /// A seek just landed and Ctrl+Alt are still held: the arrow alone
     /// seeks the same character again.
     seek_held: bool,
+    /// A flash jump in progress (F2): what is typed, and the labels on
+    /// the screen's matches.
+    pub(crate) flash: Option<Flash>,
     /// The cursor after the last command, the start of the next jump.
     jump_from: usize,
     /// Code blocks and multi-line formulas, for a buffer version.
@@ -254,6 +271,7 @@ impl Editor {
             seek: None,
             last_seek: None,
             seek_held: false,
+            flash: None,
             jump_from: 0,
             regions: None,
             objects: None,
@@ -437,6 +455,7 @@ impl Editor {
     /// After a command that moved the cursor without editing.
     pub fn moved(&mut self, cx: &mut Context<Self>) {
         self.seek = None;
+        self.flash = None;
         self.seek_held = false;
         self.note_jump(cx);
         if self.align_table(false) {
@@ -474,6 +493,7 @@ impl Editor {
 
     /// After a command that edited the text.
     fn edited(&mut self, cx: &mut Context<Self>) {
+        self.flash = None;
         self.jump_from = self.buffer.selection().primary().head;
         self.sync_edits();
         if self.align_table(true) {
@@ -727,6 +747,102 @@ impl Editor {
         self.buffer.seek_char(c, forward, extend);
         self.moved(cx);
         self.seek_held = true;
+    }
+
+    /// F2 (Shift+F2: selecting): jump to a match on the screen. Typed
+    /// characters narrow the matches, a label jumps.
+    fn start_flash(&mut self, extend: bool, cx: &mut Context<Self>) {
+        self.seek = None;
+        self.flash = Some(Flash { extend, query: String::new(), labels: Vec::new() });
+        cx.notify();
+    }
+
+    /// Whether a flash jump takes the keys.
+    pub fn flash_active(&self) -> bool {
+        self.flash.is_some()
+    }
+
+    /// What the status line shows while a flash jump runs.
+    pub fn flash_prompt(&self) -> Option<String> {
+        self.flash.as_ref().map(|f| format!("Jump: {}", f.query))
+    }
+
+    pub fn cancel_flash(&mut self, cx: &mut Context<Self>) {
+        self.flash = None;
+        cx.notify();
+    }
+
+    /// A character typed during a flash jump: a label jumps, anything else
+    /// lengthens the query.
+    pub fn flash_type(&mut self, c: char, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.flash else { return };
+        if let Some(&(target, _, _)) = f.labels.iter().find(|l| l.2 == c) {
+            let extend = f.extend;
+            self.flash_jump(target, extend, cx);
+            return;
+        }
+        f.query.push(c);
+        self.flash_matches();
+        cx.notify();
+    }
+
+    /// Backspace during a flash jump.
+    pub fn flash_backspace(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.flash else { return };
+        f.query.pop();
+        self.flash_matches();
+        cx.notify();
+    }
+
+    /// Labels every match of the query on the screen, nearest the cursor
+    /// first. A label is never a character that follows a match, so typing
+    /// on narrows and a label always jumps. Lower case matches either case.
+    fn flash_matches(&mut self) {
+        let Some(f) = &mut self.flash else { return };
+        f.labels.clear();
+        if f.query.is_empty() {
+            return;
+        }
+        let fold = !f.query.chars().any(char::is_uppercase);
+        let norm = |t: &str| if fold { t.to_lowercase() } else { t.to_string() };
+        let query: Vec<char> = norm(&f.query).chars().collect();
+        let head = self.buffer.selection().primary().head;
+        let mut found: Vec<(usize, Option<char>)> = Vec::new();
+        for line in self.view.visible() {
+            let chars: Vec<char> = line.text.chars().collect();
+            // Fold char by char so indices stay char indices.
+            let folded: Vec<char> =
+                chars.iter().map(|&c| if fold { c.to_lowercase().next().unwrap_or(c) } else { c }).collect();
+            if folded.len() < query.len() {
+                continue;
+            }
+            for i in 0..=folded.len() - query.len() {
+                if folded[i..i + query.len()] == query[..] {
+                    found.push((line.char_start + i, folded.get(i + query.len()).copied()));
+                }
+            }
+        }
+        let next: std::collections::HashSet<char> = found.iter().filter_map(|m| m.1).collect();
+        found.sort_by_key(|m| m.0.abs_diff(head));
+        let mut labels = FLASH_LABELS.chars().filter(|c| !next.contains(c));
+        let n = query.len();
+        for (start, _) in found {
+            let Some(l) = labels.next() else { break };
+            f.labels.push((start, start + n, l));
+        }
+    }
+
+    fn flash_jump(&mut self, target: usize, extend: bool, cx: &mut Context<Self>) {
+        let from = self.buffer.selection().primary().head;
+        cx.emit(EditorEvent::Jumped(from));
+        self.flash = None;
+        if extend {
+            self.buffer.move_heads(true, |_, _| target);
+        } else {
+            self.buffer.set_selection(Selection::point(target));
+        }
+        self.jump_from = target;
+        self.moved(cx);
     }
 
     /// Whether a seek waits for its character.
@@ -1310,6 +1426,8 @@ impl Render for Editor {
                 e.buffer.split_lines();
                 e.moved(cx)
             }))
+            .on_action(cx.listener(|e: &mut Editor, _: &FlashJump, _, cx| e.start_flash(false, cx)))
+            .on_action(cx.listener(|e: &mut Editor, _: &FlashSelect, _, cx| e.start_flash(true, cx)))
             .on_action(cx.listener(|e: &mut Editor, _: &SeekRight, _, cx| e.start_seek(true, false, cx)))
             .on_action(cx.listener(|e: &mut Editor, _: &SeekLeft, _, cx| e.start_seek(false, false, cx)))
             .on_action(cx.listener(|e: &mut Editor, _: &SelectSeekRight, _, cx| e.start_seek(true, true, cx)))
