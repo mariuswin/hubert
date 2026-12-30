@@ -49,7 +49,7 @@
            (write c p))))))
 
 (for-each (lambda (f) (load (string-append here "/../hubert/" f)))
-          '("core.scm" "kinds.scm" "ai.scm"))
+          '("core.scm" "kinds.scm" "ai.scm" "keys.scm" "shell.scm" "repl.scm"))
 
 (define (ok? r) (eq? (car r) 'ok))
 (define (text r) (cdr r))
@@ -152,6 +152,49 @@
       notes))
   (test-assert "reading shows the agent's cursor"
     (begin (rd "main.scm") (equal? (car requests) (list 'agent-cursor (string-append project "/main.scm") 0)))))
+
+(test-group "repl"
+  (define said "")
+  (define closed? #f)
+  (define s (new-repl-session (lambda (t) (set! said (string-append said t)))
+                              (lambda () (set! closed? #t)) "> "))
+  (define (feed text) (set! said "") (repl-feed! s text) said)
+  (test-equal "a value, then the prompt" "3\n> " (feed "(+ 1 2)\n"))
+  (test-equal "several on a line, a comment, two values" "1\n2\n3\n> " (feed "1 (values 2 3) ; done\n"))
+  (test-equal "an unfinished expression waits" "" (feed "(string-append \"a\"\n"))
+  (test-equal "and goes on" "\"ab\"\n> " (feed "\"b\")\n"))
+  (test-equal "an open string too" "" (feed "\"x\n"))
+  (test-equal "and ends" "\"x\\ny\"\n> " (feed "y\"\n"))
+  (test-equal "what it prints" "hi\n> " (feed "(display \"hi\")\n"))
+  (test-assert "an error is text, and it goes on"
+    (let ((r (feed "(car '())\n")))
+      (and (string-contains r "car") (string-suffix? "> " r) (equal? "1\n> " (feed "1\n")))))
+  (test-assert "a stray parenthesis" (string-suffix? "> " (feed ")\n")))
+  (test-equal "an empty line" "> " (feed "\n"))
+  (test-assert ",doc" (string-contains (feed ",doc save\n") "Save the current file"))
+  (test-assert ",doc of a procedure" (string-contains (feed ",doc abbreviate\n") "home folder"))
+  (test-assert ",apropos" (string-contains (feed ",apropos define-kind\n") "define-kind"))
+  (let ((resume #f))
+    (set! said "")
+    (call-with-prompt *event-prompt*
+      (lambda () (repl-feed! s "(confirm \"Sure?\") 7\n"))
+      (lambda (k id request) (set! resume k)))
+    (test-equal "an expression may wait for you" "" said)
+    (repl-feed! s "8\n")
+    (test-equal "later ones wait behind it" "" said)
+    (resume 0)
+    (test-equal "then all of them go on" "#t\n7\n8\n> " said))
+  (let ((resume #f))
+    (call-with-prompt *event-prompt*
+      (lambda () (repl-feed! s "(confirm \"Sure?\")\n"))
+      (lambda (k id request) (set! resume k)))
+    (repl-drop! s)
+    (set! said "")
+    (resume 0)
+    (test-equal "an answer after you gave up is dropped" "" said)
+    (test-equal "and it goes on" "1\n> " (feed "1\n")))
+  (feed ",q\n")
+  (test-assert ",q closes" closed?))
 
 (define failures (test-runner-fail-count (test-runner-current)))
 (test-end "hubert-scheme")

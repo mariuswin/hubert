@@ -206,7 +206,7 @@ The main procedures (docstrings in the sources):
 | `(define-option name default "doc" [choices])`, `(option 'name)`, `(set-option! 'name value)` | Options (Ctrl+Shift+P `set-option` changes them too) |
 | `(define-theme ...)`, `(define-palette-theme ...)`, `(apply-theme 'name)` | Colour schemes (`themes.scm`) |
 | `(set-status-line! context left right [separator])`, `(define-status-segment (name) body ...)` | The status line |
-| `(add-hook! 'after-command proc)`, `'option-changed`, `'dired-visit`, `'process-output`, `'process-exit`, `'proposal-answered`, `'tick` (every 10 s) | Hooks |
+| `(add-hook! 'after-command proc)`, `'option-changed`, `'dired-visit`, `'process-output`, `'process-exit`, `'proposal-answered`, `'repl-input`, `'tick` (every 10 s) | Hooks |
 | `(run-command 'name)`, `(all-commands)`, `(keys-for-command 'name)` | The registry |
 
 **Flavours.** `(set-option! 'flavour 'paper)`, first thing in `init.scm`,
@@ -419,6 +419,29 @@ with everything it started (with a selection, Ctrl+C copies);
 programs see no terminal (no colours, no full-screen programs: those run
 in a terminal). The page is an output buffer and a buffer keymap,
 `scheme/hubert/shell.scm`, a hundred lines.
+
+### REPL
+
+**Alt+R** (`repl`) turns to the `*repl*` page: write Scheme after the
+prompt and **Enter** evaluates it in the running Hubert, once it is a whole
+expression (**Shift+Enter** makes a new line). Everything is there, the
+built-in code and your `init.scm`, and a definition takes effect at once:
+redefine a function and the commands that call it use the new one. An
+expression may wait for you, as `(pick …)` and `(confirm …)` do.
+`,doc NAME` describes a command, option or procedure,
+`,apropos TEXT` finds names; **Ctrl+R** picks an earlier expression and
+**Ctrl+C** drops one that is unfinished or waits.
+
+`hubert --repl` is the same from a terminal, for the Hubert on this
+display. There Ctrl+C also stops an expression that runs on, and Ctrl+D
+leaves. With a script on its input it prints only the results:
+
+```sh
+echo '(open-file "/etc/hosts")' | hubert --repl
+```
+
+It uses the socket `hubert FILE` uses, in your `$XDG_RUNTIME_DIR`: whoever
+can write to that (your own programs) can run code in Hubert.
 
 ### Agenda page
 

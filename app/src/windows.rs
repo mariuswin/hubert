@@ -13,16 +13,21 @@
 //! `emacsclient -c` does). With `--wait` the command returns only when that
 //! window closes, so Hubert can be `EDITOR` for git. `--standalone` starts a
 //! process of its own.
+//!
+//! `hubert --repl` uses the same socket: its lines reach Scheme as the hook
+//! `repl-input`, and `(repl-send ID TEXT)` answers (`repl.scm`).
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use futures::StreamExt;
-use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Global, SharedString, TitlebarOptions, WeakEntity, WindowBounds,
     WindowOptions, px, size,
@@ -228,6 +233,11 @@ fn route(mut requests: UnboundedReceiver<Request>, cx: &mut App) {
 }
 
 fn deliver(req: Request, cx: &mut App) {
+    if let Request::Do(_, v) = &req
+        && repl_request(v)
+    {
+        return;
+    }
     let id = match &req {
         Request::Do(id, v) => {
             if v.items().first().and_then(Value::as_str).is_some_and(is_global) {
@@ -322,6 +332,129 @@ fn parse_line(line: &str) -> Option<(Open, bool)> {
     Some((Open { file, fullscreen: flags.contains(&"fullscreen"), run, ..Default::default() }, flags.contains(&"wait")))
 }
 
+// ----- the REPL's end of the socket -------------------------------------------------
+
+/// What each `hubert --repl` still has to be sent, by connection number. A
+/// thread per connection writes it, so a client that does not read holds up
+/// nobody.
+static REPLS: Mutex<BTreeMap<i64, mpsc::Sender<String>>> = Mutex::new(BTreeMap::new());
+
+/// `(repl-send ID TEXT)` and `(repl-close ID)` from Scheme; false for any
+/// other request.
+fn repl_request(v: &Value) -> bool {
+    let items = v.items();
+    let id = items.get(1).and_then(Value::as_int);
+    match (items.first().and_then(Value::as_str), id) {
+        (Some("repl-send"), Some(id)) => {
+            if let (Some(tx), Some(text)) = (REPLS.lock().unwrap().get(&id), items.get(2).and_then(Value::as_str)) {
+                let _ = tx.send(text.to_string());
+            }
+            true
+        }
+        (Some("repl-close"), Some(id)) => {
+            REPLS.lock().unwrap().remove(&id);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Serves one `hubert --repl`: a thread sends its lines on as events, one
+/// writes the answers. `early` came in with the first line. `script`: its input is not a terminal.
+fn serve_repl(
+    stream: UnixStream,
+    early: Vec<u8>,
+    script: bool,
+    events: UnboundedSender<Incoming>,
+) -> std::io::Result<()> {
+    static NEXT: AtomicI64 = AtomicI64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    stream.set_read_timeout(None)?;
+    let mut out = stream.try_clone()?;
+    let (tx, rx) = mpsc::channel::<String>();
+    REPLS.lock().unwrap().insert(id, tx);
+    std::thread::Builder::new().name(format!("repl {id} out")).spawn(move || {
+        for text in rx {
+            if out.write_all(text.as_bytes()).is_err() {
+                break;
+            }
+        }
+        // Closed by Scheme (or the client is gone): the reader ends too.
+        let _ = out.shutdown(std::net::Shutdown::Both);
+    })?;
+    std::thread::Builder::new().name(format!("repl {id} in")).spawn(move || {
+        let send = |v: Value| events.unbounded_send(Incoming::Repl(id, v)).is_ok();
+        if !send(Value::sym(if script { "script" } else { "open" })) {
+            return;
+        }
+        for line in BufReader::new(std::io::Cursor::new(early).chain(stream)).lines() {
+            let Ok(line) = line else { break };
+            let event = if line == REPL_STOP {
+                // SAFETY: as Workspace::interrupt_scheme: stops what runs.
+                unsafe { libc::kill(libc::getpid(), libc::SIGUSR2) };
+                Value::sym("stop")
+            } else {
+                Value::Str(line)
+            };
+            if !send(event) {
+                return;
+            }
+        }
+        send(Value::sym("end"));
+    })?;
+    Ok(())
+}
+
+/// The line `hubert --repl` sends for Ctrl+C.
+const REPL_STOP: &str = "\u{3}";
+
+/// `hubert --repl`: stdin goes to the running Hubert as Scheme, its answers
+/// to stdout. False when none runs on this display.
+pub fn repl() -> bool {
+    /// The connection, for the Ctrl+C handler.
+    static FD: AtomicI32 = AtomicI32::new(-1);
+    extern "C" fn stop(_: libc::c_int) {
+        // SAFETY: write(2) may be called in a signal handler.
+        unsafe { libc::write(FD.load(Ordering::Relaxed), c"\x03\n".as_ptr().cast(), 2) };
+    }
+    let Ok(mut stream) = UnixStream::connect(socket_path()) else { return false };
+    let terminal = std::io::stdin().is_terminal();
+    let hello: &[u8] = if terminal { b"repl\n" } else { b"repl\tscript\n" };
+    let mut ok = [0; 3];
+    if stream.write_all(hello).is_err() || stream.read_exact(&mut ok).is_err() || &ok != b"ok\n" {
+        return false;
+    }
+    if terminal {
+        FD.store(stream.as_raw_fd(), Ordering::Relaxed);
+        // SAFETY: the handler only writes to the socket.
+        unsafe { libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t) };
+    }
+    if let Ok(mut input) = stream.try_clone() {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut input);
+            let _ = input.shutdown(std::net::Shutdown::Write);
+        });
+    }
+    let mut out = std::io::stdout();
+    let mut buf = [0; 4096];
+    while let Ok(n) = stream.read(&mut buf) {
+        if n == 0 || out.write_all(&buf[..n]).and_then(|_| out.flush()).is_err() {
+            break;
+        }
+    }
+    if terminal {
+        println!();
+    }
+    true
+}
+
+/// What another `hubert` command asks of this one.
+enum Incoming {
+    Open(Box<Open>),
+    /// Something a `hubert --repl` sent, for Scheme's `repl-input` hook.
+    Repl(i64, Value),
+}
+
 /// Listens for other `hubert` commands on this display.
 pub fn serve(cx: &mut App) {
     let path = socket_path();
@@ -342,7 +475,7 @@ pub fn serve(cx: &mut App) {
             }
         }
     };
-    let (tx, mut rx) = unbounded::<Open>();
+    let (tx, mut rx) = unbounded::<Incoming>();
     let spawned = std::thread::Builder::new().name("socket".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
             // A client that sends nothing does not hold up the next one.
@@ -352,12 +485,22 @@ pub fn serve(cx: &mut App) {
             if reader.read_line(&mut line).is_err() {
                 continue;
             }
+            if let "repl" | "repl\tscript" = line.trim_end() {
+                let served = (&stream)
+                    .write_all(b"ok\n")
+                    .and_then(|_| stream.try_clone())
+                    .and_then(|s| serve_repl(s, reader.buffer().to_vec(), line.contains("script"), tx.clone()));
+                if let Err(e) = served {
+                    eprintln!("hubert: REPL: {e}");
+                }
+                continue;
+            }
             let Some((mut how, wait)) = parse_line(&line) else { continue };
             let _ = (&stream).write_all(b"ok\n");
             if wait {
                 how.waiter = stream.try_clone().ok();
             }
-            if tx.unbounded_send(how).is_err() {
+            if tx.unbounded_send(Incoming::Open(Box::new(how))).is_err() {
                 return;
             }
         }
@@ -367,8 +510,16 @@ pub fn serve(cx: &mut App) {
         return;
     }
     cx.spawn(async move |cx| {
-        while let Some(how) = rx.next().await {
-            cx.update(|cx| open(how, cx));
+        while let Some(what) = rx.next().await {
+            cx.update(|cx| match what {
+                Incoming::Open(how) => open(*how, cx),
+                // The window you look at is the one it talks about.
+                Incoming::Repl(id, input) => {
+                    if let Some(ws) = current(cx) {
+                        ws.read(cx).hook("repl-input", vec![Value::Int(id), input]);
+                    }
+                }
+            });
         }
     })
     .detach();

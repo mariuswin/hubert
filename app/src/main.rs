@@ -59,11 +59,12 @@ struct Args {
     standalone: bool,
     wait: bool,
     run: Option<String>,
+    repl: bool,
 }
 
 const USAGE: &str = "usage: hubert [FILE] [--font FAMILY] [--font-size PX] [--no-wrap]
               [--size WxH] [--fullscreen] [--standalone] [--wait]
-              [--run COMMAND]
+              [--run COMMAND] [--repl]
               [--bench-scroll [--bench-out FILE] [--bench-frames-scale F]]
 
 A Hubert already running on this display opens FILE in a new window that
@@ -72,7 +73,8 @@ only); --standalone starts a process of its own instead. With --wait,
 hubert returns only when that window closes (or the file's buffer is closed
 with Ctrl+W), so it can be EDITOR for git. --run opens a window for COMMAND alone: it
 runs at once, and the window closes when the command is done (Super+O
-runs `hubert --run programs`).
+runs `hubert --run programs`). --repl talks to the running Hubert in
+Scheme, on a terminal or with a script on its input.
 
 Keys and commands are defined in Scheme (scheme/hubert/*.scm, then
 ~/.config/hubert/init.scm). Ctrl+Shift+P lists every command.";
@@ -91,6 +93,7 @@ fn parse_args() -> Result<Args, String> {
         standalone: false,
         wait: false,
         run: None,
+        repl: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -108,6 +111,7 @@ fn parse_args() -> Result<Args, String> {
             "--fullscreen" => a.fullscreen = true,
             "--standalone" => a.standalone = true,
             "--wait" => a.wait = true,
+            "--repl" => a.repl = true,
             "--run" => a.run = Some(val("--run")?),
             "--size" => {
                 let v = val("--size")?;
@@ -167,6 +171,14 @@ fn main() {
             std::process::exit(if e.is_empty() { 0 } else { 2 });
         }
     };
+
+    if args.repl {
+        if !windows::repl() {
+            eprintln!("hubert: no Hubert runs on this display");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     // One process for every window: a running Hubert takes the file.
     let shared = !args.standalone && !args.bench;

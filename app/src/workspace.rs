@@ -946,7 +946,14 @@ impl Workspace {
 
     /// Sends Scheme's tick hook for this window.
     pub fn tick(&self) {
-        self.link.send(Value::List(vec![Value::sym("hook"), Value::sym("tick")]));
+        self.hook("tick", Vec::new());
+    }
+
+    /// Runs Scheme's hook NAME with ARGS, for this window.
+    pub fn hook(&self, name: &str, args: Vec<Value>) {
+        let mut event = vec![Value::sym("hook"), Value::sym(name)];
+        event.extend(args);
+        self.link.send(Value::List(event));
     }
 
     // ----- keys ------------------------------------------------------------------

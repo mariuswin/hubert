@@ -482,6 +482,15 @@ mod tests {
         assert_eq!(head(&next(&answer)), "done");
         segments.set(false);
 
+        // A function redefined while Hubert runs reaches the compiled code
+        // that calls it (build.rs: not declarative).
+        assert!(link.send(Value::List(vec![Value::sym("eval"), Value::str("(define (abbreviate p) \"elsewhere\")")])));
+        assert_eq!(head(&next(&answer)), "done");
+        assert!(link.send(Value::List(vec![Value::sym("command"), Value::sym("find-file")])));
+        let v = next(&answer);
+        assert_eq!(v.items()[2].get_str("prompt").as_deref(), Some("File in elsewhere"));
+        assert_eq!(head(&next(&answer)), "done");
+
         // Every declared built-in exists in Rust.
         assert!(link.send(Value::List(vec![
             Value::sym("eval"),

@@ -369,7 +369,7 @@ so Hubert shares code with the rest of the machine (Guix, `(my settings)`).
   of allowed values (checked by `set-option!`); one `option-changed` hook.
   *Planned:* typed and buffer-local options.
 - Hooks: `after-command`, `option-changed`, `dired-visit`, `process-output`,
-  `process-exit`, `proposal-answered`, `tick` (every ten seconds).
+  `process-exit`, `proposal-answered`, `repl-input`, `tick` (every ten seconds).
   *Planned:* edit, open, save, mode change, focus, idle.
 - Waiting commands (`pick`, `read-string`, `confirm`, file jobs) suspend
   through delimited continuations: the command aborts to a prompt around the
@@ -782,8 +782,28 @@ editor can describe: describe-key (which command, which keymap layer
 matched), describe-command, -option, -face, -mode with jump to source,
 apropos, a command log with timings, an inspector (buffers, views, the
 keymap stack, styled ranges at the cursor, objects, queue depths, frame
-times), and a Guile REPL server on a local socket plus an in-editor REPL
-buffer. Built so far: the registry with docstrings and the command palette.
+times). Built so far: the registry with docstrings, the command palette and
+the REPL (below).
+
+## The REPL
+
+`repl.scm` is one session type with two ends: the `*repl*` page (built as
+the shell page is) and `hubert --repl`, which joins the socket `hubert
+FILE` uses. A line typed there is the hook `repl-input` for the window you
+look at, the answer the request `(repl-send CONNECTION TEXT)`; a thread per
+connection writes it, so a client that does not read never holds up the UI
+thread.
+
+- Not Guile's own server (`(system repl coop-server)`): it wants to be
+  polled, while Hubert's Scheme thread sleeps until an event comes. As an
+  event an expression gets what commands get: it may wait for a picker,
+  Escape or Ctrl+C stops it, new keys are published after it. The price is
+  that Geiser cannot connect.
+- The built-in files are compiled as a module that is not declarative.
+  Otherwise Guile's compiler inlines calls between them, and redefining a
+  function (here or in `init.scm`) does nothing to its built-in callers;
+  `script::tests` checks it.
+- What an expression prints comes when it ends, before its value.
 
 ## Plugins
 
@@ -830,7 +850,7 @@ milestone ends with something usable.
 | 1 | Core and view: buffers, GPUI window, proportional text, CUA keys, open and save; a 100,000-line file scrolls at 120 Hz at 4K | Done |
 | 2 | Styling: faces, styled ranges, mixed sizes, variable line heights, tree-sitter highlights | Done |
 | 3 | Guile: embedding, the boundary, commands and keymaps in Scheme, physical keys | Done |
-| 4 | Self-documentation: describe commands, apropos, command log, REPL server | Open (registry and command palette exist) |
+| 4 | Self-documentation: describe commands, apropos, command log, REPL server | Open (registry, command palette and REPL exist) |
 | 5 | Images: inline and block objects; Markdown and Org image rules | Done, with formulas and tables |
 | 6 | Services and big files: LSP, project search, large-file mode with benchmarks | Project search done; the rest open |
 | 7 | Video: GStreamer element and frame-upload measurements | Open |
