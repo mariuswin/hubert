@@ -2,7 +2,7 @@
 //! `scheme/hubert/ui.scm`).
 //!
 //! A layout is two lists of segments, left and right, per context (`text`
-//! for an editor, `dired` for the file browser). A segment is the name of
+//! for an editor, `dired` for the file browser, `image` for a picture). A segment is the name of
 //! a built-in segment (filled in by Rust every frame, so drawing never
 //! waits for Scheme), a literal string, a segment Scheme computes
 //! (`define-status-segment`; Scheme sends its text when it changes), or a
@@ -68,9 +68,11 @@ impl Default for StatusLine {
             ),
         );
         layouts.insert("dired".into(), (names(&["path", "message"]), names(&["chosen", "mode-name"])));
+        layouts.insert("image".into(), (names(&["path", "message"]), names(&["position", "size", "zoom"])));
         // Running heads (`set-running-head!`): only the left list is used.
         layouts.insert("head:text".into(), (vec![Segment::Group(names(&["name", "modified"]))], vec![]));
         layouts.insert("head:dired".into(), (names(&["path"]), vec![]));
+        layouts.insert("head:image".into(), (names(&["name", "position"]), vec![]));
         StatusLine { layouts, separator: "   ".into(), custom: HashMap::new() }
     }
 }

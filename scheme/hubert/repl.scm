@@ -10,7 +10,8 @@
 ;;;
 ;;; `,to NAME` sends what follows to another running program instead (option
 ;;; repl-programs): each expression is an argument of a command, whose
-;;; output is the answer.
+;;; output is the answer. `(in 'NAME EXPRESSION ...)` does it inside an
+;;; expression, and gives you the value.
 
 (use-modules ((ice-9 pretty-print) #:select (pretty-print))
              ((ice-9 textual-ports) #:select (get-string-all))
@@ -80,7 +81,7 @@ last argument and prints the answer.")
 
 (define (repl-ask! program text receive)
   "Run PROGRAM, an entry of repl-programs, on TEXT and call RECEIVE with
-what it prints. The process's id."
+what it printed and its exit code (#f: it was stopped). The process's id."
   (let ((id (+ 4800 repl-next-process)))
     (set! repl-next-process (modulo (+ repl-next-process 1) 100))
     (set! repl-calls (assv-set! repl-calls id receive))
@@ -102,7 +103,7 @@ what it prints. The process's id."
       (when receive
         (set! repl-calls (assv-remove! repl-calls id))
         (set! repl-output (assv-remove! repl-output id))
-        (receive (string-concatenate (map (lambda (l) (string-append l "\n")) lines)))))))
+        (receive (string-concatenate (map (lambda (l) (string-append l "\n")) lines)) code)))))
 
 (define (repl-to-names) (cons "hubert" (map car (option 'repl-programs))))
 
@@ -113,6 +114,92 @@ what it prints. The process's id."
            (repl-session-program-set! s program)
            "")
           (else (format "There is ~a\n" (string-join (repl-to-names) ", "))))))
+
+;;; ----- values from other programs --------------------------------------------
+
+;; The expression of the REPL that is being evaluated: its session's BUSY
+;; pair, whose cdr is the process to stop when you give up.
+(define repl-current (make-parameter #f))
+
+(define (remote-form form)
+  ;; Evaluates FORM there and prints (hubert-value ok|error PRINTED VALUE
+  ;; ...), each value as data: what is none (a window, a procedure) as the
+  ;; text it is written as.
+  `(let* ((out (open-output-string))
+          (left 100000)                 ; pairs, so that a circle ends
+          (data (lambda (v)
+                  (let walk ((v v))
+                    (set! left (- left 1))
+                    (when (negative? left) (error "in: the value is too large, or a circle"))
+                    (cond ((pair? v)
+                           (let loop ((v v) (done '()))
+                             (set! left (- left 1))
+                             (when (negative? left) (error "in: the value is too large, or a circle"))
+                             (if (pair? v)
+                                 (loop (cdr v) (cons (walk (car v)) done))
+                                 ((@ (srfi srfi-1) append-reverse) done (if (null? v) '() (walk v))))))
+                          ((vector? v)
+                           (list->vector (map walk (vector->list v))))
+                          ((or (null? v) (boolean? v) (number? v) (string? v) (symbol? v)
+                               (char? v) (keyword? v))
+                           v)
+                          (else (object->string v))))))
+          (answer
+           (with-exception-handler
+            (lambda (e)
+              (list 'error (get-output-string out)
+                    (call-with-output-string
+                     (lambda (p) (print-exception p #f (exception-kind e) (exception-args e))))))
+            (lambda ()
+              (call-with-values
+                  (lambda () (parameterize ((current-output-port out)) (primitive-eval ',form)))
+                (lambda vs
+                  (let ((vs (map data (filter (lambda (v) (not (unspecified? v))) vs))))
+                    (cons* 'ok (get-output-string out) vs)))))
+            #:unwind? #t)))
+     (write (cons 'hubert-value answer))
+     (newline)))
+
+(define (evaluate-in part form)
+  "Evaluate FORM in the running program PART (a name in repl-programs, or
+hubert) and return its value; waits for it, so only a command or the REPL
+can call it. Data (numbers, strings, lists, ...) comes back as it is,
+anything else as the text it is written as."
+  (let* ((name (format "~a" part))
+         (program (assoc name (option 'repl-programs))))
+    (cond
+     ((string=? name "hubert") (primitive-eval form))
+     ((not program) (error 'in (format "there is ~a, not" (string-join (repl-to-names) ", ")) name))
+     (else
+      (let* ((id (next-id!))
+             (window (window-id))
+             (expression (repl-current))
+             (process
+              (repl-ask! program (format "~s" (remote-form form))
+                         (lambda (output code)
+                           (if (or code (not expression))
+                               (later window (lambda () (resume-waiting id output)))
+                               ;; You gave up: the rest never runs.
+                               (hashtable-delete! *waiting* id))))))
+        (when expression (set-cdr! expression process))
+        (set! *waited* #t)
+        (let* ((output (suspend id #f))
+               (answer (false-if-exception (call-with-input-string output read))))
+          (when expression (set-cdr! expression #t))
+          (if (and (pair? answer) (eq? (car answer) 'hubert-value))
+              (begin
+                (display (caddr answer))
+                (if (eq? (cadr answer) 'ok)
+                    (apply values (if (null? (cdddr answer)) (list (if #f #f)) (cdddr answer)))
+                    (error (string->symbol name) (string-trim-right (cadddr answer)))))
+              ;; Not running, or stopped by its time limit.
+              (error (string->symbol name) (string-trim-both output)))))))))
+
+;; (in 'page (length (all-pages))): like quasiquote, so ,X is the value of
+;; X here: (in 'page (open-page (current-page) ,url)).
+(define-syntax in
+  (syntax-rules ()
+    ((_ part form ...) (evaluate-in part (quasiquote (begin form ...))))))
 
 ;;; ----- commands with a comma -----------------------------------------------
 
@@ -215,7 +302,8 @@ what it prints. The process's id."
             ",apropos TEXT  names with TEXT in them\n"
             (if (null? (option 'repl-programs))
                 ""
-                (format ",to NAME       talk to ~a\n" (string-join (repl-to-names) ", ")))
+                (format ",to NAME       talk to ~a\n(in 'NAME EXPRESSION)  its value there, in an expression here\n"
+                        (string-join (repl-to-names) ", ")))
             ",q             leave\nAnything else is evaluated.\n")))))
 
 (define (repl-command s line)
@@ -253,7 +341,8 @@ what it prints. The process's id."
            (ask (lambda (text)
                   (lambda (answer token)
                     ;; repl-drop! stops the process it finds in the token.
-                    (set-cdr! token (repl-ask! (repl-session-program s) text answer))))))
+                    (set-cdr! token (repl-ask! (repl-session-program s) text
+                                               (lambda (output code) (answer output))))))))
       (cond
        ((string-null? text)
         (repl-session-pending-set! s "")
@@ -285,7 +374,8 @@ what it prints. The process's id."
                         (if (repl-session-program s)
                             (ask form)
                             (lambda (answer token)
-                              (let ((shown (repl-evaluate (cadr r))))
+                              (let ((shown (parameterize ((repl-current token))
+                                             (repl-evaluate (cadr r)))))
                                 (repl-remember! (cadr r) form)
                                 (answer shown))))))))))))))
 
@@ -400,3 +490,63 @@ the unfinished expression, or one that waits for something."
 (set-buffer-keymap! repl-buffer 'repl-map)
 
 (bind! global-map "Alt+KeyR" 'repl)
+
+;;; ----- for the agent --------------------------------------------------------
+
+(define (agent-shown text)
+  (if (> (string-length text) eval-result-limit)
+      (string-append (substring text 0 eval-result-limit)
+                     (format "~%[cut off; ~a characters in all]" (string-length text)))
+      text))
+
+(define (agent-part! part)
+  (unless (member part (repl-to-names))
+    (error 'part (format "there is ~a, not" (string-join (repl-to-names) ", ")) part)))
+
+(define (remote-text part line)
+  ;; What PART prints for LINE, a comma command.
+  (let ((id (next-id!)) (window (window-id)))
+    (repl-ask! (assoc part (option 'repl-programs)) line
+               (lambda (output code) (later window (lambda () (resume-waiting id output)))))
+    (set! *waited* #t)
+    (suspend id #f)))
+
+(define-command (look-up-scheme part what name)
+  "Look at the running programs of this desktop, which are written in Guile. PART is hubert, or another program the user has set up (on Schemium: gliver, the window manager; page, the browser; services, their Shepherd). WHAT is apropos (names that contain NAME), doc (what the procedure or command NAME does) or source (how it is defined). Values of variables are not shown. Use it before run-scheme, so that you call what exists."
+  #:ai 'free
+  (agent-part! part)
+  (when (or (string-null? name) (string-any char-whitespace? name))
+    (error 'look-up-scheme "NAME is one name" name))
+  (unless (member what '("apropos" "doc" "source"))
+    (error 'look-up-scheme "WHAT is apropos, doc or source, not" what))
+  (let ((symbol (string->symbol name))
+        (line (format ",~a ~a" what name)))
+    (agent-shown
+     (cond
+      ((and (string=? part "hubert")
+            (or (string=? what "apropos") (find-command symbol) (procedure? (global-value symbol))))
+       (repl-help line))
+      ;; A variable may hold something private.
+      ((and (not (string=? part "hubert"))
+            (or (string=? what "apropos")
+                (eq? #t (evaluate-in part `(let ((v (module-variable (current-module) ',symbol)))
+                                             (and v (variable-bound? v) (procedure? (variable-ref v))))))))
+       (remote-text part line))
+      (else (format "~a is not a procedure in ~a" name part))))))
+
+(define-command (run-scheme part code)
+  "Evaluate CODE, Guile expressions, in the running program PART (see look-up-scheme) with all its rights, and return what it prints and its values. The user sees CODE and must agree each time, so keep it short and readable, and say first what it is for. Look names up instead of guessing. Definitions last until PART ends; to keep one, propose an edit of its init.scm. To search the user's things use eval-scheme, which asks nothing."
+  #:ai 'ask
+  (agent-part! part)
+  (agent-shown
+   (let* ((port (open-output-string))
+          (forms (call-with-input-string code
+                   (lambda (p) (let loop ((forms '()))
+                                 (let ((x (read p)))
+                                   (if (eof-object? x) (reverse forms) (loop (cons x forms))))))))
+          (values-text
+           (parameterize ((current-output-port port))
+             (call-with-values (lambda () (evaluate-in part `(begin ,@forms)))
+               (lambda vs (string-concatenate (map repl-value->text vs))))))
+          (all (string-append (get-output-string port) values-text)))
+     (if (string-null? all) "done" all))))

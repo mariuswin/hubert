@@ -196,21 +196,22 @@ selection each: the file commands then act on all of them."
 (define (key-hint command)
   (let ((k (shortest-key command))) (if k (string-append " — paste with " k) "")))
 
+(define (file-clipboard! paths cut?)
+  (set! *file-clipboard* paths)
+  (set! *file-clipboard-cut* cut?)
+  (message (if cut? "Cut ~a~a to move" "Copied ~a~a") (describe paths) (key-hint 'dired-paste)))
+
 (define-command (dired-copy)
   "Copy the chosen entries (or the one at the cursor) to the file clipboard."
   (with-dired (s)
     (let ((paths (targets s)))
-      (set! *file-clipboard* paths)
-      (set! *file-clipboard-cut* #f)
-      (message "Copied ~a~a" (describe paths) (key-hint 'dired-paste)))))
+      (file-clipboard! paths #f))))
 
 (define-command (dired-cut)
   "Cut the chosen entries (or the one at the cursor) to the file clipboard."
   (with-dired (s)
     (let ((paths (targets s)))
-      (set! *file-clipboard* paths)
-      (set! *file-clipboard-cut* #t)
-      (message "Cut ~a~a to move" (describe paths) (key-hint 'dired-paste)))))
+      (file-clipboard! paths #t))))
 
 (define-command (dired-paste)
   "Paste the file clipboard into the folder shown."

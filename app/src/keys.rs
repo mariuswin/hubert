@@ -22,6 +22,7 @@ pub enum Focus {
     Picker,
     Dired,
     DiredRename,
+    Image,
 }
 
 impl Focus {
@@ -31,6 +32,7 @@ impl Focus {
             Focus::Picker => "picker",
             Focus::Dired => "dired",
             Focus::DiredRename => "dired-rename",
+            Focus::Image => "image",
         }
     }
 
@@ -47,6 +49,9 @@ impl Focus {
             }
             if c.contains("Dired") {
                 return Some(Focus::Dired);
+            }
+            if c.contains("Image") {
+                return Some(Focus::Image);
             }
             editor |= c.contains("Editor");
         }

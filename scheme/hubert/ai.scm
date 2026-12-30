@@ -21,36 +21,61 @@ model's prompt cache keeps working): a list of (name doc (param ...))."
                          (map symbol->string (command-params c))))
        (filter (lambda (c) (memq (command-ai c) '(free ask))) (all-commands))))
 
+(define (visible-text s)
+  ;; S with every character you would not see, or that changes the order
+  ;; of others, as an escape. Newlines stay.
+  (string-concatenate
+   (map (lambda (c)
+          (if (and (not (char=? c #\newline))
+                   (memq (char-general-category c) '(Cc Cf Cn Co Cs Zl Zp)))
+              (format "\\x~a;" (number->string (char->integer c) 16))
+              (string c)))
+        (string->list s))))
+
 (define (ai-describe-call name args)
-  ;; The real call, for the confirmation: every argument in full.
-  (if (null? args)
-      (format "~a" name)
-      (format "~a~{~%  ~a = ~s~}" name
-              (apply append (map (lambda (a) (list (car a) (cdr a))) args)))))
+  ;; The real call, for the confirmation: every argument in full, one of
+  ;; several lines (a program) as lines of its own, set in.
+  (string-append
+   (format "~a" name)
+   (string-concatenate
+    (map (lambda (a)
+           (let ((v (cdr a)))
+             (if (and (string? v) (string-index v #\newline))
+                 (format "~%  ~a =~{~%      ~a~}" (car a) (string-split (visible-text v) #\newline))
+                 (format "~%  ~a = ~a" (car a) (visible-text (format "~s" v))))))
+         args))))
 
 (define (result->text v)
   (cond ((string? v) v)
         ((unspecified? v) "done")
         (else (call-with-output-string (lambda (p) (write v p))))))
 
+(define ai-confirm-limit 3000)          ; characters you can still judge
+
 (define (ai-call name args)
   "Run command NAME (a string) for the agent with ARGS, an alist of
 (param . string). Returns (ok . text) or (error . text). May wait for your
 answer when the command is 'ask."
   (let* ((c (find-command (string->symbol name)))
-         (ai (and c (command-ai c))))
+         (ai (and c (command-ai c)))
+         (description
+          (lambda ()
+            (ai-describe-call name (map (lambda (p) (cons p (cdr (assoc (symbol->string p) args))))
+                                        (command-params c))))))
     (if (not (memq ai '(free ask)))
         (cons 'error (format "There is no tool named ~a." name))
         (let ((missing (filter (lambda (p) (not (assoc (symbol->string p) args))) (command-params c))))
           (cond
            ((pair? missing)
             (cons 'error (format "~a needs ~{~a~^, ~}." name missing)))
+           ((and (eq? ai 'ask) (> (string-length (description)) ai-confirm-limit))
+            (cons 'error "Too long for the user to check. Make it shorter, or split it up."))
            ((and (eq? ai 'ask)
-                 (not (confirm "The agent wants to run a command"
-                               (ai-describe-call name
-                                                 (map (lambda (p) (cons p (cdr (assoc (symbol->string p) args))))
-                                                      (command-params c)))
-                               "Run")))
+                 ;; Cancel is preselected: the dialog may come while you type.
+                 (not (eqv? 0 (ask "The agent wants to run a command"
+                                   (description)
+                                   '("Run" "Cancel")
+                                   #t))))
             (cons 'error "The user declined."))
            (else
             (with-exception-handler

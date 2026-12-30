@@ -16,6 +16,7 @@ them from disk instead):
 | `keys.scm` | Built-in commands (carried out in Rust) and the CUA, global and picker keymaps |
 | `search.scm` | The searches: recent files, folders, files, project search, lines, buffers, command palette |
 | `files.scm` | The file browser: every command (open, history, marks, file clipboard, copy, move, trash, rename, create) over Rust's listing primitives, and its keymaps |
+| `images.scm` | The image viewer: every command (through the folder, zoom, trash, rename) over Rust's primitives, and its keymap |
 
 `scheme/tests/run.scm` tests what runs without the editor (kinds, q, ai.scm);
 `cargo test` runs it.

@@ -19,6 +19,7 @@ mod recover;
 mod script;
 mod search;
 mod status;
+mod viewer;
 mod windows;
 mod workspace;
 

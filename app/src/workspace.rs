@@ -25,6 +25,7 @@ use hubert_core::fill::Syntax;
 use hubert_core::io::LoadedText;
 use hubert_core::{Buffer, Selection, io};
 use hubert_guile::Value;
+use hubert_media::viewer::is_picture;
 use hubert_render::editor::{Editor, EditorEvent, EditorStyle, InsertText};
 use hubert_render::gpui_shaper::hsla;
 use hubert_render::markup::{Action as MarkupAction, Rule, Rules};
@@ -42,6 +43,7 @@ use crate::script::{Link, Request};
 use crate::search::matcher::{Mode, Scheme};
 use crate::search::sources::{self, Kind, RecentFiles};
 use crate::status::StatusLine;
+use crate::viewer::{Viewer, ViewerEvent};
 
 actions!(hubert, [OpenDialog, Save, SaveAs, Quit, CloseBuffer, ToggleWrap, JumpBack, JumpForward]);
 
@@ -57,6 +59,7 @@ const MAX_JUMPS: usize = 100;
 pub enum Item {
     Text(Entity<Editor>),
     Dir(Entity<FileBrowser>),
+    Image(Entity<Viewer>),
 }
 
 /// Callback run once after the first file finished loading.
@@ -351,6 +354,9 @@ impl Workspace {
                 let recover = ticks.is_multiple_of(RECOVER_TICKS);
                 let alive = this.update(cx, |ws, cx| {
                     ws.check_disk(cx);
+                    if let Some(v) = ws.viewer() {
+                        v.update(cx, |v, cx| v.check_disk(cx));
+                    }
                     if recover {
                         ws.save_recovery(cx);
                     }
@@ -519,6 +525,7 @@ impl Workspace {
         match self.items.get(self.active)? {
             Item::Text(e) => Some(e.clone()),
             Item::Dir(b) => Some(b.read(cx).editor.clone()),
+            Item::Image(_) => None,
         }
     }
 
@@ -526,6 +533,7 @@ impl Workspace {
         match self.items.get(i)? {
             Item::Text(e) => Some(e.read(cx).focus_handle(cx)),
             Item::Dir(b) => Some(b.read(cx).focus_handle(cx)),
+            Item::Image(v) => Some(v.read(cx).focus_handle(cx)),
         }
     }
 
@@ -572,6 +580,7 @@ impl Workspace {
     fn current_dir(&self, cx: &App) -> PathBuf {
         match self.items.get(self.active) {
             Some(Item::Dir(b)) => Some(b.read(cx).dir.clone()),
+            Some(Item::Image(v)) => v.read(cx).path().parent().map(Path::to_path_buf),
             Some(Item::Text(e)) => e.read(cx).buffer.path().and_then(|p| p.parent()).map(Path::to_path_buf),
             None => None,
         }
@@ -589,7 +598,8 @@ impl Workspace {
 
     // ----- opening -------------------------------------------------------------
 
-    /// Opens a file or folder; `at` puts the cursor on (line, column).
+    /// Opens a file or folder; `at` puts the cursor on (line, column). A
+    /// picture opens in the viewer, unless a place in its text is asked for.
     pub fn open_path(
         &mut self,
         path: PathBuf,
@@ -599,12 +609,19 @@ impl Workspace {
     ) {
         if path.is_dir() {
             self.open_dir(path, None, window, cx);
-            return;
+        } else if at.is_none() && is_picture(&path) && path.is_file() {
+            self.open_image(path, window, cx);
+        } else {
+            self.open_text(path, at, window, cx);
         }
+    }
+
+    /// Opens a file as text.
+    fn open_text(&mut self, path: PathBuf, at: Option<(usize, usize)>, window: &mut Window, cx: &mut Context<Self>) {
         let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         let existing = self.items.iter().position(|it| match it {
             Item::Text(e) => e.read(cx).buffer.path().is_some_and(|p| p == canon || p == path),
-            Item::Dir(_) => false,
+            Item::Dir(_) | Item::Image(_) => false,
         });
         if let Some(i) = existing {
             self.activate(i, window, cx);
@@ -656,6 +673,118 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// Shows a picture; there is one viewer, as there is one file browser.
+    fn open_image(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let list = self.pictures_around(&path, cx);
+        self.recent.add(&path);
+        if let Some(i) = self.items.iter().position(|it| matches!(it, Item::Image(_))) {
+            if let Item::Image(v) = &self.items[i] {
+                v.update(cx, |v, cx| v.show(path, list, cx));
+            }
+            self.activate(i, window, cx);
+            return;
+        }
+        let v = cx.new(|cx| Viewer::new(path, list, cx));
+        self._subs.push(cx.observe(&v, |_, _, cx| cx.notify()));
+        self._subs.push(cx.subscribe(&v, |ws, _, ev: &ViewerEvent, cx| match ev {
+            ViewerEvent::Message(m) => ws.set_message(m.clone(), cx),
+            ViewerEvent::Shown(p) => {
+                ws.recent.add(p);
+                // What was said was about the picture before.
+                ws.message = None;
+            }
+        }));
+        if self.is_scratch(self.active, cx) {
+            self.items[self.active] = Item::Image(v);
+        } else {
+            self.items.push(Item::Image(v));
+            self.active = self.items.len() - 1;
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+        if let Some(f) = self.on_loaded.take() {
+            f(self, window, cx);
+        }
+    }
+
+    /// The pictures to go through from `path`: those the file browser
+    /// lists, in its order, if it shows `path`, else its folder's.
+    fn pictures_around(&self, path: &Path, cx: &App) -> Vec<PathBuf> {
+        if let Some(b) = self.browser() {
+            let list: Vec<PathBuf> =
+                b.read(cx).files().filter(|p| is_picture(p) && p.exists()).map(Path::to_path_buf).collect();
+            let near = path.parent().is_some_and(|d| b.read(cx).dir == d);
+            if list.iter().any(|p| p == path) || (near && !path.exists() && !list.is_empty()) {
+                return list;
+            }
+        }
+        let hidden = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        path.parent()
+            .and_then(|d| crate::fsops::list_dir(d, hidden).ok())
+            .map(|entries| {
+                entries.into_iter().filter(|e| !e.kind.is_dir() && is_picture(&e.path)).map(|e| e.path).collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn viewer(&self) -> Option<Entity<Viewer>> {
+        self.items.iter().find_map(|it| if let Item::Image(v) = it { Some(v.clone()) } else { None })
+    }
+
+    /// The folder changed: another picture if the shown one is gone; the
+    /// viewer closes when there is none.
+    fn refresh_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer() else { return };
+        let list = self.pictures_around(v.read(cx).path(), cx);
+        if !v.update(cx, |v, cx| v.refresh(list, cx)) {
+            self.leave_viewer(window, cx);
+        }
+    }
+
+    /// Closes the viewer (its pictures are large) and shows the file
+    /// browser, with the cursor on the picture.
+    fn leave_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer() else { return };
+        let path = v.read(cx).path().to_path_buf();
+        let listed = self.browser().filter(|b| b.read(cx).files().any(|p| p == path));
+        if let Some(b) = listed {
+            b.update(cx, |b, cx| b.goto(&path, cx));
+            if let Some(i) = self.items.iter().position(|it| matches!(it, Item::Dir(_))) {
+                self.activate(i, window, cx);
+            }
+        } else if let Some(dir) = path.parent() {
+            self.open_dir(dir.to_path_buf(), Some(path.clone()), window, cx);
+        }
+        if let Some(i) = self.items.iter().position(|it| matches!(it, Item::Image(_))) {
+            self.items.remove(i);
+            if self.active > i {
+                self.active -= 1;
+            }
+            cx.notify();
+        }
+    }
+
+    /// `(image OP ARG ...)` from images.scm.
+    fn image_request(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer() else { return };
+        let number = |i: usize| match args.get(i) {
+            Some(Value::Int(n)) => Some(*n as f32),
+            Some(Value::Float(n)) => Some(*n as f32),
+            _ => None,
+        };
+        match args.first().and_then(Value::as_str) {
+            Some("step") => v.update(cx, |v, cx| v.step(number(1).unwrap_or(0.) as i64, cx)),
+            Some("zoom-by") => v.update(cx, |v, cx| v.zoom_by(number(1).unwrap_or(1.), None, cx)),
+            Some("zoom") => v.update(cx, |v, cx| v.zoom_to(number(1), None, cx)),
+            Some("toggle-zoom") => v.update(cx, |v, cx| v.toggle_zoom(None, cx)),
+            Some("pan") => v.update(cx, |v, cx| v.pan(number(1).unwrap_or(0.), number(2).unwrap_or(0.), cx)),
+            Some("refresh") => self.refresh_viewer(window, cx),
+            Some("leave") => self.leave_viewer(window, cx),
+            _ => self.set_message(format!("{args:?} is not an image request"), cx),
+        }
     }
 
     /// Moves the active editor's cursor to (line, column) and scrolls to it.
@@ -714,7 +843,7 @@ impl Workspace {
                 let b = &e.read(cx).buffer;
                 b.path().is_none() && b.name() == Some(name)
             }
-            Item::Dir(_) => false,
+            Item::Dir(_) | Item::Image(_) => false,
         });
         existing.unwrap_or_else(|| {
             let mut buffer = Buffer::default();
@@ -733,7 +862,7 @@ impl Workspace {
         let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let open = self.items.iter().find_map(|it| match it {
             Item::Text(e) => e.read(cx).buffer.path().is_some_and(|p| p == canon || p == path).then(|| e.clone()),
-            Item::Dir(_) => None,
+            Item::Dir(_) | Item::Image(_) => None,
         });
         if open.is_some() || !load {
             return open;
@@ -856,6 +985,8 @@ impl Workspace {
             out.push(entry("modified", vec![b.is_modified().into()]));
         } else if let Some(Item::Dir(b)) = self.items.get(self.active) {
             out.push(entry("folder", vec![path_value(&b.read(cx).dir)]));
+        } else if let Some(Item::Image(v)) = self.items.get(self.active) {
+            out.push(entry("file", vec![path_value(v.read(cx).path())]));
         }
         out.push(entry(
             "buffers",
@@ -867,6 +998,7 @@ impl Workspace {
                         b.path().map_or_else(|| b.display_name().into(), path_value)
                     }
                     Item::Dir(b) => path_value(&b.read(cx).dir),
+                    Item::Image(v) => path_value(v.read(cx).path()),
                 })
                 .collect(),
         ));
@@ -936,6 +1068,7 @@ impl Workspace {
                 b.path().map_or_else(|| b.display_name(), |p| p.display().to_string())
             }
             Some(Item::Dir(b)) => b.read(cx).dir.display().to_string(),
+            Some(Item::Image(v)) => v.read(cx).path().display().to_string(),
             None => return,
         };
         if self.current.as_deref() != Some(now.as_str()) {
@@ -967,6 +1100,7 @@ impl Workspace {
         match self.items.get(self.active) {
             Some(Item::Dir(b)) if b.read(cx).renaming => Focus::DiredRename,
             Some(Item::Dir(_)) => Focus::Dired,
+            Some(Item::Image(_)) => Focus::Image,
             _ => Focus::Text,
         }
     }
@@ -1240,6 +1374,12 @@ impl Workspace {
                             self.open_path(PathBuf::from(p), at, window, cx);
                         }
                     }
+                    "open-text" => {
+                        if let Some(p) = str_arg(1) {
+                            self.open_text(PathBuf::from(p), None, window, cx);
+                        }
+                    }
+                    "image" => self.image_request(&items[1..], window, cx),
                     "open-dir" => {
                         if let Some(p) = str_arg(1) {
                             self.open_dir(PathBuf::from(p), str_arg(2).map(PathBuf::from), window, cx);
@@ -1281,7 +1421,15 @@ impl Workspace {
                             let buttons: Vec<String> = arg(4)
                                 .map(|b| b.items().iter().filter_map(Value::as_str).map(str::to_string).collect())
                                 .unwrap_or_default();
-                            self.confirm(id, str_arg(2).unwrap_or_default(), str_arg(3), buttons, window, cx);
+                            let careful = arg(5).is_some_and(|v| *v != Value::Bool(false));
+                            self.confirm(
+                                id,
+                                (str_arg(2).unwrap_or_default(), str_arg(3)),
+                                buttons,
+                                careful,
+                                window,
+                                cx,
+                            );
                         }
                     }
                     "set-clipboard" => {
@@ -1563,6 +1711,13 @@ impl Workspace {
                 Some(d) => path(&sources::project_root(Path::new(d))),
                 None => Value::Bool(false),
             },
+            Some("image-state") => match self.items.get(self.active) {
+                Some(Item::Image(v)) => v.read(cx).state(),
+                _ => Value::Bool(false),
+            },
+            Some("current-file") if matches!(self.items.get(self.active), Some(Item::Image(_))) => {
+                self.viewer().map_or(Value::Bool(false), |v| path(v.read(cx).path()))
+            }
             Some("current-file") => {
                 self.active_editor().and_then(|e| e.read(cx).buffer.path().map(path)).unwrap_or(Value::Bool(false))
             }
@@ -1588,7 +1743,7 @@ impl Workspace {
                             let b = &e.read(cx).buffer;
                             (b.path().is_none() && b.name() == Some(name)).then(|| b.text().to_string().into())
                         }
-                        Item::Dir(_) => None,
+                        Item::Dir(_) | Item::Image(_) => None,
                     })
                 })
                 .unwrap_or(Value::Bool(false)),
@@ -1612,7 +1767,7 @@ impl Workspace {
                                 let b = &e.read(cx).buffer;
                                 b.path().filter(|bp| *bp == p || *bp == canon).map(|_| Value::Str(b.text().to_string()))
                             }
-                            Item::Dir(_) => None,
+                            Item::Dir(_) | Item::Image(_) => None,
                         })
                         .unwrap_or(Value::Bool(false))
                 }
@@ -1743,7 +1898,7 @@ impl Workspace {
             .iter()
             .filter_map(|it| match it {
                 Item::Text(e) => Some(e.clone()),
-                Item::Dir(_) => None,
+                Item::Dir(_) | Item::Image(_) => None,
             })
             .collect();
         for e in editors {
@@ -1756,9 +1911,10 @@ impl Workspace {
         let editors: Vec<Entity<Editor>> = self
             .items
             .iter()
-            .map(|it| match it {
-                Item::Text(e) => e.clone(),
-                Item::Dir(b) => b.read(cx).editor.clone(),
+            .filter_map(|it| match it {
+                Item::Text(e) => Some(e.clone()),
+                Item::Dir(b) => Some(b.read(cx).editor.clone()),
+                Item::Image(_) => None,
             })
             .collect();
         for e in editors {
@@ -1820,6 +1976,7 @@ impl Workspace {
             let e = match it {
                 Item::Text(e) => e.clone(),
                 Item::Dir(b) => b.read(cx).editor.clone(),
+                Item::Image(_) => continue,
             };
             e.update(cx, |e, cx| e.set_theme(theme.clone(), cx));
         }
@@ -1951,9 +2108,9 @@ impl Workspace {
     fn confirm(
         &mut self,
         id: i64,
-        msg: String,
-        detail: Option<String>,
+        (msg, detail): (String, Option<String>),
         mut buttons: Vec<String>,
+        careful: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1961,7 +2118,9 @@ impl Workspace {
             buttons = vec!["OK".into(), "Cancel".into()];
         }
         let labels: Vec<&str> = buttons.iter().map(String::as_str).collect();
-        let answer = window.prompt(PromptLevel::Warning, &msg, detail.as_deref(), &labels, cx);
+        // The keyboard prompt starts on the last button for this one.
+        let level = if careful { PromptLevel::Critical } else { PromptLevel::Warning };
+        let answer = window.prompt(level, &msg, detail.as_deref(), &labels, cx);
         let last = buttons.len() - 1;
         cx.spawn_in(window, async move |this, cx| {
             let v = match answer.await {
@@ -2155,6 +2314,7 @@ impl Workspace {
             floating: spec.get_str("layout").as_deref() == Some("floating"),
             pane: spec.get_str("preview-style").as_deref() == Some("window"),
             free: spec.get("free").is_some_and(|v| v.truthy()),
+            text: spec.get_str("text").unwrap_or_default(),
         };
         let p = self.open_picker(spec, id, window, cx);
         if steps.iter().all(|s| matches!(s, Step::Ready(_))) {
@@ -2243,16 +2403,17 @@ impl Workspace {
             Some(Action::SwitchBuffer(i)) => self.items.get(*i),
             Some(Action::OpenFile(p) | Action::OpenAt(p, ..)) => self.items.iter().find(|it| match it {
                 Item::Text(e) => e.read(cx).buffer.path() == Some(p.as_path()),
-                Item::Dir(_) => false,
+                Item::Dir(_) | Item::Image(_) => false,
             }),
             _ => None,
         };
+        let open = open.and_then(|it| match it {
+            Item::Text(e) => Some(e.clone()),
+            Item::Dir(b) => Some(b.read(cx).editor.clone()),
+            Item::Image(_) => None,
+        });
         let op = self.picker.as_mut().expect("picker is open");
-        if let Some(it) = open {
-            let e = match it {
-                Item::Text(e) => e.clone(),
-                Item::Dir(b) => b.read(cx).editor.clone(),
-            };
+        if let Some(e) = open {
             let (rope, path, cursor) = buffer_of(&e, cx);
             let target = if matches!(line_or_pos, Target::Cursor) { Target::Pos(cursor) } else { line_or_pos };
             let mut buffer = Buffer::from_text(rope);
@@ -2360,6 +2521,11 @@ impl Workspace {
                         sources::abbreviate(d),
                         false,
                     )
+                }
+                Item::Image(v) => {
+                    let p = v.read(cx).path();
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    (name, sources::abbreviate(p), false)
                 }
             })
             .collect()
@@ -2604,6 +2770,24 @@ impl Workspace {
                     _ => return None,
                 })
             }
+            Item::Image(v) => {
+                let v = v.read(cx);
+                Some(match name {
+                    "path" => sources::abbreviate(v.path()),
+                    "name" => v.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    "message" => message(),
+                    "position" => {
+                        let (at, count) = v.place();
+                        format!("{}/{count}", at + 1)
+                    }
+                    "size" => v.dimensions().map(|(w, h)| format!("{w} × {h}")).unwrap_or_default(),
+                    "zoom" => v.zoom_percent().map(|z| format!("{z}%")).unwrap_or_default(),
+                    "mode-name" => "Image".into(),
+                    "modified" | "cursors" | "lines" | "language" | "line-ending" | "wrap" | "encoding" | "chosen"
+                    | "marked" | "entries" | "hidden" => String::new(),
+                    _ => return None,
+                })
+            }
         }
     }
 
@@ -2641,6 +2825,11 @@ impl Workspace {
                 let name = dir.file_name().map_or("/".into(), |n| format!("{}/", n.to_string_lossy()));
                 let name = if Some(dir.as_path()) == std::env::home_dir().as_deref() { "~".into() } else { name };
                 ("dired", self.titled(name, Some(dir)))
+            }
+            Some(Item::Image(v)) => {
+                let p = v.read(cx).path();
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                ("image", self.titled(name, p.parent()))
             }
             None => return ("Hubert".into(), String::new(), String::new(), String::new()),
         };
@@ -2790,6 +2979,7 @@ impl Render for Workspace {
         let main = match self.items.get(self.active) {
             Some(Item::Text(e)) => e.clone().into_any_element(),
             Some(Item::Dir(b)) => b.clone().into_any_element(),
+            Some(Item::Image(v)) => v.clone().into_any_element(),
             None => div().into_any_element(),
         };
         div()

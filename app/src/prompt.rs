@@ -1,10 +1,12 @@
 //! A keyboard-usable replacement for GPUI's fallback prompt, which on
 //! Linux is mouse-only. Enter picks the highlighted button, Tab and the
 //! arrow keys move the highlight, Escape picks the last (cancel) button.
+//! At level `Critical` that button is highlighted first. A long detail
+//! scrolls (wheel, Page Up and Down).
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, PromptButton, PromptHandle, PromptLevel,
-    PromptResponse, RenderablePromptHandle, Window, div, prelude::*, px,
+    PromptResponse, RenderablePromptHandle, ScrollHandle, Window, div, prelude::*, px,
 };
 
 use hubert_render::gpui_shaper::hsla;
@@ -16,6 +18,7 @@ pub struct KeyboardPrompt {
     detail: Option<String>,
     buttons: Vec<PromptButton>,
     selected: usize,
+    scroll: ScrollHandle,
     focus: FocusHandle,
 }
 
@@ -28,7 +31,7 @@ impl Focusable for KeyboardPrompt {
 }
 
 pub fn build(
-    _level: PromptLevel,
+    level: PromptLevel,
     message: &str,
     detail: Option<&str>,
     buttons: &[PromptButton],
@@ -40,7 +43,8 @@ pub fn build(
         message: message.to_string(),
         detail: detail.map(str::to_string),
         buttons: buttons.to_vec(),
-        selected: 0,
+        selected: if matches!(level, PromptLevel::Critical) { buttons.len().saturating_sub(1) } else { 0 },
+        scroll: ScrollHandle::new(),
         focus: cx.focus_handle(),
     });
     handle.with_view(view, window, cx)
@@ -54,6 +58,13 @@ impl KeyboardPrompt {
             "escape" => cx.emit(PromptResponse(n - 1)),
             "tab" | "down" | "right" if !ev.keystroke.modifiers.shift => self.selected = (self.selected + 1) % n,
             "tab" | "up" | "left" => self.selected = (self.selected + n - 1) % n,
+            key @ ("pageup" | "pagedown") => {
+                let page = self.scroll.bounds().size.height * 0.9;
+                let max = self.scroll.max_offset().y;
+                let mut at = self.scroll.offset();
+                at.y = (at.y + if key == "pageup" { page } else { -page }).clamp(-max, px(0.));
+                self.scroll.set_offset(at);
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -62,7 +73,7 @@ impl KeyboardPrompt {
 }
 
 impl Render for KeyboardPrompt {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.try_global::<CurrentTheme>().map(|t| t.0.clone());
         let ui = theme.as_ref().map(|t| t.ui).unwrap_or_default();
         let buttons = self.buttons.iter().enumerate().map(|(ix, b)| {
@@ -94,7 +105,16 @@ impl Render for KeyboardPrompt {
                 .rounded_lg()
                 .shadow_lg()
                 .child(div().text_color(hsla(ui.panel_text)).child(self.message.clone()))
-                .children(self.detail.clone().map(|d| div().text_sm().text_color(hsla(ui.title)).child(d)))
+                .children(self.detail.clone().map(|d| {
+                    div()
+                        .id("detail")
+                        .max_h(window.viewport_size().height * 0.6)
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .text_sm()
+                        .text_color(hsla(ui.title))
+                        .child(d)
+                }))
                 .child(div().flex().flex_row().flex_wrap().justify_end().gap_2().mt_2().children(buttons))
                 .child(
                     div().text_xs().text_color(hsla(ui.dimmed)).child("Enter: choose   Tab/arrows: move   Esc: cancel"),

@@ -22,7 +22,7 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, SharedString, StyledText,
     Task, Window, actions, div, prelude::*, px, relative,
 };
-use hubert_core::Buffer;
+use hubert_core::{Buffer, Selection};
 use hubert_render::editor::{Editor, EditorEvent, EditorStyle};
 use hubert_render::gpui_shaper::hsla;
 use hubert_render::theme::Theme;
@@ -89,6 +89,8 @@ pub struct Spec {
     /// The typed text is an answer too: Enter returns it when nothing
     /// matches, [`AcceptInput`] always ([`PickerEvent::Input`]).
     pub free: bool,
+    /// What the input starts with, selected up to its extension.
+    pub text: String,
 }
 
 pub enum PickerEvent {
@@ -163,7 +165,10 @@ impl Picker {
         let input = cx.new(|cx| {
             let mut style = style;
             style.padding = px(6.);
-            let mut e = Editor::new(Buffer::default(), style, theme.clone(), cx);
+            let mut buffer = Buffer::from_text(spec.text.as_str().into());
+            let end = spec.text.rfind('.').filter(|&i| i > 0).unwrap_or(spec.text.len());
+            buffer.set_selection(Selection::single(0, spec.text[..end].chars().count()));
+            let mut e = Editor::new(buffer, style, theme.clone(), cx);
             e.highlighting = false;
             e.soft_wrap = false;
             e.show_scrollbar = false;

@@ -93,6 +93,10 @@ like consult: Alt+. previews, line search follows the selection), 'window
   '(path message)
   '(marked mode-name))
 
+(set-status-line! 'image
+  '(path message)
+  '(position size zoom))
+
 ;;; ----- the page -----------------------------------------------------------
 
 (define-option measure #f
@@ -134,7 +138,7 @@ fill-paragraph.")
       ((status-style) (%request (list 'status-style value))))))
 
 (define (set-running-head! context segments)
-  "The running head for CONTEXT (text or dired) with status-style
+  "The running head for CONTEXT (text, dired or image) with status-style
 'running-head: a list of segments, as for set-status-line!."
   (set-status-line! (string->symbol (string-append "head:" (symbol->string context))) segments '()))
 

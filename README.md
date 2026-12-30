@@ -447,6 +447,18 @@ Other programs that run Guile can be talked to from the same prompt.
   '(("services" "schemium" "repl" "services")))
 ```
 
+`(in 'NAME EXPRESSION …)` asks one inside an expression and gives you the
+value, so parts can be put together; `,x` in it is the value of `x` here:
+
+```scheme
+(when (in 'services (service-running? (lookup-service 'backup)))
+  (message "~a pages are open" (in 'page (length (all-pages)))))
+```
+
+Data (numbers, strings, symbols, lists, vectors) comes back as it is,
+anything else (a window, a procedure) as the text it is written as. It
+works in commands and at the prompt, not while `init.scm` loads.
+
 Each expression is the last argument of that command, and what the command
 prints is the answer. [Schemium](https://schemium.dev) sets it up for its
 window manager, its browser and your Shepherd.
@@ -595,6 +607,30 @@ The trash follows the freedesktop.org specification. A file on another
 drive (or btrfs subvolume) goes to `.Trash-$UID` at the top of that drive,
 so trashing it is a rename rather than a copy to your home drive.
 
+### Image viewer
+
+A picture (PNG, JPEG, GIF, WebP, BMP, SVG) opens in the window like a file:
+Enter in the file browser, or `hubert photo.jpg`. The arrows go through the
+folder's pictures in the order the file browser lists them.
+
+| Keys | Action |
+|---|---|
+| Right, Down, Space, Page Down | Next picture |
+| Left, Up, Shift+Space, Page Up | Previous picture |
+| Home, End | First, last |
+| `+`, `-`, mouse wheel, pinch, Ctrl+two fingers | Zoom (the mouse: where it points) |
+| `0`, `1`, Enter or double click | All of it, actual size, turn between them |
+| Dragging, two fingers, Shift+arrows | Move in a picture larger than the window |
+| Escape, Backspace | Back to the file browser, at this picture |
+| Ctrl+C, Ctrl+X | Copy, cut the file (paste it in the file browser) |
+| Delete, Shift+Delete, F2 | Trash, delete, rename |
+| Shift+Enter, Alt+Shift+C | Open with the system app, copy the path |
+| Ctrl+U | An SVG's text |
+
+The pictures before and after are decoded ahead, so turning to them is
+immediate. An SVG is drawn again at each size and stays sharp. Animations
+play. The commands are Scheme (`scheme/hubert/images.scm`).
+
 ## Repository layout
 
 | Path | Contents |
@@ -603,7 +639,7 @@ so trashing it is a rename rather than a copy to your home drive.
 | `render/` | `hubert-render`: the layout engine (styled runs, mixed font sizes, pixel tab stops, pixel soft wrap, hit-testing by x, height index, line cache, viewport-only layout), the theme and the GPUI editor element |
 | `guile-sys/` | `hubert-guile-sys`: links libguile-3.0, a C shim over the macros of `libguile.h` |
 | `guile/` | `hubert-guile`: the safe boundary (start-up, guarded calls and loads, plain data both ways) |
-| `app/` | The `hubert` binary (window, buffers, status line, key dispatcher, Scheme thread, file commands, pickers and search sources, file browser, scroll benchmark) and `hubert-gen-text`; `build.rs` compiles the built-in Scheme |
+| `app/` | The `hubert` binary (window, buffers, status line, key dispatcher, Scheme thread, file commands, pickers and search sources, file browser, image viewer, scroll benchmark) and `hubert-gen-text`; `build.rs` compiles the built-in Scheme |
 | `scheme/hubert/` | The built-in Scheme: runtime and event loop, options and the status line, colour schemes, built-in commands and default keymaps, searches, file browser |
 | `vendor/gpui_platform_linux/` | GPUI's Linux backend 0.3.0 with a small patch that exposes physical key codes (`vendor/README.md`) |
 | `bench/` | Scroll benchmark script and recorded results |

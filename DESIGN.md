@@ -234,6 +234,29 @@ Pictures load when their line is laid out. *Planned:* a memory cap,
 modification-time checks, placeholders of the known size, and
 `add-block-image!` from Scheme.
 
+**The image viewer** (`app/src/viewer.rs`, decoding in
+`media/src/viewer.rs`, commands in `images.scm`) shows one picture as an
+item of the window, beside text and folders; there is one, like the file
+browser. Not imv: a Wayland window cannot sit inside another, and the
+folder's order, the file commands and the keys are Hubert's already.
+
+- A picture is decoded once, on a background thread, together with every
+  size that is drawn: one of exactly the fitted size, and levels of half
+  the size each. GPUI samples textures without mipmaps, so a large picture
+  drawn small would lose lines. 24 megapixels take about 0.2 s, two thirds
+  of it the JPEG.
+- The picture before stays until the new one is there. Then the next one in
+  the direction you go is decoded, then the one behind; what you went past
+  is dropped. At most 700 MB are kept, and nothing once the viewer closes.
+- Levels are cut into tiles of 4096 pixels (textures have a largest size);
+  only tiles in the window are sent to the GPU, and both sides of a seam
+  round to the same device pixel.
+- A zoom of 100% is one pixel of the picture on one of the screen, also on
+  a HiDPI screen. An SVG fills the window and is drawn again for each size,
+  up to 8192 pixels.
+- The camera's orientation (EXIF) is applied. *Planned:* colour profiles,
+  AVIF, HEIC and camera RAW (each needs another decoder).
+
 **Formulas** are compiled by Typst as a library, each as a page that fits
 it, with Typst's bundled New Computer Modern Math, on the object workers.
 `$…$` sits in the line on the baseline; `$$…$$` and `\[…\]` are displayed.
@@ -470,7 +493,7 @@ a view in Rust.
 ## The status line
 
 The status line is a layout drawn by Rust. Scheme sends, per context
-(`text` or `dired`), lists of segment names, strings and groups
+(`text`, `dired` or `image`), lists of segment names, strings and groups
 (`set-status-line!`); Rust fills the built-in segments from its own state
 every frame, so drawing never waits for Scheme. Segments written in Scheme
 (`define-status-segment`) are computed after every event and after `tick`,
@@ -777,7 +800,15 @@ its own repository; what is described here is the editor side.
   the same answer as one that does not exist.
 - Built-in tools: `eval-scheme` (short Guile programs in Guile's sandbox,
   with q and the record accessors, 5 s and 50 MB), `read-file` (a buffer
-  with your unsaved text, or a file) and `propose-edit`.
+  with your unsaved text, or a file), `propose-edit`, and for the running
+  programs (the REPL, below) `look-up-scheme` and `run-scheme`.
+- `look-up-scheme` finds names and shows what procedures do and how they are
+  defined; it is free, so it refuses variables, whose values may be
+  private. `run-scheme` evaluates with all of a program's rights and is
+  `'ask`.
+- The question for an `'ask` command starts on Cancel (it may come while you
+  type), shows a program line by line, and characters that are invisible or
+  reorder text as escapes. A call too long to check is refused.
 - While the agent calls, the pass kind does not exist and nothing under
   `~/pass` is listed.
 - Its edits are proposals: in the text and the undo history at once, as one
@@ -853,6 +884,11 @@ thread.
   process per expression, its output the answer. Hubert knows no protocol
   and holds no connection; the command does (Schemium's `schemium repl`).
   The prompt, history and the waiting are the same session's.
+- `(in 'NAME EXPRESSION ...)` gives an expression the value from there. It
+  sends a form that prints the value as data, and suspends the event as a
+  picker does until the process ends, so Hubert goes on. Each program keeps
+  its own process: one that crashes or loops does not take the others
+  along. Ctrl+C stops the process there and drops the rest here.
 
 ## Plugins
 

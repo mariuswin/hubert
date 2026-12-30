@@ -235,6 +235,11 @@ impl FileBrowser {
             .collect()
     }
 
+    /// The listed files in order, as the image viewer goes through them.
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.lines.iter().filter(|l| !l.entry.kind.is_dir()).map(|l| l.entry.path.as_path())
+    }
+
     pub fn entry_count(&self) -> usize {
         self.lines.len()
     }

@@ -147,7 +147,12 @@ fn to_image(r: Rendered) -> Option<Arc<RenderImage>> {
     for p in px.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
     }
-    let buf = image::RgbaImage::from_raw(r.width, r.height, px)?;
+    bgra_image(r.width, r.height, px)
+}
+
+/// The image GPUI paints from its BGRA pixels.
+pub fn bgra_image(width: u32, height: u32, bgra: Vec<u8>) -> Option<Arc<RenderImage>> {
+    let buf = image::RgbaImage::from_raw(width, height, bgra)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
 

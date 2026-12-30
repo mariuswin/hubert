@@ -413,8 +413,15 @@ hidden."
 
 (define (suspend id request)
   ;; Leave the event, keeping the rest of the command under ID, and send
-  ;; REQUEST; returns the answer once the editor sends it.
+  ;; REQUEST; returns the answer once the editor sends it. Without a
+  ;; REQUEST (#f), resume-waiting gives the answer.
   (abort-to-prompt *event-prompt* id request))
+
+(define (resume-waiting id answer)
+  "Go on, in the event being handled, with what was suspended under ID."
+  (let ((k (hashtable-ref *waiting* id #f)))
+    (hashtable-delete! *waiting* id)
+    (when k (k answer))))
 
 (define (await kind . args)
   "Send request (KIND id ARGS ...) and wait for the editor's answer."
@@ -471,7 +478,7 @@ hidden."
     (lambda (k id request)
       (when id
         (hashtable-set! *waiting* id k)
-        (%request request)))))
+        (when request (%request request))))))
 
 (define (dispatch-event ev)
   (case (car ev)
@@ -722,10 +729,11 @@ or nowhere with #f."
 
 ;;; ----- dialogs ------------------------------------------------------------
 
-(define (ask message detail buttons)
+(define* (ask message detail buttons #:optional careful?)
   "Show a dialog over the window and wait. BUTTONS is a list of labels; the
-last one cancels (as does Escape). Returns the chosen index, #f for cancel."
-  (await 'confirm message detail buttons))
+last one cancels (as does Escape). Returns the chosen index, #f for cancel.
+With CAREFUL? the last button is the one Enter takes at first."
+  (await 'confirm message detail buttons (and careful? #t)))
 
 (define (confirm message . opt)
   "Ask a yes/no question in a dialog; #t if the answer was yes.
@@ -803,6 +811,7 @@ OPTIONS is a property list:
                                    (with the 'window style only for 'items)
   'initial N                       entry selected first
   'input #t                        no entries: return (input TEXT)
+  'text STRING                     what the input starts with
   'free #t                         entries, but the typed text may be the
                                    answer: Enter with nothing matching, or
                                    Alt+Enter, returns (input TEXT)
@@ -848,7 +857,7 @@ A Rust entry comes back as (file path [line col]), (dir path),
         ((and (pair? r) (eq? (car r) 'item)) (vector-ref (vector-ref items (cadr r)) 1))
         (else r)))
 
-(define (read-string prompt)
-  "Ask for a line of text; #f if cancelled."
-  (let ((r (pick prompt 'input #t)))
+(define* (read-string prompt #:optional (text ""))
+  "Ask for a line of text, TEXT to begin with; #f if cancelled."
+  (let ((r (pick prompt 'input #t 'text text)))
     (and r (cadr r))))

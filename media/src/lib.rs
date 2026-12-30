@@ -6,6 +6,7 @@
 
 mod math;
 mod picture;
+pub mod viewer;
 
 pub use math::formula;
 pub use picture::picture;
