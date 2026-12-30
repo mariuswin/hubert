@@ -175,6 +175,13 @@
   "Ctrl++" 'zoom-in                "Ctrl+=" 'zoom-in
   "Ctrl+-" 'zoom-out               "Ctrl+0" 'zoom-reset)
 
+;; An editable page (edit-page!): its own keys while you edit it.
+(define-keymap page-edit-map)
+(bind-all! page-edit-map
+  "Ctrl+KeyS" 'page-edit-apply
+  "Ctrl+Enter" 'page-edit-apply
+  "Escape" 'page-edit-escape)
+
 (define-keymap picker-map)
 (bind-all! picker-map
   "ArrowDown" 'picker-next         "Ctrl+KeyN" 'picker-next

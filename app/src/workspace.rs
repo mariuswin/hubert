@@ -1360,6 +1360,20 @@ impl Workspace {
                             }
                         }
                     }
+                    "output-edit" => {
+                        // The whole buffer editable as text (an editable
+                        // page); output-clear makes it read-only again.
+                        if let Some(name) = str_arg(1) {
+                            let i = self.output_buffer(&name, cx);
+                            if let Some(Item::Text(e)) = self.items.get(i) {
+                                e.update(cx, |e, cx| {
+                                    e.buffer.set_protected(None);
+                                    e.buffer.set_read_only(false);
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    }
                     "output-input" => {
                         // Typing allowed after the output so far; output
                         // goes in above what is typed.
@@ -1534,6 +1548,21 @@ impl Workspace {
                     .collect(),
             ),
             Some("editor-context") => self.editor_context(cx),
+            // The whole text of an output buffer, or #f if there is none.
+            Some("output-text") => q
+                .items()
+                .get(1)
+                .and_then(Value::as_str)
+                .and_then(|name| {
+                    self.items.iter().find_map(|it| match it {
+                        Item::Text(e) => {
+                            let b = &e.read(cx).buffer;
+                            (b.path().is_none() && b.name() == Some(name)).then(|| b.text().to_string().into())
+                        }
+                        Item::Dir(_) => None,
+                    })
+                })
+                .unwrap_or(Value::Bool(false)),
             // The number of this window (processes belong to their window).
             Some("window-id") => Value::Int(self.window_id() as i64),
             // Whether the cursor is in a proposal (of the active buffer).

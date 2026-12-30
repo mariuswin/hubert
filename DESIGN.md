@@ -587,6 +587,17 @@ so its page has no staging; describe and new take its place. Staging
 everything is Shift+S, never S on a heading line: a page opened from a
 buffer without a file once landed in Hubert's own working folder.
 
+Editing a page is the other primitive: `edit-page!` makes an output buffer
+text and gives a keymap of its own (Ctrl+S, Escape) while you edit; on
+Ctrl+S the page's procedure gets the old and the new lines and works out
+what changed. The jj log is the first: a line per change, keyed by its
+change id (stable across rewrites, so a sequence of commands can name
+the same changes). Squashes go first, then abandons, describes, bookmarks,
+and last the moves: the lines off the longest run still in the old order
+are rebased (`-r`, `-A` the line below) from the bottom up. F2 is the
+other mode on read-only listings too: it edits (the file browser's names,
+the jj log), where in text it jumps.
+
 `compile.scm` is the second: a command's output streams in, and the lines
 are kept in Scheme as well, so F8 walks the `file:line[:col]` places
 without asking the buffer for its text; a place counts only when the file

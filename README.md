@@ -183,7 +183,7 @@ The main procedures (docstrings in the sources):
 | `(add-agent-path-guard! proc)`, `(agent-blocked-path? path)` | Keep paths from the agent (as `~/pass` always is) |
 | `(process-start id program arg ...)`, `(process-send id text)`, `(process-stop id)` | A child process that talks in lines: its output runs the `process-output` hook, its end `process-exit` |
 | `(process-start-json id program arg ...)`, `(process-send-json id data)`, `(window-id)` | A JSON-RPC child (a language server): messages arrive as data, objects as alists, arrays as vectors |
-| `(output-buffer name [show])`, `(output-append name text)`, `(output-clear name)`, `(output-input name)`, `(output-take-input name)`, `(editor-context)`, `(cursor-lines)` | Buffers that Scheme writes to, read-only or with room to type below (the text above is protected, output goes in above what you type); the file, cursor and selection you are looking at; the text of every line a cursor or selection is on |
+| `(output-buffer name [show])`, `(output-append name text)`, `(output-clear name)`, `(output-input name)`, `(output-take-input name)`, `(output-edit name)`, `(output-text name)`, `(edit-page! name apply)`, `(editor-context)`, `(cursor-lines)` | Buffers that Scheme writes to, read-only or with room to type below (the text above is protected, output goes in above what you type); the file, cursor and selection you are looking at; the text of every line a cursor or selection is on; a page edited as text, `apply` getting the old and the new lines on Ctrl+S (Escape puts it back) |
 | `(propose path old new)`, `(answer-proposal accept?)`, `(proposal-here?)`, `(set-agent-cursor! path [pos])` | Proposed edits: in the text and the undo history at once, as one step, marked (face `proposal`, the old text below in `proposal.old`) until you answer; accepting drops the marks, so one undo takes the change back; rejecting puts the old text back. Commands `accept-proposal`, `reject-proposal`, `next-proposal`. The agent's cursor shows where it reads or writes, in its own colour (`agent-cursor`) |
 | `(dired-state)`, `(dired-entries)`, `(dired-do op arg ...)` | The file browser's state and view (see `files.scm`) |
 | `(define-option name default "doc" [choices])`, `(option 'name)`, `(set-option! 'name value)` | Options (Ctrl+Shift+P `set-option` changes them too) |
@@ -438,6 +438,23 @@ Hubert window through `hubert --wait`; save and close it to finish. **N**
 starts a new jj change, **P** pushes, **L** shows the log on `*log*`,
 **G** reads the repository again. Alt+G from `*diff*` or `*log*` returns
 to the same repository.
+
+For jj, **L** shows the stack from trunk to the working copy on `*log*`,
+a change a line (`id  bookmarks | description`), and **F2** makes it text
+you edit; **Ctrl+S** (or Ctrl+Enter) runs what the edits mean, **Escape**
+puts it back:
+
+| Edit | Runs |
+|---|---|
+| Change a description | `jj describe` (only the first line is shown; the rest is kept) |
+| Delete a line (Ctrl+Shift+K) | `jj abandon` |
+| Join a line to the one above (End, Delete) | `jj squash -u` into the one above |
+| Change the bookmarks before the `|` | `jj bookmark set` / `jj bookmark delete` |
+| Move lines (Alt+Up/Down) | `jj rebase -r`, each into its new place |
+
+Every text key and cursor works meanwhile: Ctrl+D on a word in several
+descriptions, Ctrl+Shift+L then End to append to each. **D** on a line
+shows that change's diff.
 
 ### File browser
 

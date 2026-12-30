@@ -574,6 +574,76 @@ protected; later output goes in above what you type."
   "Return what you typed in output buffer NAME and protect it too."
   (await 'output-take-input name))
 
+(define (output-edit name)
+  "Make all of output buffer NAME editable as text (output-clear makes it
+read-only again)."
+  (%request (list 'output-edit name)))
+
+(define (output-text name)
+  "The whole text of output buffer NAME, or #f if there is none."
+  (%query (list 'output-text name)))
+
+;;; ----- editable pages -----------------------------------------------------
+
+;; A page becomes text you edit, then apply, as the file browser's rename:
+;; (edit-page! NAME APPLY) makes output buffer NAME editable with
+;; page-edit-map as its keymap (Ctrl+S or Ctrl+Enter applies, Escape puts
+;; the old text back). APPLY gets the old and the new lines and does the
+;; work (and draws the page again); every text key and cursor works
+;; meanwhile, so many lines change at once.
+(define *page-edits* '())               ; ((name keymap old-text apply) ...)
+
+(define (string-lines s)
+  (let loop ((i 0) (start 0) (acc '()))
+    (cond ((= i (string-length s)) (reverse (cons (substring s start) acc)))
+          ((char=? (string-ref s i) #\newline) (loop (+ i 1) (+ i 1) (cons (substring s start i) acc)))
+          (else (loop (+ i 1) start acc)))))
+
+(define (edit-page! name apply)
+  "Let you edit output buffer NAME as text; Ctrl+S calls (APPLY OLD-LINES
+NEW-LINES), Escape puts the old text back."
+  (let ((old (output-text name))
+        (keymap (let ((e (assoc name *buffer-keymaps*))) (and e (cadr e)))))
+    (when old
+      (set! *page-edits* (cons (list name keymap old apply)
+                               (remp (lambda (e) (string=? (car e) name)) *page-edits*)))
+      (output-edit name)
+      (set-buffer-keymap! name 'page-edit-map)
+      (message "Editing: Ctrl+S applies, Escape puts it back"))))
+
+(define (page-edit-here)
+  (let* ((ctx (or (editor-context) '()))
+         (n (assq 'name ctx)))
+    (and n (assoc (cadr n) *page-edits*))))
+
+(define (page-edit-end! e text)
+  ;; Read-only again with TEXT and the page's own keymap.
+  (let ((name (car e)))
+    (set! *page-edits* (remq e *page-edits*))
+    (set-buffer-keymap! name (cadr e))
+    (output-clear name)
+    (output-append name text)))
+
+(define-command (page-edit-apply)
+  "Apply the edits of this page."
+  (let ((e (page-edit-here)))
+    (when e
+      (let ((new (output-text (car e))) (old (caddr e)) (apply-edits (cadddr e)))
+        (page-edit-end! e new)
+        (apply-edits (string-lines old) (string-lines new))))))
+
+(define-command (page-edit-escape)
+  "Drop extra cursors and the selection first; then put the page back as it
+was."
+  (let ((ctx (or (editor-context) '())))
+    (if (or (assq 'selection ctx)
+            (let ((l (assq 'cursor-lines ctx))) (and l (> (length (cdr l)) 1))))
+        (collapse-selection)
+        (let ((e (page-edit-here)))
+          (when e
+            (page-edit-end! e (caddr e))
+            (message "Edits dropped"))))))
+
 (define (window-id)
   "The number of the window of what Scheme handles now. A process belongs
 to the window that started it."

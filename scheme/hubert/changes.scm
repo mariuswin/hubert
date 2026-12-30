@@ -225,12 +225,178 @@ is written in Hubert; save and close it to finish."
   (changes-run! (case changes-vcs ((git) "git push") ((jj) "jj git push"))))
 
 (define-command (vc-log)
-  "The recent history on the *log* page."
-  (let-values (((lines _) (sh-lines changes-root
-                                    (case changes-vcs
-                                      ((git) "git --no-pager log --graph --oneline --decorate -50")
-                                      ((jj) "jj --no-pager --color never log -n 50")))))
-    (show-lines "*log*" lines)))
+  "The recent history on the *log* page. For jj, one line per change of
+the current stack (id, bookmarks, description), which F2 lets you edit."
+  (case changes-vcs
+    ((git) (let-values (((lines _) (sh-lines changes-root "git --no-pager log --graph --oneline --decorate -50")))
+             (set-buffer-keymap! "*log*" #f)
+             (show-lines "*log*" lines)))
+    ((jj) (jj-log-render!)
+          (set-buffer-keymap! "*log*" 'vc-log-map))))
+
+;;; ----- the jj log, edited as text -----------------------------------------
+
+;; The *log* page shows the stack from trunk to the working copy, a change
+;; a line: "id  bookmarks | description". F2 makes it text; Ctrl+S turns
+;; the edits into jj commands:
+;;   a description changed           jj describe
+;;   a line deleted                   jj abandon
+;;   a line joined to the one above   jj squash (into the one above)
+;;   the bookmarks changed            jj bookmark set / delete
+;;   lines moved (Alt+Up/Down)        jj rebase -r, in their new places
+
+(define jj-log-revset "@ | trunk()..@")
+(define jj-log-template
+  "change_id.shortest(8) ++ \"  \" ++ local_bookmarks.map(|b| b.name()).join(\" \") ++ \" | \" ++ description.first_line() ++ \"\\n\"")
+
+(define (jj-log-lines)
+  (let-values (((l _) (sh-lines changes-root
+                                (string-append "jj --no-pager --color never log --no-graph -r "
+                                               (shell-quote jj-log-revset) " -T " (shell-quote jj-log-template))
+                                #t)))
+    l))
+
+(define (jj-log-render!)
+  (show-lines "*log*"
+              (append (list (string-append (abbreviate changes-root)
+                                           "   jj log   F2 edit: describe, delete a line to abandon, join to squash, move to rebase, bookmarks   D diff  G again")
+                            "")
+                      (jj-log-lines)))
+  (goto-char 0))
+
+(define (jj-entry line)
+  ;; (id bookmarks description) for a line of the log, or #f.
+  ;; The description is what follows the first "|" (one space dropped), so
+  ;; an edit that loses the trailing space keeps the line.
+  (let ((bar (string-index line #\|)))
+    (and bar
+         (let ((left (string-tokenize (substring line 0 bar)))
+               (right (substring line (+ bar 1))))
+           (and (pair? left)
+                (string-every (lambda (c) (char<=? #\k c #\z)) (car left))
+                (list (car left) (cdr left)
+                      (if (string-prefix? " " right) (substring right 1) right)))))))
+
+(define (jj-joined entry ids)
+  ;; A line joined into this one: (description-before . the joined id), or #f.
+  (let loop ((ids ids))
+    (cond ((null? ids) #f)
+          ((and (not (string=? (car ids) (car entry)))
+                (string-match (string-append (regexp-quote (car ids)) " +[^|]*\\| ?") (caddr entry)))
+           => (lambda (m) (cons (string-trim-right (substring (caddr entry) 0 (match:start m))) (car ids))))
+          (else (loop (cdr ids))))))
+
+(define (longest-increasing xs)
+  ;; The elements of the longest increasing subsequence of the numbers XS.
+  (let* ((v (list->vector xs)) (n (vector-length v))
+         (len (make-vector n 1)) (prev (make-vector n -1)))
+    (do ((i 0 (+ i 1))) ((= i n))
+      (do ((j 0 (+ j 1))) ((= j i))
+        (when (and (< (vector-ref v j) (vector-ref v i))
+                   (> (+ (vector-ref len j) 1) (vector-ref len i)))
+          (vector-set! len i (+ (vector-ref len j) 1))
+          (vector-set! prev i j))))
+    (if (zero? n)
+        '()
+        (let ((best (let loop ((i 1) (b 0))
+                      (cond ((= i n) b)
+                            ((> (vector-ref len i) (vector-ref len b)) (loop (+ i 1) i))
+                            (else (loop (+ i 1) b))))))
+          (let walk ((i best) (acc '()))
+            (if (< i 0) acc (walk (vector-ref prev i) (cons (vector-ref v i) acc))))))))
+
+(define (jj-full-description id)
+  (let-values (((l _) (sh-lines changes-root
+                                (string-append "jj --no-pager log --no-graph -r " (shell-quote id) " -T description")
+                                #t)))
+    l))
+
+(define (jj-log-commands old-lines new-lines)
+  ;; The jj commands that turn the log OLD-LINES into NEW-LINES.
+  (let* ((old (filter-map jj-entry old-lines))
+         (old-ids (map car old))
+         (parsed (filter-map jj-entry new-lines))
+         (joins (filter-map (lambda (e) (let ((j (jj-joined e old-ids))) (and j (cons (car e) j)))) parsed))
+         ;; A joined line's description is what came before the join.
+         (new (map (lambda (e)
+                     (let ((j (assoc (car e) joins)))
+                       (if j (list (car e) (cadr e) (cadr j)) e)))
+                   parsed))
+         (new-ids (map car new))
+         (squashed (map cddr joins))
+         (q shell-quote)
+         (cmds '()))
+    (define (add! . parts) (set! cmds (cons (apply string-append parts) cmds)))
+    (for-each (lambda (j) (add! "jj squash -u --from " (q (cddr j)) " --into " (q (car j)))) joins)
+    (for-each (lambda (id)
+                (unless (or (member id new-ids) (member id squashed))
+                  (add! "jj abandon " (q id))))
+              old-ids)
+    (for-each (lambda (e)
+                (let ((o (assoc (car e) old)))
+                  (when (and o (not (string=? (caddr o) (caddr e))))
+                    ;; Only the first line is on the page: keep the rest.
+                    (let ((rest (let ((full (jj-full-description (car e))))
+                                  (if (pair? full) (cdr full) '()))))
+                      (add! "jj describe -r " (q (car e)) " -m "
+                            (q (string-join (cons (caddr e) rest) "\n")))))))
+              new)
+    (let ((old-marks (append-map (lambda (e) (map (lambda (b) (cons b (car e))) (cadr e))) old))
+          (new-marks (append-map (lambda (e) (map (lambda (b) (cons b (car e))) (cadr e))) new)))
+      (for-each (lambda (m) (unless (assoc (car m) new-marks) (add! "jj bookmark delete " (q (car m)))))
+                old-marks)
+      (for-each (lambda (m)
+                  (unless (equal? (assoc (car m) old-marks) m)
+                    (add! "jj bookmark set " (q (car m)) " -r " (q (cdr m)) " --allow-backwards")))
+                new-marks))
+    ;; Moves: the lines off the longest run still in the old order go to
+    ;; their new places, from the bottom up (a line's parent is below it).
+    (let* ((kept (filter (lambda (id) (member id old-ids)) new-ids))
+           (index (lambda (id) (- (length old-ids) (length (member id old-ids)))))
+           (stay (longest-increasing (map index kept)))
+           (v (list->vector kept)))
+      (do ((i (- (vector-length v) 1) (- i 1))) ((< i 0))
+        (let ((id (vector-ref v i)))
+          (unless (memv (index id) stay)
+            (if (< (+ i 1) (vector-length v))
+                (add! "jj rebase -r " (q id) " -A " (q (vector-ref v (+ i 1))))
+                (when (> i 0) (add! "jj rebase -r " (q id) " -B " (q (vector-ref v (- i 1))))))))))
+    (reverse cmds)))
+
+(define (jj-log-apply old-lines new-lines)
+  (let loop ((cmds (jj-log-commands old-lines new-lines)) (n 0))
+    (cond ((null? cmds)
+           (jj-log-render!)
+           (message (if (zero? n) "No changes" (format "~a jj command~a" n (if (= n 1) "" "s")))))
+          (else
+           (let-values (((lines code) (sh-lines changes-root (car cmds))))
+             (if (eqv? code 0)
+                 (loop (cdr cmds) (+ n 1))
+                 (begin
+                   (jj-log-render!)
+                   (message "~a: ~a" (car cmds) (if (pair? lines) (car (last-pair lines)) "failed")))))))))
+
+(define-command (vc-log-edit)
+  "jj: edit the log as text; Ctrl+S runs describe, abandon, squash,
+bookmark and rebase for what you changed, Escape puts it back."
+  (when (eq? changes-vcs 'jj)
+    (edit-page! "*log*" jj-log-apply)))
+
+(define-command (vc-log-diff)
+  "jj: the diff of the change on this line, on the *diff* page."
+  (let* ((l (assq 'line-text (editor-context)))
+         (e (and l (jj-entry (cadr l)))))
+    (if (not e)
+        (message "No change on this line")
+        (let-values (((lines _) (sh-lines changes-root
+                                          (string-append "jj --no-pager --color never diff --git -r " (shell-quote (car e))))))
+          (show-lines "*diff*" (if (null? lines) (list "(no diff)") lines))))))
+
+(define-keymap vc-log-map)
+(bind-all! vc-log-map
+  "F2" 'vc-log-edit
+  "KeyD" 'vc-log-diff
+  "KeyG" 'vc-log)
 
 (define-command (vc-refresh)
   "Read the repository again."

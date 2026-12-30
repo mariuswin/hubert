@@ -62,7 +62,7 @@ page (bound only in its own keymap) show on that page only."
                        (let ((name (assq 'name ctx)))
                          (if name
                              (let ((km (assoc (cadr name) *buffer-keymaps*)))
-                               (if km (list (cdr km)) '()))
+                               (if km (list (cadr km)) '()))
                              '()))))
          (r (pick "Command" 'mode 'orderless
                   'items (map (lambda (c)
