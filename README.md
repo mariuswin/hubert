@@ -6,13 +6,8 @@
 # Hubert
 
 <p align="center">
-  <img src="docs/img/paper.png" alt="A Hubert window with an Org file about the flow past a cylinder: headings, typeset formulas, a picture of the streamlines, a table with rules like in a paper, and a plot" width="680"><br>
-  <sub>An Org file in the paper flavour. The formulas (Typst and LaTeX), the table and the pictures are rendered in the text you edit.</sub>
-</p>
-
-<p align="center">
   <a href="docs/media/paper-org-edit.mp4"><img src="docs/media/paper-org-edit.gif" alt="Screen recording: the cursor moves through an Org file; the formula, picture link and table header it stands on turn into their source, and back into typeset form when it leaves" width="680"></a><br>
-  <sub>The file is plain Org with Typst and LaTeX formulas. Where the cursor stands you see and edit the source; when it leaves, the line is typeset again. <a href="docs/media/paper-org-edit.mp4">Full video (MP4)</a></sub>
+  <sub>An Org file in the paper flavour, with formulas in Typst and LaTeX. The formulas, the table and the pictures are rendered in the text you edit. Where the cursor stands you see and edit the source; when it leaves, the line is typeset again. <a href="docs/media/paper-org-edit.mp4">Full video (MP4)</a></sub>
 </p>
 
 SHORT: Extremely zen text editor, with paper like user interface and super immersive and natural cooperation with your AI. Infinitely configurable like emacs but delivered with a sane, polished and opinionated standard configuration.
