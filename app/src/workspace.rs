@@ -1121,11 +1121,19 @@ impl Workspace {
         }
     }
 
+    /// Runs the command NAME in this window, which closes when it is done
+    /// (`hubert --run`): Scheme's `run-alone` event.
+    pub fn run_alone(&mut self, name: String, cx: &mut Context<Self>) {
+        self.send_waited(Value::List(vec![Value::sym("run-alone"), Value::sym(name)]), cx);
+    }
+
     /// Sends an event that Scheme finishes with `(done)`; keys typed until
     /// then wait, for [`KEY_WAIT`] at most.
     fn send_waited(&mut self, ev: Value, cx: &mut Context<Self>) {
         let name = match ev.items() {
-            [kind, name, ..] if kind == &Value::sym("command") => name.as_str().map(str::to_string),
+            [kind, name, ..] if kind == &Value::sym("command") || kind == &Value::sym("run-alone") => {
+                name.as_str().map(str::to_string)
+            }
             _ => None,
         };
         if !self.link.send(ev) {

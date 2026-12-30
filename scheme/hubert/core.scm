@@ -465,6 +465,9 @@ hidden."
     ((preview)
      (let ((p (hashtable-ref *previews* (cadr ev) #f)))
        (when p (guarded 'preview (lambda () (p (caddr ev)))))))
+    ((run-alone)                      ; hubert --run: a window for one command
+     (run-command-event (cadr ev))
+     (%request '(builtin quit)))
     ((builtin-ran)                    ; a key ran a built-in in Rust
      (guarded 'after-command (lambda () (run-hook 'after-command (cadr ev)))))
     ((hook)                           ; something happened in the editor

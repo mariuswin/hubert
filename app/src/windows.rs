@@ -59,6 +59,9 @@ pub struct Open {
     /// A `hubert --wait` waiting on the socket: told `done` when the window
     /// closes.
     pub waiter: Option<UnixStream>,
+    /// `hubert --run COMMAND`: the window runs COMMAND at once and closes
+    /// when it is done.
+    pub run: Option<String>,
 }
 
 struct Entry {
@@ -132,7 +135,7 @@ pub fn open(how: Open, cx: &mut App) {
         thermal_frame_interval: if bench_mode { None } else { defaults.thermal_frame_interval },
         ..Default::default()
     };
-    let Open { file, bench, waiter, .. } = how;
+    let Open { file, bench, waiter, run, .. } = how;
     let window = cx.open_window(options, move |window, cx| {
         let ws = cx.new(|cx| {
             let mut ws = Workspace::new(d.theme, d.style, d.wrap, d.ui_font, link, settings, window, cx);
@@ -151,6 +154,9 @@ pub fn open(how: Open, cx: &mut App) {
                     ws.close_window_with = Some(path.clone());
                 }
                 ws.open_path(path, None, window, cx);
+            }
+            if let Some(command) = run {
+                ws.run_alone(command, cx);
             }
             ws
         });
@@ -273,13 +279,17 @@ fn socket_path() -> PathBuf {
 
 /// Hands `file` to a Hubert running on this display. True if one took it;
 /// with `wait`, only once its window has closed. The line is
-/// `open<TAB>FLAGS<TAB>PATH`: FLAGS a comma list of `fullscreen` and
-/// `wait`, PATH absolute or empty.
-pub fn hand_over(file: Option<&Path>, fullscreen: bool, wait: bool) -> bool {
+/// `open<TAB>FLAGS<TAB>PATH`: FLAGS a comma list of `fullscreen`, `wait`
+/// and `run=COMMAND`, PATH absolute or empty.
+pub fn hand_over(file: Option<&Path>, fullscreen: bool, wait: bool, run: Option<&str>) -> bool {
     let Ok(mut stream) = UnixStream::connect(socket_path()) else { return false };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let file = file.map(|f| std::path::absolute(f).unwrap_or_else(|_| f.to_path_buf()));
-    let flags: Vec<&str> = [(fullscreen, "fullscreen"), (wait, "wait")].iter().filter(|f| f.0).map(|f| f.1).collect();
+    let mut flags: Vec<String> =
+        [(fullscreen, "fullscreen"), (wait, "wait")].iter().filter(|f| f.0).map(|f| f.1.to_string()).collect();
+    if let Some(c) = run {
+        flags.push(format!("run={c}"));
+    }
     let line =
         format!("open\t{}\t{}\n", flags.join(","), file.as_deref().map(|f| f.to_string_lossy()).unwrap_or_default());
     if stream.write_all(line.as_bytes()).is_err() {
@@ -308,7 +318,8 @@ fn parse_line(line: &str) -> Option<(Open, bool)> {
     let flags: Vec<&str> = fields.next()?.split(',').collect();
     let path = fields.next()?;
     let file = (!path.is_empty()).then(|| PathBuf::from(path));
-    Some((Open { file, fullscreen: flags.contains(&"fullscreen"), ..Default::default() }, flags.contains(&"wait")))
+    let run = flags.iter().find_map(|f| f.strip_prefix("run=")).filter(|c| !c.is_empty()).map(str::to_string);
+    Some((Open { file, fullscreen: flags.contains(&"fullscreen"), run, ..Default::default() }, flags.contains(&"wait")))
 }
 
 /// Listens for other `hubert` commands on this display.
@@ -382,5 +393,8 @@ mod tests {
         assert!(o.file.is_none() && o.fullscreen && wait);
         assert!(parse_line("close\t\t/tmp/a\n").is_none());
         assert!(parse_line("open\t/tmp/a\n").is_none());
+        let (o, _) = parse_line("open\tfullscreen,run=programs\t\n").unwrap();
+        assert_eq!(o.run.as_deref(), Some("programs"));
+        assert!(o.fullscreen);
     }
 }

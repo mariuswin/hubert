@@ -63,12 +63,16 @@ query waits for the UI thread.
 One process has every window on a display. The first `hubert` listens on
 `$XDG_RUNTIME_DIR/hubert-$WAYLAND_DISPLAY.sock`; a later `hubert FILE`
 sends the line `open<TAB>FLAGS<TAB>/abs/path` there (FLAGS: `fullscreen`,
-`wait`), gets `ok` and exits, and the running process opens FILE in a new
+`wait`, `run=COMMAND`), gets `ok` and exits, and the running process opens FILE in a new
 window (as `emacsclient -c` does). With `--wait` it exits only when the
 server writes `done`: when that window closes, or when Ctrl+W closes FILE's
 buffer, which then closes the window too; so `hubert --wait` can be git's
 editor. `--standalone`, the scroll benchmark and a `--wait` with no Hubert
-running start a process of their own. Ctrl+Q (`quit`) closes its own window;
+running start a process of their own. `hubert --run COMMAND` opens a
+window for that command alone: Scheme gets the event `(run-alone COMMAND)`,
+runs it, and when it is done (a picker taken or cancelled) quits the window.
+Schemium's Super+O is `hubert --run programs`, a launcher over the window
+in front. Ctrl+Q (`quit`) closes its own window;
 the process ends with its last window and removes the socket.
 
 A window's title is the buffer's name, then its project (the nearest folder
@@ -449,7 +453,8 @@ a view in Rust.
   during a long copy.
 - Programs are commands (`define-program` in `programs.scm`), so the
   command palette is the launcher and a program takes a key like any
-  command. No `.desktop` parsing: the config names the programs (Schemium
+  command. The `programs` command picks among programs only; it is what
+  Super+O runs in a window of its own (`hubert --run programs`). No `.desktop` parsing: the config names the programs (Schemium
   ships a `programs.scm`, private ones go in the private overlay).
 - One folder picker (Ctrl+Shift+O, zoxide among its sources); the separate
   zoxide jump is gone.

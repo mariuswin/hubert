@@ -69,7 +69,7 @@ Options:
 
 ```
 hubert [FILE] [--font FAMILY] [--font-size PX] [--no-wrap] [--size WxH] [--fullscreen]
-       [--standalone] [--wait] [--bench-scroll [--bench-out FILE] [--bench-frames-scale F]]
+       [--standalone] [--wait] [--run COMMAND] [--bench-scroll [--bench-out FILE] [--bench-frames-scale F]]
 ```
 
 One Hubert process serves every window on a display: when one is already
@@ -79,7 +79,9 @@ running, `hubert FILE` opens FILE in a new window of it and returns at once
 `--standalone` starts a separate process, for example to measure startup.
 `hubert --wait FILE` returns only when that window closes, or when Ctrl+W
 closes FILE: set `EDITOR="hubert --wait"` and git's commit messages open in
-Hubert.
+Hubert. `hubert --run COMMAND` opens a window that runs COMMAND and closes
+when it is done: `hubert --run programs` is a launcher for a window
+manager key.
 
 Unsaved text survives a crash: modified buffers are copied every 5 seconds
 to `~/.local/state/hubert/recover/`, and after a crash the next start says
@@ -370,7 +372,8 @@ current file.
 Programs are commands: `(define-program 'firefox "firefox" "The web
 browser")` in your config makes `firefox`, which Ctrl+Shift+P finds by
 name or description ("browser") and starts on its own, outside Hubert;
-`#:terminal #t` runs it in `(option 'terminal)`. Hubert reads no
+`#:terminal #t` runs it in `(option 'terminal)`. The `programs` command
+picks among programs only. Hubert reads no
 `.desktop` files: the programs are the ones your config names.
 
 File lists come from `fd` and content search from `rg`, which must be on
