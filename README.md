@@ -315,9 +315,9 @@ Alt+S shell ...).
 | Alt+Shift+Up/Down | Duplicate the selected lines (the cursor stays above, goes below) |
 | Ctrl+L | Select the line; again, the next one too |
 | Escape | Drop extra cursors, then the selection |
-| Alt+Left, Alt+Right | Back to where the cursor was before its last jump (more than ten lines: a search, a definition, Ctrl+End), forward again |
+| Alt+Left, Alt+Right | Back to where the cursor was before its last jump, forward again. A jump is a motion over more than ten lines (a search, a definition, Ctrl+End) or into another buffer; the list is the window's, across files |
 | Ctrl+Up/Down (+Shift) | Start of this or the previous paragraph, of the next one |
-| Ctrl+Alt+Right/Left, then a character (+Shift: select) | To the next, previous occurrence of the character on the line, just before it (vim's `f`/`t`); the chord twice seeks the last character again |
+| Ctrl+Alt+Right/Left, then a character (+Shift: select) | To the next, previous occurrence of the character on the line, just before it (vim's `f`/`t`). Keep Ctrl+Alt held and the arrow alone seeks the same character again (Ctrl+Alt+Right `,` Right Right: the third comma); after letting go, the chord twice does |
 | Ctrl+Alt+Up/Down | Add a cursor a row above, below |
 | Ctrl+D, Ctrl+Shift+D | Select the word; add the next occurrence; select every occurrence |
 | Ctrl+Shift+L | Split the selections into one per line (then End: a cursor at every line end) |
@@ -363,7 +363,7 @@ or a regular expression, case-insensitive unless it has a capital) or fzf
 | Alt+B | Open buffers | orderless |
 | Ctrl+Shift+P | Command palette: every command with its docstring and key; words match the name and the first line of the docstring (`jj` finds `vc`). A page's commands appear only on that page, the file browser's only in it | orderless |
 
-Alt+O opens the portal's Open dialog; Alt+J opens the file browser at the
+Alt+O opens the portal's Open dialog; Alt+E opens the file browser at the
 current file.
 
 Programs are commands: `(define-program 'firefox "firefox" "The web

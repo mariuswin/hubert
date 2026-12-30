@@ -89,16 +89,12 @@ actions!(
         MoveParagraphDown,
         SelectParagraphUp,
         SelectParagraphDown,
-        JumpBack,
-        JumpForward,
     ]
 );
 
 /// A cursor motion over more lines than this is a jump, which Alt+Left
 /// returns from.
-const JUMP_LINES: usize = 10;
-/// Jumps remembered per buffer.
-const MAX_JUMPS: usize = 100;
+pub const JUMP_LINES: usize = 10;
 
 /// Inserts text at every cursor, as typing does. Used for keys that were
 /// queued behind a running Scheme command and for Scheme's `insert`.
@@ -142,6 +138,9 @@ pub enum EditorEvent {
     Edited,
     /// The cursor or selection moved.
     Moved,
+    /// The cursor jumped (more than [`JUMP_LINES`] lines) from this
+    /// position, for the window's jump list (Alt+Left).
+    Jumped(usize),
 }
 
 /// One measured frame of the editor element.
@@ -194,11 +193,9 @@ pub struct Editor {
     /// The character of the last seek, which the same keys pressed twice
     /// seek again.
     last_seek: Option<char>,
-    /// Where the cursor was before each jump of more than
-    /// [`JUMP_LINES`] lines (Alt+Left goes back there), and where the jumps
-    /// back came from (Alt+Right).
-    jumps_back: Vec<usize>,
-    jumps_forward: Vec<usize>,
+    /// A seek just landed and Ctrl+Alt are still held: the arrow alone
+    /// seeks the same character again.
+    seek_held: bool,
     /// The cursor after the last command, the start of the next jump.
     jump_from: usize,
     /// Code blocks and multi-line formulas, for a buffer version.
@@ -256,8 +253,7 @@ impl Editor {
             last_head: 0,
             seek: None,
             last_seek: None,
-            jumps_back: Vec::new(),
-            jumps_forward: Vec::new(),
+            seek_held: false,
             jump_from: 0,
             regions: None,
             objects: None,
@@ -441,7 +437,8 @@ impl Editor {
     /// After a command that moved the cursor without editing.
     pub fn moved(&mut self, cx: &mut Context<Self>) {
         self.seek = None;
-        self.note_jump();
+        self.seek_held = false;
+        self.note_jump(cx);
         if self.align_table(false) {
             self.sync_edits();
             cx.emit(EditorEvent::Edited);
@@ -690,37 +687,25 @@ impl Editor {
 
     // ----- motion ----------------------------------------------------------
 
-    /// Records the cursor's last place when it went far (not by rows or
-    /// pages: those are walking, not jumping).
-    fn note_jump(&mut self) {
+    /// Tells the window where the cursor was when it went far (not by
+    /// rows or pages: those are walking, not jumping).
+    fn note_jump(&mut self, cx: &mut Context<Self>) {
         let text = self.buffer.text();
         let head = self.buffer.selection().primary().head.min(text.len_chars());
         let from = self.jump_from.min(text.len_chars());
         if text.char_to_line(head).abs_diff(text.char_to_line(from)) > JUMP_LINES {
-            if self.jumps_back.len() == MAX_JUMPS {
-                self.jumps_back.remove(0);
-            }
-            self.jumps_back.push(from);
-            self.jumps_forward.clear();
+            cx.emit(EditorEvent::Jumped(from));
         }
         self.jump_from = head;
     }
 
-    /// Alt+Left/Right: back to where the cursor was before a jump, or on
-    /// to where it came back from.
-    fn jump(&mut self, back: bool, cx: &mut Context<Self>) {
-        let (from, to) = if back {
-            (&mut self.jumps_back, &mut self.jumps_forward)
-        } else {
-            (&mut self.jumps_forward, &mut self.jumps_back)
-        };
-        let Some(pos) = from.pop() else { return };
-        let head = self.buffer.selection().primary().head;
-        to.push(head);
+    /// Puts the cursor at `pos` without it counting as a jump (the window's
+    /// Alt+Left/Right going back to it).
+    pub fn go_to(&mut self, pos: usize, cx: &mut Context<Self>) {
         let pos = pos.min(self.buffer.text().len_chars());
         self.buffer.set_selection(Selection::point(pos));
-        // Not a new jump: the lists stay as they are.
         self.jump_from = pos;
+        self.autoscroll = true;
         self.moved(cx);
     }
 
@@ -729,12 +714,31 @@ impl Editor {
     /// last one again.
     fn start_seek(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
         match (self.seek, self.last_seek) {
-            (Some(pending), Some(c)) if pending == (forward, extend) => {
-                self.buffer.seek_char(c, forward, extend);
-                self.moved(cx);
+            (Some(pending), Some(c)) if pending == (forward, extend) || self.seek_held => {
+                self.seek_char(c, forward, extend, cx);
             }
+            (None, Some(c)) if self.seek_held => self.seek_char(c, forward, extend, cx),
             _ => self.seek = Some((forward, extend)),
         }
+    }
+
+    fn seek_char(&mut self, c: char, forward: bool, extend: bool, cx: &mut Context<Self>) {
+        self.last_seek = Some(c);
+        self.buffer.seek_char(c, forward, extend);
+        self.moved(cx);
+        self.seek_held = true;
+    }
+
+    /// Whether a seek waits for its character.
+    pub fn seek_pending(&self) -> bool {
+        self.seek.is_some()
+    }
+
+    /// The character for a pending seek, typed with Ctrl+Alt still held
+    /// (the keymap would take it otherwise).
+    pub fn seek_with(&mut self, c: char, cx: &mut Context<Self>) -> bool {
+        let mut buf = [0u8; 4];
+        self.take_seek(c.encode_utf8(&mut buf), cx)
     }
 
     /// Takes typed `text` as the character a pending seek waits for.
@@ -745,9 +749,7 @@ impl Editor {
             self.seek = None;
             return false;
         };
-        self.last_seek = Some(c);
-        self.buffer.seek_char(c, forward, extend);
-        self.moved(cx);
+        self.seek_char(c, forward, extend, cx);
         true
     }
 
@@ -1283,8 +1285,11 @@ impl Render for Editor {
             .on_action(cx.listener(Self::duplicate_lines_down))
             .on_action(cx.listener(Self::select_line))
             .on_action(cx.listener(Self::collapse_selection))
-            .on_action(cx.listener(|e: &mut Editor, _: &JumpBack, _, cx| e.jump(true, cx)))
-            .on_action(cx.listener(|e: &mut Editor, _: &JumpForward, _, cx| e.jump(false, cx)))
+            .on_modifiers_changed(cx.listener(|e: &mut Editor, ev: &gpui::ModifiersChangedEvent, _, _| {
+                if !(ev.modifiers.control && ev.modifiers.alt) {
+                    e.seek_held = false;
+                }
+            }))
             .on_action(cx.listener(|e: &mut Editor, _: &AddCursorAbove, w, cx| {
                 let r = e.row();
                 e.add_cursor_by(-r, w, cx)

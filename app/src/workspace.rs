@@ -19,13 +19,13 @@ use std::sync::Arc;
 use futures::StreamExt;
 use gpui::{
     AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, Keystroke, KeystrokeEvent, PathPromptOptions,
-    PromptLevel, SharedString, Subscription, Window, actions, div, prelude::*, px,
+    PromptLevel, SharedString, Subscription, WeakEntity, Window, actions, div, prelude::*, px,
 };
 use hubert_core::fill::Syntax;
 use hubert_core::io::LoadedText;
 use hubert_core::{Buffer, Selection, io};
 use hubert_guile::Value;
-use hubert_render::editor::{Editor, EditorStyle, InsertText};
+use hubert_render::editor::{Editor, EditorEvent, EditorStyle, InsertText};
 use hubert_render::gpui_shaper::hsla;
 use hubert_render::markup::{Action as MarkupAction, Rule, Rules};
 use hubert_render::objects::ObjectStore;
@@ -43,7 +43,16 @@ use crate::search::matcher::{Mode, Scheme};
 use crate::search::sources::{self, Kind, RecentFiles};
 use crate::status::StatusLine;
 
-actions!(hubert, [OpenDialog, Save, SaveAs, Quit, CloseBuffer, ToggleWrap]);
+actions!(hubert, [OpenDialog, Save, SaveAs, Quit, CloseBuffer, ToggleWrap, JumpBack, JumpForward]);
+
+/// A place in the jump list: a buffer and a cursor position in it.
+struct Jump {
+    editor: WeakEntity<Editor>,
+    pos: usize,
+}
+
+/// Places remembered for Alt+Left.
+const MAX_JUMPS: usize = 100;
 
 pub enum Item {
     Text(Entity<Editor>),
@@ -206,6 +215,13 @@ const MESSAGE_TIME: std::time::Duration = std::time::Duration::from_secs(4);
 pub struct Workspace {
     items: Vec<Item>,
     active: usize,
+    /// Where the cursor was before each jump, in this or another buffer
+    /// (Alt+Left goes back), and where the jumps back came from (Alt+Right).
+    jumps_back: Vec<Jump>,
+    jumps_forward: Vec<Jump>,
+    /// The text buffer last shown and its cursor: the place a switch to
+    /// another buffer jumps from.
+    seen: Option<Jump>,
     picker: Option<OpenPicker>,
     recent: RecentFiles,
     status_line: StatusLine,
@@ -275,6 +291,9 @@ impl Workspace {
         let mut ws = Self {
             items: Vec::new(),
             active: 0,
+            jumps_back: Vec::new(),
+            jumps_forward: Vec::new(),
+            seen: None,
             picker: None,
             recent: RecentFiles::load(),
             status_line: StatusLine::default(),
@@ -429,7 +448,62 @@ impl Workspace {
             e.set_objects(objects, cx);
         });
         self._subs.push(cx.observe(&e, |_, _, cx| cx.notify()));
+        self._subs.push(cx.subscribe(&e, |ws, e, ev: &EditorEvent, _| {
+            if let EditorEvent::Jumped(pos) = ev {
+                ws.push_jump(Jump { editor: e.downgrade(), pos: *pos });
+            }
+        }));
         e
+    }
+
+    fn push_jump(&mut self, jump: Jump) {
+        if self.jumps_back.len() == MAX_JUMPS {
+            self.jumps_back.remove(0);
+        }
+        self.jumps_back.push(jump);
+        self.jumps_forward.clear();
+    }
+
+    /// After every change: a switch to another text buffer is a jump from
+    /// the one shown before. Not while a picker is open (its previews
+    /// switch buffers as you go).
+    fn note_place(&mut self, cx: &App) {
+        if self.picker.is_some() {
+            return;
+        }
+        let Some(e) = self.active_editor() else { return };
+        let now = Jump { editor: e.downgrade(), pos: e.read(cx).buffer.selection().primary().head };
+        if let Some(seen) = self.seen.take()
+            && seen.editor != now.editor
+            && seen.editor.upgrade().is_some()
+        {
+            self.push_jump(seen);
+        }
+        self.seen = Some(now);
+    }
+
+    /// Alt+Left/Right: back to the place before the last jump, in whatever
+    /// buffer it is; forward again to where that came from. Places in
+    /// closed buffers are skipped.
+    fn jump(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self
+            .active_editor()
+            .map(|e| Jump { editor: e.downgrade(), pos: e.read(cx).buffer.selection().primary().head });
+        loop {
+            let popped = if back { self.jumps_back.pop() } else { self.jumps_forward.pop() };
+            let Some(jump) = popped else { return };
+            let Some(editor) = jump.editor.upgrade() else { continue };
+            let Some(i) = self.items.iter().position(|it| matches!(it, Item::Text(e) if *e == editor)) else {
+                continue;
+            };
+            if let Some(here) = here {
+                if back { self.jumps_forward.push(here) } else { self.jumps_back.push(here) }
+            }
+            self.activate(i, window, cx);
+            editor.update(cx, |e, cx| e.go_to(jump.pos, cx));
+            self.seen = Some(Jump { editor: editor.downgrade(), pos: jump.pos });
+            return;
+        }
     }
 
     /// The active text editor, if the active item is one.
@@ -920,6 +994,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.seek_key(ks, focus, cx) {
+            return true;
+        }
         let keymaps = self.link.keymaps();
         let names = keys::names(ks, if keymaps.layout_positions { None } else { physical });
         if crate::debug() {
@@ -977,6 +1054,28 @@ impl Workspace {
             return true;
         }
         false
+    }
+
+    /// A seek waiting for its character takes the next character key even
+    /// with Ctrl or Alt held, so Ctrl+Alt can stay down through a seek and
+    /// its repeats (Ctrl+Alt+Right, `,`, Right, Right ...).
+    fn seek_key(&mut self, ks: &Keystroke, focus: Focus, cx: &mut Context<Self>) -> bool {
+        let m = &ks.modifiers;
+        if focus != Focus::Text || !(m.control || m.alt) {
+            return false;
+        }
+        let Some(Item::Text(e)) = self.items.get(self.active) else { return false };
+        if !e.read(cx).seek_pending() {
+            return false;
+        }
+        let mut chars = ks.key.chars();
+        let c = match (chars.next(), chars.next()) {
+            (Some(c), None) if m.shift => c.to_uppercase().next().unwrap_or(c),
+            (Some(c), None) => c,
+            _ => return false,
+        };
+        let c = ks.key_char.as_ref().and_then(|t| t.chars().next()).filter(|_| !m.control).unwrap_or(c);
+        e.update(cx, |e, cx| e.seek_with(c, cx))
     }
 
     fn run_binding(&mut self, b: Binding, window: &mut Window, cx: &mut Context<Self>) {
@@ -2592,6 +2691,7 @@ impl Render for Workspace {
             self.title = title;
         }
         self.tell_current(cx);
+        self.note_place(cx);
         let ui = self.theme.ui;
         let picker = self.picker.as_ref().map(|p| p.picker.clone());
         let is_floating = picker.as_ref().is_some_and(|p| p.read(cx).floating());
@@ -2609,6 +2709,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(Self::close_buffer))
             .on_action(cx.listener(Self::toggle_wrap))
+            .on_action(cx.listener(|ws, _: &JumpBack, w, cx| ws.jump(true, w, cx)))
+            .on_action(cx.listener(|ws, _: &JumpForward, w, cx| ws.jump(false, w, cx)))
             .size_full()
             .relative()
             .flex()
