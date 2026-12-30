@@ -551,7 +551,8 @@ talks in lines; its output reaches Scheme through the `process-output` and
 `process-exit` hooks. `output-buffer` and `output-append` keep a buffer
 without a file that grows as text streams in, read-only or with room to
 type below (the text above is protected; output goes in above what you
-type). `editor-context` gives the file, cursor, selection and open buffers.
+type). `output-type` names the file it reads as ("page.md"): highlighted,
+its markup rendered. `editor-context` gives the file, cursor, selection and open buffers.
 A process runs in its own process group, and `process-stop` kills the
 group, so a shell's commands end with it instead of holding its output
 open. These are the pieces for the agent below and for the shell page.
@@ -743,6 +744,9 @@ its own repository; what is described here is the editor side.
   step, marked (face `proposal`, the old text struck through below) until
   you answer. You may change it first. Accepting drops the marks, so one
   undo takes the change back; rejecting puts the old text back.
+  In a rendered table the old rows stand below the new ones, in the
+  table's columns (only the cells the change touches); the table is not
+  aligned in the text while a proposal in it waits.
   `accept-proposal`, `reject-proposal`, `next-proposal`; the
   `proposal-answered` hook tells the agent what you did.
 - The agent's cursor shows where it reads or writes, in its own colour

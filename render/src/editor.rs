@@ -191,6 +191,9 @@ pub struct Editor {
     pub measure: Option<usize>,
     /// Hard wrap while typing: (fill column in characters, markup).
     pub auto_fill: Option<(usize, Syntax)>,
+    /// For a buffer without a file: a file name whose language and markup
+    /// it is shown with ("page.md"). See [`Editor::set_page_type`].
+    page_type: Option<std::path::PathBuf>,
     /// Rendered markup: the rules and the syntax they are for.
     pub markup: Option<(Arc<Rules>, Syntax)>,
     /// The first line of the table the cursor is in (see
@@ -264,6 +267,7 @@ impl Editor {
             highlighting: true,
             measure: None,
             auto_fill: None,
+            page_type: None,
             markup: None,
             table_at: None,
             undoing: false,
@@ -330,7 +334,21 @@ impl Editor {
         cx.notify();
     }
 
-    /// Switches the colour scheme (face ids stay the same).
+    /// The file name that says what the text is: the buffer's path, else
+    /// the page type.
+    pub fn type_path(&self) -> Option<&std::path::Path> {
+        self.buffer.path().or(self.page_type.as_deref())
+    }
+
+    /// Highlights a buffer without a file as if it were called `name`.
+    pub fn set_page_type(&mut self, name: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if self.page_type != name {
+            self.page_type = name;
+            self.start_syntax(cx);
+            cx.notify();
+        }
+    }
+
     /// Shows rendered markup with `rules` (None: the plain source).
     pub fn set_markup(&mut self, markup: Option<(Arc<Rules>, Syntax)>, cx: &mut Context<Self>) {
         self.markup = markup;
@@ -352,18 +370,22 @@ impl Editor {
         }));
     }
 
+    /// Switches the colour scheme (face ids stay the same).
     pub fn set_theme(&mut self, theme: Arc<Theme>, cx: &mut Context<Self>) {
         self.theme = theme;
         cx.notify();
     }
 
-    /// Call after replacing the text through [`Buffer::replace_all`] or
-    /// changing styles directly: re-syncs layout state.
+    /// Call after replacing the text through [`Buffer::replace_all`],
+    /// adding to it with [`Buffer::append_generated`] or changing styles
+    /// directly: re-syncs layout state.
     pub fn text_replaced(&mut self, cx: &mut Context<Self>) {
-        let edits = self.buffer.drain_line_edits();
-        self.buffer.drain_changes();
-        self.view.apply_edits(self.buffer.text(), &edits);
-        self.marked = None;
+        if !self.sync_edits()
+            && let Some(w) = &self.syntax
+        {
+            // Replaced as a whole: parse it anew.
+            w.open(self.buffer.version(), self.buffer.text().clone(), self.type_path().map(Into::into));
+        }
         self.autoscroll = true;
         cx.notify();
     }
@@ -390,7 +412,7 @@ impl Editor {
         let worker = SyntaxWorker::spawn(self.theme.scopes.clone(), move |e| {
             let _ = tx.unbounded_send(e);
         });
-        worker.open(self.buffer.version(), self.buffer.text().clone(), self.buffer.path().map(Into::into));
+        worker.open(self.buffer.version(), self.buffer.text().clone(), self.type_path().map(Into::into));
         self.syntax = Some(worker);
         self._syntax_task = Some(cx.spawn(async move |this, cx| {
             while let Some(ev) = rx.next().await {
@@ -477,10 +499,13 @@ impl Editor {
         cx.emit(EditorEvent::Edited);
     }
 
-    fn sync_edits(&mut self) {
+    /// Hands the buffer's edits to the view and the syntax worker; whether
+    /// there were any.
+    fn sync_edits(&mut self) -> bool {
         let edits = self.buffer.drain_line_edits();
         self.view.apply_edits(self.buffer.text(), &edits);
         let changes = self.buffer.drain_changes();
+        let any = !changes.is_empty();
         if let Some(w) = &self.syntax {
             let n = changes.len() as u64;
             let v = self.buffer.version();
@@ -489,6 +514,7 @@ impl Editor {
             }
         }
         self.marked = None;
+        any
     }
 
     /// After a command that edited the text.
@@ -577,6 +603,11 @@ impl Editor {
         }
         let from = text.line_to_char(first);
         let to = from + lines.iter().map(|l| l.chars().count()).sum::<usize>() + (last - first);
+        // A proposal waiting for an answer stays as it was proposed (and
+        // where it is): the table aligns after the answer.
+        if self.buffer.proposals().iter().any(|p| p.start <= to && from <= p.end) {
+            return false;
+        }
         let col = head - text.line_to_char(n);
         let (cell, offset) = hubert_core::table::cursor_in_cell(&lines[n - first], col, syntax);
         let new_col = hubert_core::table::cell_column(&aligned[n - first], cell, offset, syntax);

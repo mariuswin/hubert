@@ -565,6 +565,12 @@ vectors) to the JSON process ID."
 end moves along."
   (%request (list 'output-append name text)))
 
+(define (output-type name file-name)
+  "Show output buffer NAME as a file called FILE-NAME (\"page.md\") would
+be: its language highlighted, its markup rendered if the render-markup
+option has that extension. #f: plain text."
+  (%request (list 'output-type name file-name)))
+
 (define (output-clear name)
   "Empty output buffer NAME (created if needed); it is read-only again."
   (%request (list 'output-clear name)))

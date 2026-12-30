@@ -1354,6 +1354,20 @@ impl Workspace {
                             }
                         }
                     }
+                    "output-type" => {
+                        // (output-type name file-name): highlighted, and
+                        // its markup rendered, as in a file of that name.
+                        if let Some(name) = str_arg(1) {
+                            let file = str_arg(2).map(PathBuf::from);
+                            let i = self.output_buffer(&name, cx);
+                            if let Some(Item::Text(e)) = self.items.get(i) {
+                                let e = e.clone();
+                                e.update(cx, |e, cx| e.set_page_type(file, cx));
+                                let markup = self.markup_for(&e, cx);
+                                e.update(cx, |e, cx| e.set_markup(markup, cx));
+                            }
+                        }
+                    }
                     "output-clear" => {
                         // Empty again and read-only, as when it was made.
                         if let Some(name) = str_arg(1) {
@@ -1702,7 +1716,7 @@ impl Workspace {
     /// The markup rules for editor `e`'s file, if rendered markup is on
     /// for its extension.
     fn markup_for(&self, e: &Entity<Editor>, cx: &App) -> Option<(Arc<Rules>, Syntax)> {
-        let path = e.read(cx).buffer.path().map(Path::to_path_buf);
+        let path = e.read(cx).type_path().map(Path::to_path_buf);
         let ext = path.as_deref()?.extension()?.to_str()?.to_ascii_lowercase();
         if !self.render_markup.contains(&ext) {
             return None;

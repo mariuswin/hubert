@@ -297,10 +297,13 @@ impl Buffer {
         let at = self.protected.unwrap_or(self.text.len_chars());
         let line = self.text.char_to_line(at);
         let len = s.chars().count();
+        let old = self.text.clone();
+        let tx = Transaction::change(&old, std::iter::once((at, at, Some(s.into()))));
         self.text.insert(at, s);
+        self.styles.map(tx.changes());
         self.history = History::default();
         self.saved_revision = Some(0);
-        self.changes.clear();
+        self.changes.push((old, tx.changes().clone()));
         self.version += 1;
         self.line_edits.push(LineEdit { start: line, old_count: 1, new_count: 1 + count_line_breaks(s) });
         let shift = |p: usize| if p >= at { p + len } else { p };
@@ -869,8 +872,15 @@ mod tests {
         assert_eq!(b.text().to_string(), "Q1\nA1\nmy question");
         // Output goes in above the typed text; the cursor there moves along.
         b.move_doc_end(false);
+        b.drain_changes();
         b.append_generated("more\n");
         assert_eq!(b.text().to_string(), "Q1\nA1\nmore\nmy question");
+        // The syntax worker hears of it as of any edit.
+        let changes = b.drain_changes();
+        assert_eq!(changes.len(), 1);
+        let (mut old, cs) = changes.into_iter().next().unwrap();
+        assert!(cs.apply(&mut old));
+        assert_eq!(&old, b.text());
         assert_eq!(heads(&b), vec![b.text().len_chars()]);
         assert_eq!(b.protected(), Some(11));
         // Taking the input protects it.
