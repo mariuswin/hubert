@@ -10,6 +10,11 @@
   <sub>An Org file in the paper flavour. The formulas (Typst and LaTeX), the table and the pictures are rendered in the text you edit.</sub>
 </p>
 
+<p align="center">
+  <a href="docs/media/paper-org-edit.mp4"><img src="docs/media/paper-org-edit.gif" alt="Screen recording: the cursor moves through an Org file; the formula, picture link and table header it stands on turn into their source, and back into typeset form when it leaves" width="680"></a><br>
+  <sub>The file is plain Org with Typst and LaTeX formulas. Where the cursor stands you see and edit the source; when it leaves, the line is typeset again. <a href="docs/media/paper-org-edit.mp4">Full video (MP4)</a></sub>
+</p>
+
 SHORT: Extremely zen text editor, with paper like user interface and super immersive and natural cooperation with your AI. Infinitely configurable like emacs but delivered with a sane, polished and opinionated standard configuration.
 
 Can be used in conjunction with Gliver in Guix for a fully configured Guile Scheme system: [Schemium](https://schemium.dev).
