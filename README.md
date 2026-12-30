@@ -200,13 +200,15 @@ The main procedures (docstrings in the sources):
 | `(add-agent-path-guard! proc)`, `(agent-blocked-path? path)` | Keep paths from the agent (as `~/pass` always is) |
 | `(process-start id program arg ...)`, `(process-send id text)`, `(process-stop id)` | A child process that talks in lines: its output runs the `process-output` hook, its end `process-exit` |
 | `(process-start-json id program arg ...)`, `(process-send-json id data)`, `(window-id)` | A JSON-RPC child (a language server): messages arrive as data, objects as alists, arrays as vectors |
+| `(with-environment path proc)`, `(environment-command vars argv)`, `(known-environment path)` | The variables of a project's environment, once they are known (`'()`: none), and a command run with them |
+| `(later window thunk)` | Run something soon, as an event of that window |
 | `(output-buffer name [show])`, `(output-append name text)`, `(output-clear name)`, `(output-type name file-name)`, `(output-input name)`, `(output-take-input name)`, `(output-edit name)`, `(output-text name)`, `(edit-page! name apply)`, `(editor-context)`, `(cursor-lines)` | Buffers that Scheme writes to, read-only or with room to type below (the text above is protected, output goes in above what you type), shown plain or as a file of a name would be (`"page.md"`: highlighted, its markup rendered); the file, cursor and selection you are looking at; the text of every line a cursor or selection is on; a page edited as text, `apply` getting the old and the new lines on Ctrl+S (Escape puts it back) |
 | `(propose path old new)`, `(answer-proposal accept?)`, `(proposal-here?)`, `(set-agent-cursor! path [pos])` | Proposed edits: in the text and the undo history at once, as one step, marked (face `proposal`, the old text below in `proposal.old`, in a rendered table as rows in its columns) until you answer; accepting drops the marks, so one undo takes the change back; rejecting puts the old text back. Commands `accept-proposal`, `reject-proposal`, `next-proposal`. The agent's cursor shows where it reads or writes, in its own colour (`agent-cursor`) |
 | `(dired-state)`, `(dired-entries)`, `(dired-do op arg ...)` | The file browser's state and view (see `files.scm`) |
 | `(define-option name default "doc" [choices])`, `(option 'name)`, `(set-option! 'name value)` | Options (Ctrl+Shift+P `set-option` changes them too) |
 | `(define-theme ...)`, `(define-palette-theme ...)`, `(apply-theme 'name)` | Colour schemes (`themes.scm`) |
 | `(set-status-line! context left right [separator])`, `(define-status-segment (name) body ...)` | The status line |
-| `(add-hook! 'after-command proc)`, `'option-changed`, `'dired-visit`, `'process-output`, `'process-exit`, `'proposal-answered`, `'repl-input`, `'tick` (every 10 s) | Hooks |
+| `(add-hook! 'after-command proc)`, `'option-changed`, `'dired-visit`, `'process-output`, `'process-exit`, `'proposal-answered`, `'repl-input`, `'environment-changed`, `'tick` (every 10 s) | Hooks |
 | `(run-command 'name)`, `(all-commands)`, `(keys-for-command 'name)` | The registry |
 
 **Flavours.** `(set-option! 'flavour 'paper)`, first thing in `init.scm`,
@@ -418,7 +420,9 @@ with everything it started (with a selection, Ctrl+C copies);
 **Ctrl+R** picks an earlier command. Output arrives in whole lines, and
 programs see no terminal (no colours, no full-screen programs: those run
 in a terminal). The page is an output buffer and a buffer keymap,
-`scheme/hubert/shell.scm`, a hundred lines.
+`scheme/hubert/shell.scm`, a hundred lines. Commands have the tools of the
+project whose folder the page is in
+([Project environments](#project-environments)).
 
 ### REPL
 
@@ -463,11 +467,51 @@ commands and what its files suggest (`cargo test`, `make`, `nix build`,
 `*compile*` page and ends with `[done in 3.2 s]` or `[exit N …]`. **Enter**
 on a line that names `file:line` or `file:line:col` opens it there;
 **F8** and **Shift+F8** go to the next and previous one from anywhere.
-On the page, **G** runs the command again and **Ctrl+C** stops it.
+On the page, **G** runs the command again and **Ctrl+C** stops it. The
+command has the project's tools
+([Project environments](#project-environments)).
+
+### Project environments
+
+A project can say which programs it needs, in a file `guix shell` or `nix
+develop` reads. Hubert takes the nearest one, from your file's folder
+upwards, and gives language servers, `compile` and the shell page these
+programs: open the project and its compiler and language server are there.
+
+| File | Loaded with |
+|---|---|
+| `manifest.scm` | `guix shell -m manifest.scm` |
+| `guix.scm` | `guix shell -D -f guix.scm` |
+| `flake.nix` | `nix develop` |
+
+A file counts only when its program (`guix`, `nix`) is installed; if a
+folder has several, the first in the table wins. `(option 'project-environments)` is
+the table: take a row out, or set it to `'()` to turn this off.
+
+**Hubert asks first.** These files are programs that come with the
+project. Nothing of one runs until you say **Use them**, once per project;
+the question comes with the first source file, compile or shell command
+that needs an answer. Enter only shows you the file. When the file (or
+`flake.lock`) changes, Hubert asks again before it loads the new version,
+within ten seconds and without a restart. It looks at these files only, not
+at others they load. **Never here** is remembered too; **Not now** holds
+until Hubert ends. The answers are in
+`~/.local/state/hubert/environments.scm`. The agent cannot give this
+permission.
+
+Loading runs in the background and can take minutes the first time; the
+status line says so and `*environment*` shows the output. Meanwhile
+compile and the shell page wait (Ctrl+C gives up) and the language server
+starts when it is done. If it fails, you see the error and everything goes
+on with Hubert's own `PATH`. The `project-environment` command loads it again.
+
+Not covered: a Guix project with a `.fhs` file (see Schemium's `dev`). It
+needs a container, so put `dev` before its commands yourself.
 
 ### Language servers
 
-Opening a file starts its language server when the program is on `PATH`
+Opening a file starts its language server when the program is on `PATH`,
+the project's own ([Project environments](#project-environments)) or yours
 (`(option 'language-servers)`: rust-analyzer, pyright, gopls, nil,
 clangd, typescript-language-server, guile-lsp-server), one per project
 and language. **Alt+P** (`problems`) shows what it reports on the

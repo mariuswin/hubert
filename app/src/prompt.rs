@@ -83,7 +83,7 @@ impl Render for KeyboardPrompt {
             div()
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(Self::key_down))
-                .w(px(360.))
+                .w(px(480.))
                 .p_4()
                 .gap_2()
                 .flex()
@@ -95,7 +95,7 @@ impl Render for KeyboardPrompt {
                 .shadow_lg()
                 .child(div().text_color(hsla(ui.panel_text)).child(self.message.clone()))
                 .children(self.detail.clone().map(|d| div().text_sm().text_color(hsla(ui.title)).child(d)))
-                .child(div().flex().flex_row().justify_end().gap_2().mt_2().children(buttons))
+                .child(div().flex().flex_row().flex_wrap().justify_end().gap_2().mt_2().children(buttons))
                 .child(
                     div().text_xs().text_color(hsla(ui.dimmed)).child("Enter: choose   Tab/arrows: move   Esc: cancel"),
                 ),

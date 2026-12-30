@@ -234,7 +234,7 @@ fn route(mut requests: UnboundedReceiver<Request>, cx: &mut App) {
 
 fn deliver(req: Request, cx: &mut App) {
     if let Request::Do(_, v) = &req
-        && repl_request(v)
+        && (repl_request(v) || hook_request(v, cx))
     {
         return;
     }
@@ -272,6 +272,21 @@ fn deliver(req: Request, cx: &mut App) {
             }
         }
     }
+}
+
+/// `(run-hook WINDOW NAME ARG ...)`: sends the hook back to Scheme as an
+/// event of that window, if it is open. False for any other request.
+fn hook_request(v: &Value, cx: &App) -> bool {
+    let [kind, id, name, args @ ..] = v.items() else { return false };
+    if kind != &Value::sym("run-hook") {
+        return false;
+    }
+    if let (Some(id), Some(name)) = (id.as_int(), name.as_str())
+        && let Some((_, ws)) = workspace(id as WindowId, cx)
+    {
+        ws.read(cx).hook(name, args.to_vec());
+    }
+    true
 }
 
 // ----- the socket ------------------------------------------------------------------

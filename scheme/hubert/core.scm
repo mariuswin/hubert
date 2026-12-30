@@ -319,7 +319,8 @@ text stack."
 name), option-changed (name, value), dired-visit (the folder shown),
 process-output (process id, a line it wrote), process-exit (process id,
 exit code or #f), proposal-answered (a note for the agent),
-repl-input (a connection, what `hubert --repl` sent),
+repl-input (a connection, what `hubert --repl` sent), environment-changed
+(the file that describes a project's tools, now loaded),
 current-changed (the path or buffer name you now look at), tick (every ten seconds; status segments are refreshed
 after it)."
   (hashtable-update! *hooks* hook (lambda (l) (append l (list proc))) '()))
@@ -329,6 +330,23 @@ after it)."
 
 (define (run-hook hook . args)
   (for-each (lambda (p) (apply p args)) (hashtable-ref *hooks* hook '())))
+
+;; Work for another event: what waits for something that ends elsewhere goes
+;; on in its own window, and an error in it is its own.
+(define *later* (make-eqv-hashtable))   ; id -> thunk
+
+(define (later window thunk)
+  "Run THUNK soon, as an event of WINDOW (a number, see window-id); never
+if that window is closed."
+  (let ((id (next-id!)))
+    (hashtable-set! *later* id thunk)
+    (%request (list 'run-hook window 'later id))))
+
+(add-hook! 'later
+  (lambda (id)
+    (let ((thunk (hashtable-ref *later* id #f)))
+      (hashtable-delete! *later* id)
+      (when thunk (thunk)))))
 
 ;;; ----- the status line ----------------------------------------------------
 

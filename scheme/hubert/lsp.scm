@@ -3,7 +3,8 @@
 ;;; *problems* page, whose file:line:col lines F8 walks like *compile*'s;
 ;;; go to definition is open-file, hover is a message. One server per
 ;;; project, language and window, started when you look at one of its
-;;; files and its program is on PATH.
+;;; files and its program is on PATH, the project's own (environment.scm)
+;;; or Hubert's.
 ;;;
 ;;; Documents are sent whole: when opened, before each request if
 ;;; modified, and when saved, so diagnostics follow your saves.
@@ -22,7 +23,7 @@
   "File extension, LSP language id, then the server's command.")
 
 (define-record-type server
-  (fields key process root language (mutable ready?) (mutable queue)
+  (fields key process root language path (mutable ready?) (mutable queue)
           (mutable next-id) pending documents))
 
 (define *servers* (make-hash-table))    ; (window root command) -> server
@@ -57,13 +58,6 @@
   (let ((dot (string-rindex path #\.)) (slash (or (string-rindex path #\/) -1)))
     (and dot (> dot slash) (substring path (+ dot 1)))))
 
-(define (on-path? program)
-  (or (and (string-prefix? "/" program) (file-exists? program))
-      (let loop ((dirs (parse-path (or (getenv "PATH") ""))))
-        (and (pair? dirs)
-             (or (file-exists? (string-append (car dirs) "/" program))
-                 (loop (cdr dirs)))))))
-
 (define (json-ref obj . keys)
   ;; The value at KEYS in OBJ (an alist from JSON), or #f.
   (let loop ((o obj) (ks keys))
@@ -75,25 +69,27 @@
 
 ;;; ----- servers ------------------------------------------------------------
 
-(define (server-for path)
-  ;; The server for PATH, started if needed; #f when there is none.
+(define (server-for path vars)
+  ;; The server for PATH, started if needed with the variables VARS; #f
+  ;; when there is none.
   (let* ((ext (extension path))
          (entry (and ext (assoc ext (option 'language-servers)))))
-    (and entry (on-path? (caddr entry))
+    (and entry
          (let* ((repo (repository-of (path-parent path)))
                 (root (if repo (car repo) (path-parent path)))
                 (command (cddr entry))
                 (key (list (window-id) root command)))
            (or (hash-ref *servers* key)
-               (start-server! key root (cadr entry) command))))))
+               (and (on-path? (car command) (environment-path vars))
+                    (start-server! key root (cadr entry) command path vars)))))))
 
-(define (start-server! key root language command)
+(define (start-server! key root language command path vars)
   (let* ((process next-server-process)
-         (s (make-server key process root language #f '() 1 (make-hash-table) (make-hash-table))))
+         (s (make-server key process root language path #f '() 1 (make-hash-table) (make-hash-table))))
     (set! next-server-process (+ next-server-process 1))
     (hash-set! *servers* key s)
     (hash-set! *server-of-process* process s)
-    (apply process-start-json process command)
+    (apply process-start-json process (environment-command vars command))
     (server-request! s "initialize"
                      `((processId . ,(getpid))
                        (rootUri . ,(path->uri root))
@@ -145,12 +141,43 @@
                         `((textDocument (uri . ,uri) (version . ,(+ version 1)))
                           (contentChanges . #(((text . ,(document-text path))))))))))
 
-(add-hook! 'current-changed
-  (lambda (path)
-    (when (and (string-prefix? "/" path) (file-exists? path) (not (file-is-directory? path)))
-      (let ((s (server-for path)))
-        (when (and s (zero? (hash-ref (server-documents s) path 0)))
-          (sync-document! s path))))))
+(define (serve-file path)
+  ;; Have the server of PATH, if it has one, know the file; it starts once
+  ;; the project's environment is known.
+  (when (and (string-prefix? "/" path) (server-key-for path)
+             (file-exists? path) (not (file-is-directory? path)))
+    (with-environment path
+      (lambda (vars)
+        (let ((s (server-for path vars)))
+          (when (and s (zero? (hash-ref (server-documents s) path 0)))
+            (sync-document! s path)))))))
+
+(add-hook! 'current-changed serve-file)
+
+(add-hook! 'environment-changed
+  ;; The servers of a project whose tools are others now start again, each
+  ;; in its window.
+  (lambda (file)
+    (define (affected window)
+      (filter (lambda (s)
+                (and (or (not window) (eqv? window (car (server-key s))))
+                     (let ((e (environment-for (server-path s))))
+                       (and e (string=? file (environment-file e))))))
+              (hash-map->list (lambda (key s) s) *servers*)))
+    (for-each
+     (lambda (window)
+       (later window
+         (lambda ()
+           (for-each (lambda (s)
+                       ;; Forgotten first: its end is no news, and must not
+                       ;; take the new server's place in the table.
+                       (hash-remove! *server-of-process* (server-process s))
+                       (hash-remove! *servers* (server-key s))
+                       (process-stop (server-process s)))
+                     (affected window))
+           (let ((path (current-file)))
+             (when path (serve-file path))))))
+     (delete-duplicates (map (lambda (s) (car (server-key s))) (affected #f))))))
 
 (add-hook! 'after-command
   (lambda (name)
@@ -264,9 +291,14 @@ page; Enter goes there, F8 and Shift+F8 walk them."
 (define (at-cursor method on-result)
   ;; Ask the server of this file METHOD at the cursor.
   (let* ((path (current-file))
-         (s (and path (server-for path)))
+         (vars (and path (known-environment path)))
+         (s (and path (or (hash-ref *servers* (server-key-for path))
+                          (and vars (server-for path vars)))))
          (c (assq 'cursor (editor-context))))
-    (cond ((not s) (message "No language server for this file (see the language-servers option)"))
+    (cond ((and path (not s) (not vars) (server-key-for path))
+           (serve-file path)
+           (message "The project's tools are not loaded yet"))
+          ((not s) (message "No language server for this file (see the language-servers option)"))
           (else
            (when (or (zero? (hash-ref (server-documents s) path 0))
                      (let ((m (assq 'modified (editor-context)))) (and m (cadr m))))

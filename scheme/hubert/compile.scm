@@ -12,6 +12,7 @@
 (define compile-count 0)
 (define compile-at -1)                  ; the line F8 went to last
 (define compile-running? #f)
+(define compile-waiting #f)             ; a fresh pair until the environment is there
 (define compile-history (make-hash-table)) ; root -> commands, newest first
 
 (define (compile-guesses root)
@@ -60,8 +61,19 @@
   (output-clear compile-buffer)
   (output-append compile-buffer (string-append (abbreviate root) " $ " command "\n"))
   (output-buffer compile-buffer #t)
-  (process-start compile-process "sh" "-c"
-                 (string-append "cd " (shell-quote root) " && exec 2>&1 </dev/null && " command)))
+  (let ((token (list #t)))
+    (set! compile-waiting token)
+    (with-environment root
+      (lambda (vars)
+        (when (eq? token compile-waiting)
+          (set! compile-waiting #f)
+          (set! compile-started (now-ms))
+          (apply process-start compile-process
+                 (environment-command
+                  vars (list "sh" "-c" (string-append "cd " (shell-quote root)
+                                                      " && exec 2>&1 </dev/null && " command)))))))
+    (when compile-waiting
+      (output-append compile-buffer "[waiting for the project's tools]\n"))))
 
 (define-command (compile)
   "Run a build or test command in the project (the nearest folder with .git
@@ -92,6 +104,10 @@ the text as written)."
 stop the command."
   (let ((sel (assq 'selection (editor-context))))
     (cond ((and sel (string? (cadr sel)) (not (string=? (cadr sel) ""))) (copy))
+          (compile-waiting
+           (set! compile-waiting #f)
+           (set! compile-running? #f)
+           (output-append compile-buffer "[stopped]\n"))
           (compile-running? (process-stop compile-process))
           (else (message "Compile: nothing running")))))
 

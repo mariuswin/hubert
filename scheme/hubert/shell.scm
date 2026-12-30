@@ -11,6 +11,7 @@
 (define shell-process 4712)             ; the agent is 4711
 (define shell-folder #f)                ; where commands run; #f until opened
 (define shell-running? #f)
+(define shell-waiting #f)               ; a fresh pair until the environment is there
 (define shell-history '())              ; newest first
 
 (define (shell-quote s)
@@ -48,16 +49,26 @@ cd changes it."
 
 (define (shell-run! command)
   (set! shell-running? #t)
-  (process-start shell-process "sh" "-c"
-                 (string-append "cd " (shell-quote shell-folder)
-                                " && exec 2>&1 && " command)))
+  (let ((token (list #t)) (folder shell-folder))
+    (set! shell-waiting token)
+    (with-environment folder
+      (lambda (vars)
+        (when (eq? token shell-waiting)
+          (set! shell-waiting #f)
+          (apply process-start shell-process
+                 (environment-command
+                  vars (list "sh" "-c" (string-append "cd " (shell-quote folder)
+                                                      " && exec 2>&1 && " command)))))))
+    (when shell-waiting
+      (output-append shell-buffer "[waiting for the project's tools]\n"))))
 
 (define-command (shell-enter)
   "Enter on the *shell* page: run the command after the prompt, or send
 the line to the command that is running."
   (let ((text (output-take-input shell-buffer)))
     (output-append shell-buffer "\n")
-    (cond (shell-running?
+    (cond (shell-waiting (message "Shell: still waiting for the project's tools (Ctrl+C gives up)"))
+          (shell-running?
            (process-send shell-process (string-append text "\n")))
           (else
            (let ((command (string-trim-both text)))
@@ -74,6 +85,11 @@ the line to the command that is running."
 stop the command that is running."
   (let ((sel (assq 'selection (editor-context))))
     (cond ((and sel (string? (cadr sel)) (not (string=? (cadr sel) ""))) (copy))
+          (shell-waiting
+           (set! shell-waiting #f)
+           (set! shell-running? #f)
+           (output-append shell-buffer "[stopped]\n")
+           (shell-prompt!))
           (shell-running? (process-stop shell-process))
           (else (message "Shell: nothing running")))))
 

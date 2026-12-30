@@ -87,7 +87,7 @@ like consult: Alt+. previews, line search follows the selection), 'window
 ;;   (set-status-line! 'text '((modified path) message) '(clock position))
 (set-status-line! 'text
   '((modified path) message)
-  '(position cursors lines language line-ending wrap encoding))
+  '(environment position cursors lines language line-ending wrap encoding))
 
 (set-status-line! 'dired
   '(path message)

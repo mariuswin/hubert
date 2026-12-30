@@ -369,7 +369,7 @@ so Hubert shares code with the rest of the machine (Guix, `(my settings)`).
   of allowed values (checked by `set-option!`); one `option-changed` hook.
   *Planned:* typed and buffer-local options.
 - Hooks: `after-command`, `option-changed`, `dired-visit`, `process-output`,
-  `process-exit`, `proposal-answered`, `repl-input`, `tick` (every ten seconds).
+  `process-exit`, `proposal-answered`, `repl-input`, `environment-changed`, `tick` (every ten seconds).
   *Planned:* edit, open, save, mode change, focus, idle.
 - Waiting commands (`pick`, `read-string`, `confirm`, file jobs) suspend
   through delimited continuations: the command aborts to a prompt around the
@@ -683,6 +683,46 @@ and rg and fd skip it from the project but search it when started inside
 rg and fd). Hubert's project search does the same: inside `.vc` its root
 is `.vc`, not the project.
 
+## Project environments
+
+`environment.scm` loads the environment a project describes once and keeps
+the variables that differ from Hubert's own, instead of putting `guix shell`
+before every command: starting a server or a compile then costs nothing
+extra, and nothing in Rust knows about environments (`env NAME=VALUE …`
+before the command sets them).
+
+- **Which:** the nearest folder upwards with a file from
+  `project-environments` whose program is on `PATH`. That is how a
+  repository with a flake and a manifest uses Nix on NixOS and Guix on
+  Schemium, and how nothing changes where neither is installed. It is
+  looked up from the file, not from the repository's root, as `dev` does;
+  compile, which runs in the root, looks from there.
+- **Permission:** loading is running the project's code. The answer is
+  stored with a SHA-256 of the file (and `flake.lock`), so another version
+  asks again. Code the file loads from other files is not tracked. The
+  question's first button, the one Enter presses, shows the file: a
+  question that appears while you type must not take a stray Enter for a
+  yes. `project-environment` has no `#:ai`.
+- **When:** an allowed environment loads when a file of the project is
+  opened. The question waits for the first need: a file with a language
+  server configured, compile, or a shell command. Looking around in a
+  project asks nothing.
+- **Loading** is a process like any other. Its output goes to
+  `*environment*` up to a mark; after it comes `env -0` with newlines and
+  NULs swapped, a variable per line. Variables of the loading shell
+  itself (`PWD`, `SHLVL`, the `TMPDIR` nix deletes) are left out.
+- **Waiting:** `with-environment` takes a procedure and calls it at once or
+  later. Later means `later`: an event of the window that asked, through
+  the request `(run-hook WINDOW NAME ARG …)`, because an environment is
+  shared by windows while processes belong to one. A window that closes
+  while it loads ends the loading; whoever else waits starts it again.
+- **Changes** are noticed by the file's times: when a file of the project is
+  opened, before each use, and on the tick. If the variables differ
+  afterwards, the project's language servers start again (hook
+  `environment-changed`).
+- **Not covered:** `.fhs` projects run in a container, which variables
+  cannot describe.
+
 ## Language servers
 
 LSP is built like the pages, with one new primitive: a JSON process
@@ -691,7 +731,7 @@ decodes with serde_json and hands to Scheme as data, guile-json style
 (objects alists with symbol keys, arrays vectors, null the symbol `null`),
 and encodes the same way back. `lsp.scm` is the client: a server per
 (window, project, command), started when you look at a file of its
-language and the program is on `PATH`; documents are sent whole (on open,
+language and the program is on the project's `PATH` or Hubert's; documents are sent whole (on open,
 before a request when modified, on save; the editor has no change stream
 yet, and full text is cheap at file sizes people edit); positions are
 negotiated as UTF-32, so columns are characters as everywhere else in

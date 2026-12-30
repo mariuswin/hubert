@@ -19,6 +19,7 @@ const SOURCES: &[&str] = &[
     "search.scm",
     "files.scm",
     "programs.scm",
+    "environment.scm",
     "shell.scm",
     "repl.scm",
     "changes.scm",
