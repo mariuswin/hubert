@@ -24,5 +24,5 @@ them from disk instead):
 `scheme/tests/run.scm` tests what runs without the editor (kinds, q, ai.scm);
 `cargo test` runs it.
 
-Then `~/.config/hubert/init.scm`, if it exists. See the README's "Programming
-Hubert in Scheme".
+Then `~/.config/hubert/init.scm`, if it exists. See
+[docs/scheme.md](../../docs/scheme.md).
