@@ -844,6 +844,17 @@ completion, rename, formatting.
 (define-kind 'name #:paths ... #:fields ...)
 ```
 
+`search` takes the same as text, "note tag:guix since:30d sort:-changed"
+(`parse-query` turns it into q's clauses), for the `*find*` page and later
+the shell. A kind also says what open, rename and delete do with a record
+(`act`); without it that is the file: open, rename on disk, trash. A kind
+whose things are not a file each gives `#:records` (visit: the lines of
+`~/history.scm`). page's history is hidden from the agent, as passwords are.
+
+`find-thing` (Alt+F) puts the records of `find-kinds` before the project's
+files, which Rust walks. The `*find*` page (`find.scm`) is a page like
+`*agenda*`: a line per record, a keymap, the records kept by line.
+
 Records are alists, read with `title`, `tags`, `changed`, `record-path`
 and `record-ref`. This is the first q; the machine's shared `(sys kinds)`
 library (Schemium's design) should take it over.

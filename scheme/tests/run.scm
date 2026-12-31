@@ -61,7 +61,7 @@
 
 (for-each (lambda (f) (load (string-append here "/../hubert/" f)))
           '("core.scm" "kinds.scm" "ai.scm" "ui.scm" "keys.scm" "programs.scm" "environment.scm" "shell.scm"
-            "repl.scm" "changes.scm" "compile.scm" "lsp.scm" "help.scm"))
+            "repl.scm" "changes.scm" "compile.scm" "lsp.scm" "find.scm" "help.scm"))
 
 (define (ok? r) (eq? (car r) 'ok))
 (define (text r) (cdr r))
@@ -659,6 +659,54 @@ exec \"$@\"\n"))
     (not (any (lambda (n) (string-prefix? "shell" n)) (map car (ai-tools))))))
 
 (define failures (test-runner-fail-count (test-runner-current)))
+;;; ----- marks, visits, typed searches, find.scm ---------------------------
+
+(test-group "find"
+  (define (names rs) (map record-name rs))
+  (define mark (string-append home "/marks/guix/guile.scm"))
+  (write-file mark "((kind . mark) (title . \"Guile Reference\") (url . \"https://www.gnu.org/software/guile/\") (tags . (guile docs)))\n")
+  (write-file (string-append home "/marks/bad.scm") "(((")
+  (write-file (string-append home "/history.scm")
+              (string-append
+               "((kind . visit) (title . \"Old\") (url . \"https://a.example/\") (time . \"2026-12-01T10:00:00\"))\nbroken (\n"
+               "((kind . visit) (title . \"B\") (url . \"https://b.example/\") (time . \"2026-12-02T10:00:00\"))\n"
+               "((kind . visit) (title . \"New\") (url . \"https://a.example/\") (time . \"2026-12-03T10:00:00\"))\n"))
+  (test-equal "bookmarks, below folders" '("Guile Reference") (names (search "mark guile")))
+  (test-equal "by tag" '("Guile Reference") (names (search "marks tag:docs")))
+  (test-equal "visits: newest first, an address once" '("New" "B") (names (q 'visit)))
+  (test-assert "the agent has no history"
+    (parameterize ((agent-call? #t)) (and (not (memq 'visit (kinds))) (memq 'mark (kinds)))))
+  (test-equal "two kinds" 2 (length (search "note,mark guile")))
+  (test-equal "not" '("An old note") (names (search "note !guile")))
+  (test-equal "a phrase" '("Moving the picker to Guile") (names (search "note \"does not work\"")))
+  (test-equal "ages and dates" '("An old note") (names (search "note changed:<2020-01-01")))
+  (test-equal "since" '("Moving the picker to Guile") (names (search "note since:1d")))
+  (test-equal "sorted" '("An old note" "Moving the picker to Guile") (names (search "note sort:title")))
+  (test-equal "down, cut" '("Moving the picker to Guile") (names (search "note sort:-title limit:1")))
+  (test-equal "an address is a word, not a field" '("Guile Reference") (names (search "mark https://www.gnu.org")))
+  (test-equal "no kind named: find-kinds" '(note mark project) (car (parse-query "guile")))
+  (test-assert "a wrong date is an error" (not (false-if-exception (search "note since:soon"))))
+
+  (rename-mark! (car (q 'mark "guile")) "The \"Guile\" manual")
+  (test-equal "a renamed bookmark keeps the rest"
+    '((kind . mark) (title . "The \"Guile\" manual") (url . "https://www.gnu.org/software/guile/") (tags guile docs))
+    (call-with-input-file mark read))
+  (set! requests '())
+  (open-url '((url . "file:///etc/passwd")))
+  (test-equal "only web addresses open" 'message (caar requests))
+
+  (find-show! "note,mark sort:title")
+  (test-equal "a row per thing, broken files skipped" 5 (vector-length find-rows))
+  (test-equal "in the order shown" "An old note" (record-name (find-record 2)))
+  (test-equal "none on the heading" #f (find-record 0))
+  (let ((asked #f))
+    (call-with-prompt *event-prompt*
+      (lambda () (rename-record-file (find-record 2) "older"))
+      (lambda (k id request) (set! asked request)))
+    (test-equal "a note's file keeps its ending"
+      (list (list (string-append home "/notes/old.org") (string-append home "/notes/older.org")))
+      (cadddr asked))))
+
 ;;; ----- help.scm -----------------------------------------------------------
 
 (test-group "help"

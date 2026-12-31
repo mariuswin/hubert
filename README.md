@@ -182,7 +182,7 @@ The main procedures (docstrings in the sources):
 | Procedure | Does |
 |---|---|
 | `(define-command (name arg ...) "doc" [#:ai 'free\|'ask\|'never] body ...)` | A command, listed in Ctrl+Shift+P; arguments are asked for when run by a key. `#:ai` makes it a tool for the agent: free runs at once, ask confirms with you first, never (the default) hides it |
-| `(q 'note "word" (field 'tags "guix") (since "30d") (sort-by 'changed >) (limit 10))`, `(define-kind 'name #:paths ... #:fields ...)` | Search your things by kind (note, file, project, site, pass); records are alists, read with `title`, `tags`, `changed`, `record-path`, `record-ref` |
+| `(q 'note "word" (field 'tags "guix") (since "30d") (sort-by 'changed >) (limit 10))`, `(search "note tag:guix")`, `(define-kind 'name #:paths ... #:fields ... #:open ... #:rename ... #:delete ...)` | Search your things by kind (note, mark, visit, file, project, site, pass); records are alists, read with `title`, `tags`, `changed`, `record-path`, `record-ref` |
 | `(define-keymap name)`, `(bind! km keys command)`, `(bind-all! km keys command ...)` | Keymaps |
 | `(set-keymap-stack! context keymaps)`, `(set-buffer-keymap! name keymap)`, `(set-key-positions! 'physical/'layout)` | Lookup |
 | `(pick prompt 'items ... 'sources ... 'mode 'fuzzy ...)`, `(candidate text value [detail])`, `(read-string prompt)` | Pickers and prompts (wait for the answer) |
@@ -432,6 +432,33 @@ picks among programs only. Hubert reads no
 File lists come from `fd` and content search from `rg`, which must be on
 `PATH` (the dev shell has both); your `~/.config/fd/ignore` and
 `RIPGREP_CONFIG_PATH` apply.
+
+### Find your things
+
+Notes, bookmarks (page's, in `~/marks`), projects, files, sites, page's
+history and passwords are *kinds*: things with fields, read from their own
+files.
+
+**Alt+F** picks among your notes, bookmarks and projects, then the files of
+this project. **Alt+Enter** there takes what you typed as a search, also
+through their text, and lists what it finds on the `*find*` page
+(Ctrl+Shift+P `find-things` asks for a search directly):
+
+| Write | To find |
+|---|---|
+| `guile picker` | both words, in any field or the text; `"two words"` together |
+| `note,mark guile` | only these kinds (first word; `notes` works too) |
+| `tag:docs` `title:guix` | in one field |
+| `since:7d` `before:2026-01-01` `changed:<2025-01-01` `size:>1000` | by date, age or number |
+| `!draft` `!tag:old` | what does not match |
+| `sort:title` `sort:-changed` `limit:20` | in this order, at most so many |
+
+On the page **Enter** opens (a bookmark in the browser), **F2** renames (a
+note's file, a bookmark's title), **Delete** moves to the trash, **F** changes
+the search and **G** repeats it. Several cursors (Ctrl+Alt+Down) open or
+delete several. The option `find-kinds` says where a search without kinds
+looks, `note-folders` where your notes are. In Scheme: `(search "note
+tag:guix since:30d")`, or `q`.
 
 ### Shell page
 

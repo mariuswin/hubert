@@ -27,6 +27,7 @@ const SOURCES: &[&str] = &[
     "compile.scm",
     "agenda.scm",
     "lsp.scm",
+    "find.scm",
     "help.scm",
 ];
 

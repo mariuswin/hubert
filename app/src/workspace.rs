@@ -1592,6 +1592,15 @@ impl Workspace {
                             }
                         }
                     }
+                    "output-columns" => {
+                        // The code font, for a page whose columns line up.
+                        if let Some(name) = str_arg(1) {
+                            let i = self.output_buffer(&name, cx);
+                            if let Some(Item::Text(e)) = self.items.get(i) {
+                                e.update(cx, |e, cx| e.set_terminal(cx));
+                            }
+                        }
+                    }
                     "output-clear" => {
                         // Empty again and read-only, as when it was made.
                         if let Some(name) = str_arg(1) {

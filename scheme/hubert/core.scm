@@ -622,6 +622,10 @@ be: its language highlighted, its markup rendered if the render-markup
 option has that extension. #f: plain text."
   (%request (list 'output-type name file-name)))
 
+(define (output-columns name)
+  "Show output buffer NAME in the code font, so that columns line up."
+  (%request (list 'output-columns name)))
+
 (define (output-clear name)
   "Empty output buffer NAME (created if needed); it is read-only again."
   (%request (list 'output-clear name)))
