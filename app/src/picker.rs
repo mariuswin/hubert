@@ -625,13 +625,13 @@ impl Render for Picker {
                         .bg(hsla(self.theme.background))
                         .child(pane.clone()),
                 ),
-            None => div().child(list),
+            None => div().when(!input_only, |d| d.child(list)),
         };
         let input_row = div()
             .flex()
             .flex_row()
             .items_center()
-            .when(floating, |d| d.border_b_1())
+            .when(floating && !input_only, |d| d.border_b_1())
             .when(!floating, |d| d.border_t_1())
             .border_color(border)
             .child(
@@ -640,13 +640,18 @@ impl Render for Picker {
                     .pl_3()
                     .text_color(hsla(ui.title))
                     .font_weight(FontWeight::BOLD)
-                    .child(format!("{} ({count})", self.spec.prompt)),
+                    // A prompt for text has nothing to count or match.
+                    .child(if input_only {
+                        self.spec.prompt.clone()
+                    } else {
+                        format!("{} ({count})", self.spec.prompt)
+                    }),
             )
             .child(div().flex_1().min_w_0().h(px(34.)).child(self.input.clone()))
             .when_some(self.status.clone(), |d, s| {
                 d.child(div().flex_none().px_2().text_color(hsla(ui.warning)).child(s))
             })
-            .child(div().flex_none().px_3().text_color(hsla(ui.dimmed)).child(fuzzy_hint));
+            .when(!input_only, |d| d.child(div().flex_none().px_3().text_color(hsla(ui.dimmed)).child(fuzzy_hint)));
         let root = div()
             .key_context("Picker")
             .on_action(cx.listener(Self::select_next))

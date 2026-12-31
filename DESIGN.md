@@ -467,6 +467,9 @@ a view in Rust.
   Code). The pane is filled in Rust: open buffers from memory, files and
   folders read in the background (not files over 4 MB or with a NUL byte in
   their first 8 KiB).
+- Lists without files, folders, lines or buffers in them (commands, themes)
+  and prompts for text have no preview pane. page, Schemium's browser, draws
+  the same floating picker with GTK: a change to one belongs in both.
 - The file browser is Scheme over a Rust view. Rust reads folders, draws
   the listing, the cursor, type-to-select, editing names during a rename,
   and runs file operations on a background thread. Every command is Scheme:

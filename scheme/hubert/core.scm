@@ -845,7 +845,10 @@ A Rust entry comes back as (file path [line col]), (dir path),
                                            (cons (cons 'live (cadr o)) acc)
                                            acc)))
                        (else (loop (cddr o) (cons (cons (car o) (cadr o)) acc))))))
-         (spec (cons* (cons 'layout layout) (cons 'preview-style pstyle) spec))
+         ;; Only entries from Rust fill the preview pane; without them there
+         ;; would be an empty half.
+         (pane (if (memq 'sources options) pstyle 'off))
+         (spec (cons* (cons 'layout layout) (cons 'preview-style pane) spec))
          (id (next-id!)))
     (set! *waited* #t)
     (when preview (hashtable-set! *previews* id
