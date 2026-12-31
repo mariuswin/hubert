@@ -651,6 +651,31 @@ Completion, a rename and formatting are one undo step each. A rename does
 not save the files you have open; files that are not open change on disk,
 and Hubert asks before it does that.
 
+### The vc folder (jj)
+
+**Alt+Shift+G** (`vc-folder`) shows the history of a jj repository as a
+folder: `.vc/working` has your changes, a diff per file, `.vc/log` a folder
+per change with its `message` and its diffs. You work on it with the file
+browser and the editor, and Hubert runs jj:
+
+- a new folder in `log/`, and diffs cut and pasted into it: a commit, its
+  name the message
+- a diff moved to another change's folder, or back to `working/`: it
+  belongs there now
+- a diff with some hunks deleted, saved (Save As) in a change's folder:
+  that part goes there
+- `message` edited, or the folder renamed: the description; a last line
+  `bookmarks: main` sets bookmarks
+- a diff deleted: that file is as it was before; a change's folder deleted:
+  the change is abandoned
+- **Ctrl+Z** takes back the last of these (what you typed in your files
+  since stays), **F5** reads everything again, **F12** in a diff goes to
+  that line of the file
+
+`(set-option! 'vc-folder-changes 200)` shows more than the last 100
+changes. It needs `jj`; for a git repository run `jj git init --colocate`
+once.
+
 ### Changes page (git and jj)
 
 **Alt+G** (`vc`) shows the repository of the folder you are looking

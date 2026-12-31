@@ -714,68 +714,84 @@ is the overview across projects too: Schemer's notebooks under `~/chats`
 each have a `tasks.org` and an `inbox.org`, so every project's open work
 and unread notes are on one page without a new mechanism.
 
-## Planned: the vc folder
+## The vc folder
 
 Version control by the file primitives: jj's state is a folder of plain
-files, and renaming, moving, saving and deleting there are the commands.
-Reading works with every tool (rg inside `.vc` finds when a line was
-written); writing goes through Hubert. It replaces the vc page and the editable jj log once
-it works. jj only.
+files, and renaming, moving, saving and deleting there are the commands
+(`vc-folder.scm`, Alt+Shift+G). Reading works with every tool (rg inside
+`.vc` finds when a line was written). jj only; the `*changes*` page and the
+editable jj log stay, for git and until this has proven itself.
 
 ```
 .vc/                                   in the project, hidden
   working/                             what changed in the working copy (@)
     app/src/picker.rs.diff             one diff per file, at the file's path
-  log/                                 the last 100 changes, newest first
+  log/                                 the last 100 changes, newest last
     2026-12-30 1412 Fix the picker/
       .id                              the change id
       message                          the description, the truth
       app/src/picker.rs.diff
       DESIGN.md.diff
+  kept/                                what was edited here and jj refused
+  .state                               what Hubert wrote last
 ```
 
-- Written when you open it (Alt+G), and again after every change Hubert
-  makes there or sees in the repository; not kept for every project all
-  the time.
-- A change's folder name is a label: date and time of the change, then the
-  first line of `message`. Hubert keeps it in sync both ways (edit
-  `message` and the folder is renamed; rename the folder and the first
-  line changes). The change id in `.id` is what counts.
+There is no code per gesture. `.state` says what the folder looked like
+when Hubert wrote it; after a file operation in `.vc` (hooks
+`files-changed`, `file-saved`), when you open it and on F5, `vcf-plan`
+compares the disk with it and finds the jj commands that explain the
+difference: a diff that is gone here and there with the same text was
+moved, one that is nowhere was deleted, a folder with another name was
+renamed. Then the folder is written again from what jj says. So it does
+not matter which program moved a file; what another program did is only
+carried out after a question (Alt+Shift+G shows the list).
+
+- A change's folder name is a label: the date and time the change was made
+  (the author's, which stays when jj rebases it), then the first line of
+  `message`. Edit `message` and the folder is renamed, with what is open
+  from it; rename the folder and the first line changes. The change id in
+  `.id` is what counts.
 - A diff's path in the folder is the file's path. Where a moved diff lands
   does not matter: its path is in the diff, and Hubert puts it in place
   when it writes the folder again. Moving a folder of diffs moves them all.
 - Bookmarks are a line at the end of `message`: `bookmarks: main`.
-- Diffs in `working/` are read-only: nothing changes your files by saving
-  a diff. Text is changed in the files themselves (Enter on a hunk opens
-  the file there).
+- The diffs show what is: editing one in place changes nothing (the edit
+  goes to `kept/`). Text is changed in the files themselves; F12 in a diff
+  goes to that line of the file.
 
 | You do | jj runs |
 |---|---|
-| make a folder in `log/` (just the message as its name) and move diffs into it | `jj commit <paths> -m` (the new change goes below the working copy) |
-| open a working diff, delete hunks, Save As into a change's folder | the edited patch goes into that change |
+| make a folder in `log/` (just the message as its name) and move diffs into it | `jj commit -m <paths>` (the new change goes below the working copy; diffs from other changes: `jj new`, then `jj squash`) |
+| open a diff, delete hunks, Save As into a change's folder (or a new one) | the same with that part only: Hubert is the "diff editor" jj asks, and applies the patch |
+| move a diff from one change's folder to another, or back to `working/` | `jj squash --keep-emptied --from A --into B <path>` |
 | delete a working diff (to the trash) | `jj restore <path>` |
-| move a diff from one change's folder to another | `jj squash --from A --into B <path>` |
-| move a diff from a change back to `working/` | `jj squash --from A --into @ <path>` |
-| delete a diff in a change | `jj restore --from A- --into A <path>` |
+| delete a diff in a change | `jj restore --changes-in A <path>` |
 | edit `message` and save, or rename the folder | `jj describe` |
-| delete a change's folder (to the trash) | `jj abandon` |
+| delete a change's folder (to the trash) | `jj abandon` (more than one: after a question) |
 | edit the `bookmarks:` line | `jj bookmark set` / `delete` |
+| Ctrl+Z in the file browser | `jj op restore` to before the last of these |
 | push | a command, not a file operation |
 
-Every move is a rewrite of that change (same change id, new commit id; the
-changes after it are rebased by jj), one entry in jj's operation log, so
-`jj undo` takes back exactly the last gesture. Immutable changes (pushed)
-are refused, and Hubert says so. When a write cannot be applied (a patch
-that no longer fits), the folder is written again from jj and the message
-says why.
+What keeps this from losing anything:
+
+- Before the commands run, what they are about must still be as it was
+  shown. A working diff deleted after the file changed again is not
+  carried out; the folder is written again and the message says so.
+- A folder without `.state`, without `working/` or gone as a whole says
+  nothing; it is written again.
+- Undo is not `jj undo`: jj's last operation may be the snapshot of an edit
+  in your files. Hubert goes back to the operation before its own and then
+  restores what you changed since; when jj did anything else meanwhile, it
+  declines.
+- A file in `.vc` whose text is neither in jj nor used up goes to `kept/`.
+- Immutable changes (pushed) are refused by jj, and Hubert says so.
 
 Search: the changes repeat your code, so `.vc` is out of every search
-from the project and in every search inside it. Schemium's global git
-ignore (`~/.config/git/ignore`) lists `.vc/`: jj and git never track it,
-and rg and fd skip it from the project but search it when started inside
-`.vc` or given it (`rg word .vc`) (tried with jj colocated and not, git,
-rg and fd). Hubert's project search does the same: inside `.vc` its root
-is `.vc`, not the project.
+from the project and in every search inside it. Hubert lists `.vc/` in the
+repository's `info/exclude`: jj and git never track it, and rg and fd skip
+it from the project but search it when started inside `.vc` or given it.
+Hubert's project search does the same: inside `.vc` its root is `.vc`, not
+the project.
 
 ## Project environments
 

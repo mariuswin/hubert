@@ -53,6 +53,10 @@ there, as in Guile's (ice-9 format). Directives: ~a ~s ~d ~% ~,1f and more."
   (let ((i (string-rindex path #\/)))
     (if i (substring path (+ i 1) (string-length path)) path)))
 
+(define (counted n what)
+  "N and WHAT, with an s unless N is 1: \"3 files\"."
+  (format "~a ~a~a" n what (if (= n 1) "" "s")))
+
 ;;; ----- messages and errors ------------------------------------------------
 
 (define (message fmt . args)
@@ -331,6 +335,8 @@ text stack."
     (proposal-answered "You answered the agent's edit: a note for the agent.")
     (repl-input "`hubert --repl` sent something: the connection, the input.")
     (environment-changed "A project's tools are loaded: the file that describes them.")
+    (files-changed "Files were copied, moved, renamed, made or deleted: their paths, old and new.")
+    (file-saved "A file was saved: its path.")
     (text-changed "A file's text changed and then rested a moment: its path.")
     (current-changed "You look at something else: its path or buffer name.")
     (tick "Every ten seconds; the status segments are refreshed after it.")))
@@ -798,7 +804,12 @@ Optional: a detail line, and the label of the yes button."
 ;; These run on a background thread in Rust; the calling command waits for
 ;; the result (other events go on meanwhile). A result says how many
 ;; succeeded, the errors, and the resulting paths.
-(define (file-job op . args) (apply await 'fs-job op args))
+(define (file-job op . args)
+  (let ((r (apply await 'fs-job op args)))
+    (run-hook 'files-changed
+              (append (let flat ((a args)) (cond ((string? a) (list a)) ((pair? a) (append (flat (car a)) (flat (cdr a)))) (else '())))
+                      (cadr (assq 'paths r))))
+    r))
 (define (copy-files paths dir) "Copy PATHS into folder DIR." (file-job 'copy paths dir))
 (define (move-files paths dir) "Move PATHS into folder DIR." (file-job 'move paths dir))
 (define (trash-files paths) "Move PATHS to the trash." (file-job 'trash paths))

@@ -1780,6 +1780,19 @@ impl Workspace {
                             self.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(id), answer]), cx);
                         }
                     }
+                    "path-moved" => {
+                        // (path-moved from to): a folder is called
+                        // otherwise; what is open from it follows.
+                        if let (Some(from), Some(to)) = (str_arg(1), str_arg(2)) {
+                            self.each_editor(cx, |e, cx| {
+                                let below = e.buffer.path().and_then(|p| p.strip_prefix(&from).ok());
+                                if let Some(p) = below.map(|p| Path::new(&to).join(p)) {
+                                    e.buffer.set_path(p);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    }
                     "set-marks" => {
                         // (set-marks path ((line col line col severity) ...)
                         // new?): with NEW? only in a buffer just opened.
@@ -2953,6 +2966,7 @@ impl Workspace {
                 self.note_disk(&editor, cx);
                 self.recent.add(&path);
                 self.set_message(format!("Saved {}", sources::abbreviate(&path)), cx);
+                self.link.send(Value::List(vec![Value::sym("hook"), Value::sym("file-saved"), path_value(&path)]));
             }
             Err(e) => self.set_message(format!("Cannot save {}: {e}", path.display()), cx),
         }

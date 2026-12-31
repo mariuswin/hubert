@@ -45,6 +45,8 @@
               # Searches run these (app/src/search/sources.rs).
               ripgrep
               fd
+              # The .vc folder (its tests run jj; without it they are skipped).
+              jujutsu
               # Shell pages run Bash with its completion, which the plain
               # bash of a build has not.
               bashInteractive

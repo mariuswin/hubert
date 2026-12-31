@@ -393,7 +393,11 @@ page; Enter goes there, F8 and Shift+F8 walk them."
            (list path line ((column-reader s path) line (or (json-ref start 'character) 0)))))))
 
 (define-command (goto-definition)
-  "Go to the definition of what is at the cursor (language server)."
+  "Go to the definition of what is at the cursor (language server); in a
+diff of a .vc folder, to that line of the file."
+  (or (diff-goto) (find-definition)))
+
+(define (find-definition)
   (with-server
    (lambda (s path)
      (server-request! s "textDocument/definition" (cursor-params s path)
@@ -541,8 +545,6 @@ there; type on to narrow the list."
                (map (lambda (d) (cons (uri->path (json-ref d 'textDocument 'uri)) (json-ref d 'edits))) docs)))
         (map (lambda (e) (cons (uri->path (symbol->string (car e))) (cdr e)))
              (let ((c (json-ref result 'changes))) (if (pair? c) c '()))))))
-
-(define (counted n what) (format "~a ~a~a" n what (if (= n 1) "" "s")))
 
 (define-command (rename-symbol)
   "Give what is at the cursor another name everywhere in the project

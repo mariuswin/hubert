@@ -291,12 +291,26 @@ pub fn grep(
 
 /// The project root of `dir`: the nearest ancestor with a `.git`, else `dir`.
 pub fn project_root(dir: &Path) -> PathBuf {
-    dir.ancestors().find(|d| d.join(".git").exists()).unwrap_or(dir).to_path_buf()
+    // Inside a .vc folder (vc-folder.scm) that is the project.
+    dir.ancestors()
+        .find(|d| d.join(".git").exists() || (d.file_name().is_some_and(|n| n == ".vc") && d.join(".state").exists()))
+        .unwrap_or(dir)
+        .to_path_buf()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vc_folder_is_a_project_of_its_own() {
+        let d = tempdir::Dir::new();
+        std::fs::create_dir_all(d.0.join(".git")).unwrap();
+        std::fs::create_dir_all(d.0.join(".vc/log/a")).unwrap();
+        assert_eq!(project_root(&d.0.join(".vc/log/a")), d.0);
+        std::fs::write(d.0.join(".vc/.state"), "()").unwrap();
+        assert_eq!(project_root(&d.0.join(".vc/log/a")), d.0.join(".vc"));
+    }
 
     fn tree() -> tempdir::Dir {
         let d = tempdir::Dir::new();
