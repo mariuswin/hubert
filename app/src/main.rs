@@ -15,9 +15,11 @@ mod picker;
 mod preview;
 mod process;
 mod prompt;
+mod pty;
 mod recover;
 mod script;
 mod search;
+mod shell;
 mod status;
 mod viewer;
 mod windows;
@@ -61,6 +63,7 @@ struct Args {
     wait: bool,
     run: Option<String>,
     repl: bool,
+    terminal: Option<PathBuf>,
 }
 
 const USAGE: &str = "usage: hubert [FILE] [--font FAMILY] [--font-size PX] [--no-wrap]
@@ -75,7 +78,8 @@ hubert returns only when that window closes (or the file's buffer is closed
 with Ctrl+W), so it can be EDITOR for git. --run opens a window for COMMAND alone: it
 runs at once, and the window closes when the command is done (Super+O
 runs `hubert --run programs`). --repl talks to the running Hubert in
-Scheme, on a terminal or with a script on its input.
+Scheme, on a terminal or with a script on its input. (--terminal SOCKET
+is what a shell page starts in a terminal for a full-screen program.)
 
 Keys and commands are defined in Scheme (scheme/hubert/*.scm, then
 ~/.config/hubert/init.scm). Ctrl+Shift+P lists every command.";
@@ -95,6 +99,7 @@ fn parse_args() -> Result<Args, String> {
         wait: false,
         run: None,
         repl: false,
+        terminal: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -113,6 +118,7 @@ fn parse_args() -> Result<Args, String> {
             "--standalone" => a.standalone = true,
             "--wait" => a.wait = true,
             "--repl" => a.repl = true,
+            "--terminal" => a.terminal = Some(val("--terminal")?.into()),
             "--run" => a.run = Some(val("--run")?),
             "--size" => {
                 let v = val("--size")?;
@@ -172,6 +178,14 @@ fn main() {
             std::process::exit(if e.is_empty() { 0 } else { 2 });
         }
     };
+
+    if let Some(socket) = &args.terminal {
+        if let Err(e) = pty::relay(socket) {
+            eprintln!("hubert: {}: {e}", socket.display());
+            std::process::exit(1);
+        }
+        return;
+    }
 
     if args.repl {
         if !windows::repl() {

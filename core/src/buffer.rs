@@ -193,7 +193,12 @@ impl Buffer {
         self.history.current_revision()
     }
 
+    /// Text typed on a page (a command, an answer) is not a change to save.
     pub fn is_modified(&self) -> bool {
+        self.protected.is_none() && self.has_changes()
+    }
+
+    fn has_changes(&self) -> bool {
         self.pending.is_some() || self.saved_revision != Some(self.history.current_revision())
     }
 
@@ -278,6 +283,14 @@ impl Buffer {
         self.protected = end.map(|e| e.min(self.text.len_chars()));
     }
 
+    /// Before typing: a cursor in the protected text goes to the end of
+    /// what is typed below it, as in a terminal.
+    fn leave_protected(&mut self) {
+        if !self.read_only && self.protected.is_some_and(|p| self.selection.iter().any(|r| r.from() < p)) {
+            self.set_selection(Selection::point(self.text.len_chars()));
+        }
+    }
+
     /// Whether `changes` touch the protected text (an insertion exactly at
     /// its end does not).
     fn touches_protected(&self, changes: &ChangeSet) -> bool {
@@ -290,33 +303,76 @@ impl Buffer {
     /// after it stays below. Cursors at or after that point move along;
     /// cursors before it stay.
     pub fn append_generated(&mut self, s: &str) {
-        if s.is_empty() {
+        self.replace_generated(0, s);
+    }
+
+    /// Like [`Self::append_generated`], but `s` takes the place of the last
+    /// `back` characters there (a program that redraws its last lines).
+    pub fn replace_generated(&mut self, back: usize, s: &str) {
+        if s.is_empty() && back == 0 {
             return;
         }
+        let end = self.protected.unwrap_or(self.text.len_chars());
+        self.change_generated(end.saturating_sub(back), end, s);
+    }
+
+    /// Drops the first lines of the protected text so that about
+    /// `max_lines` stay; how many went. It waits until there is something
+    /// worth dropping.
+    pub fn trim_generated(&mut self, max_lines: usize) -> usize {
+        let Some(end) = self.protected else { return 0 };
+        let lines = self.text.char_to_line(end);
+        if lines <= max_lines + max_lines / 8 {
+            return 0;
+        }
+        let n = lines - max_lines;
+        self.change_generated(0, self.text.line_to_char(n), "");
+        n
+    }
+
+    /// Replaces chars `from..to` outside the undo history.
+    pub fn change_generated(&mut self, from: usize, to: usize, s: &str) {
         self.commit_pending();
-        let at = self.protected.unwrap_or(self.text.len_chars());
-        let line = self.text.char_to_line(at);
+        let line = self.text.char_to_line(from);
+        let old_count = self.text.char_to_line(to) - line + 1;
         let len = s.chars().count();
         let old = self.text.clone();
-        let tx = Transaction::change(&old, std::iter::once((at, at, Some(s.into()))));
-        self.text.insert(at, s);
+        let insert = (!s.is_empty()).then(|| s.into());
+        let tx = Transaction::change(&old, std::iter::once((from, to, insert)));
+        self.text.remove(from..to);
+        self.text.insert(from, s);
         self.styles.map(tx.changes());
         self.history = History::default();
         self.saved_revision = Some(0);
         self.changes.push((old, tx.changes().clone()));
         self.version += 1;
-        self.line_edits.push(LineEdit { start: line, old_count: 1, new_count: 1 + count_line_breaks(s) });
-        let shift = |p: usize| if p >= at { p + len } else { p };
+        self.line_edits.push(LineEdit { start: line, old_count, new_count: 1 + count_line_breaks(s) });
+        let shift = |p: usize| if p >= to { p - to + from + len } else { p.min(from + len) };
         self.selection = self.selection.clone().transform(|r| Range::new(shift(r.anchor), shift(r.head)));
-        if let Some(p) = &mut self.protected {
-            *p += len;
-        }
+        self.protected = self.protected.map(shift);
         for p in &mut self.proposals {
             (p.start, p.end) = (shift(p.start), shift(p.end));
         }
         self.undone_proposals.clear();
         self.agent_cursor = self.agent_cursor.map(shift);
         self.proposals_version += 1;
+    }
+
+    /// The text after the protected part (typed input) and the cursor in
+    /// it, None while the cursor is above. None without a protected part.
+    pub fn input(&self) -> Option<(String, Option<usize>)> {
+        let p = self.protected?;
+        let head = self.selection.primary().head;
+        Some((self.text.slice(p..).to_string(), head.checked_sub(p)))
+    }
+
+    /// Puts `s` in the place of the typed input, the cursor `at`
+    /// characters into it.
+    pub fn set_input(&mut self, s: &str, at: usize) {
+        if let Some(p) = self.protected {
+            self.replace_range(p, self.text.len_chars(), s, EditKind::Other);
+            self.set_selection(Selection::point(p + at));
+        }
     }
 
     /// Takes the text after the protected part (typed input) and protects
@@ -404,8 +460,13 @@ impl Buffer {
         self.move_heads(extend, |text, r| word_boundary(text, r.head, forward));
     }
 
+    /// To the start of the line, on a page first to where typing starts.
     pub fn move_line_start(&mut self, extend: bool) {
-        self.move_heads(extend, |text, r| text.line_to_char(text.char_to_line(r.head)));
+        let typed = self.protected.unwrap_or(0);
+        self.move_heads(extend, |text, r| {
+            let start = text.line_to_char(text.char_to_line(r.head));
+            if start < typed && typed < r.head { typed } else { start }
+        });
     }
 
     pub fn move_line_end(&mut self, extend: bool) {
@@ -442,6 +503,7 @@ impl Buffer {
     }
 
     fn insert_with_kind(&mut self, s: &str, kind: EditKind) {
+        self.leave_protected();
         let t = Tendril::from(s);
         let changes = self.selection.iter().map(|r| (r.from(), r.to(), Some(t.clone()))).collect();
         self.edit(changes, kind);
@@ -495,9 +557,17 @@ impl Buffer {
 
     /// Applies non-overlapping changes sorted by position, one per resulting
     /// cursor, and places a cursor at the end of each change.
-    fn edit(&mut self, changes: Vec<Change>, kind: EditKind) {
+    fn edit(&mut self, mut changes: Vec<Change>, kind: EditKind) {
         if self.read_only {
             return;
+        }
+        // Deleting back over the start of what is typed on a page ends there.
+        if let Some(p) = self.protected {
+            for (from, to, _) in &mut changes {
+                if (*from..*to).contains(&p) {
+                    *from = p;
+                }
+            }
         }
         let mut cursors: SmallVec<[Range; 1]> = SmallVec::with_capacity(changes.len());
         let mut cleaned: Vec<Change> = Vec::with_capacity(changes.len());
@@ -1156,5 +1226,54 @@ mod tests {
         b.insert_text("x");
         assert_eq!(snap.text.to_string(), "abc");
         assert_eq!(b.version(), snap.version + 1);
+    }
+
+    /// A page: "$ " and what is typed after it.
+    fn page(typed: &str) -> Buffer {
+        let mut b = Buffer::with_text("old\n$ ");
+        b.set_protected(Some(6));
+        b.set_selection(Selection::point(6));
+        b.insert_text(typed);
+        b
+    }
+
+    #[test]
+    fn output_is_replaced_above_what_is_typed() {
+        let mut b = page("ls");
+        b.replace_generated(2, "new\n$ ");
+        assert_eq!(b.text().to_string(), "old\nnew\n$ ls");
+        assert_eq!(b.input(), Some(("ls".into(), Some(2))));
+        assert_eq!(b.cursor_line_col(), (2, 4));
+        assert_eq!(b.drain_line_edits().last(), Some(&LineEdit { start: 1, old_count: 1, new_count: 2 }));
+        b.set_input("cd /", 1);
+        assert_eq!((b.text().to_string().as_str(), b.cursor_line_col()), ("old\nnew\n$ cd /", (2, 3)));
+    }
+
+    #[test]
+    fn typing_in_the_output_goes_to_the_end() {
+        let mut b = page("ls");
+        b.set_selection(Selection::single(0, 3));
+        b.insert_text("!");
+        assert_eq!(b.text().to_string(), "old\n$ ls!");
+        b.delete_to_line_edge(false);
+        assert_eq!(b.text().to_string(), "old\n$ ");
+        b.delete_backward();
+        assert_eq!(b.text().to_string(), "old\n$ ");
+        b.insert_text("ab");
+        b.move_line_start(false);
+        assert_eq!(b.input(), Some(("ab".into(), Some(0))));
+        assert!(!b.is_modified());
+    }
+
+    #[test]
+    fn a_page_keeps_its_last_lines() {
+        let mut b = Buffer::default();
+        b.set_protected(Some(0));
+        b.append_generated(&(0..120).map(|i| format!("{i}\n")).collect::<String>());
+        b.insert_text("ls");
+        assert_eq!(b.trim_generated(110), 0);
+        assert_eq!(b.trim_generated(100), 20);
+        assert_eq!(b.text().line(0).to_string(), "20\n");
+        assert_eq!(b.input(), Some(("ls".into(), Some(2))));
     }
 }

@@ -318,7 +318,7 @@ text stack."
   "Run PROC when HOOK happens. Hooks: after-command (with the command
 name), option-changed (name, value), dired-visit (the folder shown),
 process-output (process id, a line it wrote), process-exit (process id,
-exit code or #f), proposal-answered (a note for the agent),
+exit code or #f), shell-event (shell id, what, data; see shell.scm), proposal-answered (a note for the agent),
 repl-input (a connection, what `hubert --repl` sent), environment-changed
 (the file that describes a project's tools, now loaded),
 current-changed (the path or buffer name you now look at), tick (every ten seconds; status segments are refreshed
@@ -605,9 +605,20 @@ option has that extension. #f: plain text."
   "Let you type in output buffer NAME after its text so far. That text is
 protected; later output goes in above what you type."
   (%request (list 'output-input name)))
-(define (output-take-input name)
-  "Return what you typed in output buffer NAME and protect it too."
-  (await 'output-take-input name))
+(define* (output-take-input name #:optional remove?)
+  "Return what you typed in output buffer NAME and protect it too, or with
+REMOVE? take it off the page."
+  (await 'output-take-input name remove?))
+(define (output-typed name)
+  "What is typed below output buffer NAME's output: (TEXT CURSOR), CURSOR
+being #f while the cursor is in the output; #f without such a buffer."
+  (%query (list 'output-typed name)))
+(define* (output-set-input name text #:optional (cursor (string-length text)))
+  "Put TEXT in the place of what is typed there, the cursor at CURSOR."
+  (%request (list 'output-set-input name text cursor)))
+(define (output-folder name folder)
+  "Say which FOLDER output buffer NAME is about: searches start there."
+  (%request (list 'output-folder name folder)))
 
 (define (output-edit name)
   "Make all of output buffer NAME editable as text (output-clear makes it

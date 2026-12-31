@@ -14,6 +14,7 @@ pub mod io;
 pub mod style;
 pub mod syntax;
 pub mod table;
+pub mod terminal;
 
 pub use buffer::{Buffer, EditKind, LineEdit, Proposal, Snapshot, line_end as buffer_line_end};
 pub use helix_core;

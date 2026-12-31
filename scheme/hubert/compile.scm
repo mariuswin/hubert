@@ -25,14 +25,14 @@
           (if (has? "guix.scm") '("guix build -f guix.scm") '())
           (if (has? "flake.nix") '("nix build") '())))
 
-(define (compile-location line)
+(define* (compile-location line #:optional (root compile-root))
   ;; (path line col) for the first file:line[:col] in LINE naming a file
-  ;; that exists, with line and col 0-based; else #f.
+  ;; that exists (below ROOT), with line and col 0-based; else #f.
   (let loop ((start 0))
     (let ((m (string-match "([^ \t:()'\"<>]+):([0-9]+)(:([0-9]+))?" line start)))
       (and m
            (let* ((name (match:substring m 1))
-                  (path (if (string-prefix? "/" name) name (string-append compile-root "/" name))))
+                  (path (if (string-prefix? "/" name) name (string-append root "/" name))))
              (if (and (file-exists? path) (not (file-is-directory? path)))
                  (list path
                        (max 0 (- (string->number (match:substring m 2)) 1))

@@ -197,13 +197,13 @@ The main procedures (docstrings in the sources):
 | `(process-start-json id program arg ...)`, `(process-send-json id data)`, `(window-id)` | A JSON-RPC child (a language server): messages arrive as data, objects as alists, arrays as vectors |
 | `(with-environment path proc)`, `(environment-command vars argv)`, `(known-environment path)` | The variables of a project's environment, once they are known (`'()`: none), and a command run with them |
 | `(later window thunk)` | Run something soon, as an event of that window |
-| `(output-buffer name [show])`, `(output-append name text)`, `(output-clear name)`, `(output-type name file-name)`, `(output-input name)`, `(output-take-input name)`, `(output-edit name)`, `(output-text name)`, `(edit-page! name apply)`, `(editor-context)`, `(cursor-lines)` | Buffers that Scheme writes to, read-only or with room to type below (the text above is protected, output goes in above what you type), shown plain or as a file of a name would be (`"page.md"`: highlighted, its markup rendered); the file, cursor and selection you are looking at; the text of every line a cursor or selection is on; a page edited as text, `apply` getting the old and the new lines on Ctrl+S (Escape puts it back) |
+| `(output-buffer name [show])`, `(output-append name text)`, `(output-clear name)`, `(output-type name file-name)`, `(output-input name)`, `(output-take-input name [remove])`, `(output-typed name)`, `(output-set-input name text)`, `(output-folder name folder)`, `(output-edit name)`, `(output-text name)`, `(edit-page! name apply)`, `(editor-context)`, `(cursor-lines)` | Buffers that Scheme writes to, read-only or with room to type below (the text above is protected, output goes in above what you type), shown plain or as a file of a name would be (`"page.md"`: highlighted, its markup rendered); the file, cursor and selection you are looking at; the text of every line a cursor or selection is on; a page edited as text, `apply` getting the old and the new lines on Ctrl+S (Escape puts it back) |
 | `(propose path old new)`, `(answer-proposal accept?)`, `(proposal-here?)`, `(set-agent-cursor! path [pos])` | Proposed edits: in the text and the undo history at once, as one step, marked (face `proposal`, the old text below in `proposal.old`, in a rendered table as rows in its columns) until you answer; accepting drops the marks, so one undo takes the change back; rejecting puts the old text back. Commands `accept-proposal`, `reject-proposal`, `next-proposal`. The agent's cursor shows where it reads or writes, in its own colour (`agent-cursor`) |
 | `(dired-state)`, `(dired-entries)`, `(dired-do op arg ...)` | The file browser's state and view (see `files.scm`) |
 | `(define-option name default "doc" [choices])`, `(option 'name)`, `(set-option! 'name value)` | Options (Ctrl+Shift+P `set-option` changes them too) |
 | `(define-theme ...)`, `(define-palette-theme ...)`, `(apply-theme 'name)` | Colour schemes (`themes.scm`) |
 | `(set-status-line! context left right [separator])`, `(define-status-segment (name) body ...)` | The status line |
-| `(add-hook! 'after-command proc)`, `'option-changed`, `'dired-visit`, `'process-output`, `'process-exit`, `'proposal-answered`, `'repl-input`, `'environment-changed`, `'tick` (every 10 s) | Hooks |
+| `(add-hook! 'after-command proc)`, `'option-changed`, `'dired-visit`, `'process-output`, `'process-exit`, `'shell-event`, `'proposal-answered`, `'repl-input`, `'environment-changed`, `'tick` (every 10 s) | Hooks |
 | `(run-command 'name)`, `(all-commands)`, `(keys-for-command 'name)` | The registry |
 
 **Flavours.** `(set-option! 'flavour 'paper)`, first thing in `init.scm`,
@@ -435,17 +435,42 @@ File lists come from `fd` and content search from `rg`, which must be on
 
 ### Shell page
 
-**Alt+S** (`shell`) turns to the `*shell*` page, which starts in the
-folder you are looking at. Write a command after the prompt; **Enter** runs
-it with `sh` there and its output (stderr too) goes in above, with
-`[exit N]` when it fails. `cd` changes the page's folder. While a command
-runs, Enter sends the line you wrote to its input; **Ctrl+C** stops it
-with everything it started (with a selection, Ctrl+C copies);
-**Ctrl+R** picks an earlier command. Output arrives in whole lines, and
-programs see no terminal (no colours, no full-screen programs: those run
-in a terminal). The page is an output buffer and a buffer keymap,
-`scheme/hubert/shell.scm`, a hundred lines. Commands have the tools of the
-project whose folder the page is in
+**Alt+S** (`shell`) turns to the `*shell*` page: a Bash of your own, with
+your `~/.bashrc`, in the folder you are looking at. What you write after
+the prompt is text like any other; **Enter** runs it. Colours, progress
+bars and programs that ask something work as in a terminal, and `[exit N]`
+shows when a command failed.
+
+| Keys | Action |
+|---|---|
+| Enter | Run the command, or send the line to the program that runs. In the output: open the file, folder or address under the cursor (also Ctrl+click) |
+| Shift+Enter | A new line in the command |
+| Up, Down | Earlier and later commands that start with what you typed (in a command of several lines: move, until its first or last) |
+| Ctrl+R | Pick an earlier command; the history is kept over restarts |
+| Tab | Complete, as Bash does; a picker shows several choices |
+| Ctrl+C | Stop the program; copy, if something is selected; at the prompt, drop the line |
+| Ctrl+D | End of input for the program that runs |
+| Alt+S, Alt+Shift+S | The next shell page, a new one |
+| Ctrl+W | Close the page (asks if something runs) |
+| F8, Shift+F8 | The next and previous place (`FILE:LINE`) in the last output |
+
+A password goes straight to the program that asks (`sudo`, `ssh`, `git`):
+it is not shown, not in the buffer and not in the history. A program that
+takes single keys (Python, `fzf --height`) gets them, all but Alt and
+Ctrl+Shift chords. One that wants the whole screen (`htop`, `vim`) waits:
+**Enter** shows it in `(option 'terminal)`, and the page goes on when it
+ends. `git commit` opens its message in Hubert. A command that starts with
+a space is not remembered. If a command took over ten seconds and you are
+elsewhere, a message says that it ended. Commands without a key:
+`shell-suspend` (then `fg` or `bg`), `shell-kill`.
+
+Options: `shell-lines` (how many a page keeps, 100000),
+`shell-history-size` (10000), `shell-full-screen` (`'ask` or `'open`),
+`shell-program` (a Bash) and `shell-variables`, set after your
+`~/.bashrc`: pagers are `cat`, because the page scrolls, and `EDITOR` is
+Hubert. The colours are the theme's; the faces `ansi.red`,
+`ansi.bright-red` … change them. The page is `scheme/hubert/shell.scm`.
+Commands have the tools of the project whose folder the page is in
 ([Project environments](#project-environments)).
 
 ### REPL
@@ -668,7 +693,7 @@ play. The commands are Scheme (`scheme/hubert/images.scm`).
 | `render/` | `hubert-render`: the layout engine (styled runs, mixed font sizes, pixel tab stops, pixel soft wrap, hit-testing by x, height index, line cache, viewport-only layout), the theme and the GPUI editor element |
 | `guile-sys/` | `hubert-guile-sys`: links libguile-3.0, a C shim over the macros of `libguile.h` |
 | `guile/` | `hubert-guile`: the safe boundary (start-up, guarded calls and loads, plain data both ways) |
-| `app/` | The `hubert` binary (window, buffers, status line, key dispatcher, Scheme thread, file commands, pickers and search sources, file browser, image viewer, scroll benchmark) and `hubert-gen-text`; `build.rs` compiles the built-in Scheme |
+| `app/` | The `hubert` binary (window, buffers, status line, key dispatcher, Scheme thread, file commands, pickers and search sources, file browser, image viewer, shell pages and their terminals, scroll benchmark) and `hubert-gen-text`; `build.rs` compiles the built-in Scheme |
 | `scheme/hubert/` | The built-in Scheme: runtime and event loop, options and the status line, colour schemes, built-in commands and default keymaps, searches, file browser |
 | `vendor/gpui_platform_linux/` | GPUI's Linux backend 0.3.0 with a small patch that exposes physical key codes (`vendor/README.md`) |
 | `bench/` | Scroll benchmark script and recorded results |
