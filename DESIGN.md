@@ -936,6 +936,11 @@ its own repository; what is described here is the editor side.
   aligned in the text while a proposal in it waits.
   `accept-proposal`, `reject-proposal`, `next-proposal`; the
   `proposal-answered` hook tells the agent what you did.
+- An edit of a file of Scheme that would give the agent more to do (a new
+  `#:ai`, another level, a `register-command!`) is asked for in a dialog of
+  its own, by the command's name, before it becomes a proposal. It is a
+  help for the eye, not a wall: Scheme code can do anything once you
+  accept it.
 - The agent's cursor shows where it reads or writes, in its own colour
   (`agent-cursor`), moved through edits.
 

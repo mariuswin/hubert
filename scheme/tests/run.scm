@@ -157,6 +157,30 @@
     (test-assert "the editor's refusal is an error"
       (and (eq? 'error (cadr r)) (string-contains (cddr r) "old does not occur in the file"))))
   (test-equal "not in ~/pass" 'error (car (pe "~/pass/bank.scm" "me" "you")))
+  ;; What gives the agent more to do is asked for on its own.
+  (let ((file (string-append project "/config.scm")))
+    (define (asks? old new)
+      ;; What the first request is: a question, or the proposal at once.
+      (let ((r (answered (lambda () (pe "config.scm" old new)) 1)))
+        (case (car (car r)) ((propose) #f) (else (car r)))))
+    (write-file file "(define-command (wipe) \"Wipe.\" #:ai 'ask\n  (x))\n(define-command (safe) \"Safe.\"\n  (y))\n")
+    (test-equal "what a file lets the agent do" '("wipe: #:ai 'ask") (ai-grants (file-text* file)))
+    (test-assert "a new #:ai is asked for, by the command's name"
+      (let ((q (asks? "\"Safe.\"" "\"Safe.\" #:ai 'free")))
+        (and q (string-contains (format "~s" q) "safe: #:ai 'free") (string-contains (format "~s" q) "Cancel"))))
+    (test-assert "so is another level alone" (asks? "'ask" "'free"))
+    (test-assert "and one put together from two edits"
+      (begin (write-file file "(define-command (safe) \"Safe.\" #:a\n  (y))\n") (asks? "#:a" "#:ai 'free")))
+    (test-assert "and a command registered by hand" (asks? "(y))" "(y))\n(register-command! 'z \"Z\" z 'scheme '() 'free)"))
+    (write-file file "(define-command (wipe) \"Wipe.\" #:ai 'ask\n  (x))\n")
+    (test-assert "other changes are not" (not (asks? "(x)" "(y)")))
+    (test-assert "nor taking it away" (not (asks? " #:ai 'ask" "")))
+    (write-file (string-append project "/notes.md") "one\n")
+    (test-assert "nor prose about it"
+      (eq? 'propose (caar (answered (lambda () (pe "notes.md" "one" "#:ai 'free")) 1))))
+    (let ((r (answered (lambda () (pe "config.scm" "'ask" "'free")) 1)))
+      (test-assert "Cancel proposes nothing, and the agent is told"
+        (and (eq? 'error (cadr r)) (string-contains (cddr r) "the user declined")))))
   (let* ((notes '())
          (hook (lambda (n) (set! notes (cons n notes)))))
     (add-hook! 'proposal-answered hook)

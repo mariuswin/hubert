@@ -153,11 +153,62 @@ answer when the command is 'ask."
 
 ;;; ----- proposals ----------------------------------------------------------
 
+;; A change to a file of Scheme can give the agent more commands (#:ai). It
+;; is easy to miss in a long edit, so it is asked for on its own.
+
+(define ai-mark-rx
+  ;; A command's head, a #:ai with its level, a register-command! with its line.
+  (make-regexp "\\(define-command[ \t\r\n]+\\(([^][ \t\r\n()]+)|#:ai[ \t\r\n]+([^ \t\r\n()]+)|(\\(register-command![^\n]*)"))
+
+(define (ai-grants text)
+  "What the Scheme code TEXT lets the agent do: a list of lines, such as
+\"archive-mail: #:ai 'ask\"."
+  (let loop ((at 0) (name "a command") (out '()))
+    (let ((m (regexp-exec ai-mark-rx text at)))
+      (cond ((not m) (reverse out))
+            ((match:substring m 1) => (lambda (n) (loop (match:end m) n out)))
+            ((match:substring m 2)
+             => (lambda (level)
+                  (loop (match:end m) name
+                        (if (string=? level "'never") out (cons (format "~a: #:ai ~a" name level) out)))))
+            (else (loop (match:end m) name (cons (match:substring m 3) out)))))))
+
+(define (new-ai-grants path old new)
+  ;; Those replacing OLD with NEW in PATH would add. The whole file counts,
+  ;; not only NEW: an edit may change only the level after a #:ai.
+  (if (exists (lambda (end) (string-suffix? end path)) '(".md" ".markdown" ".org" ".txt"))
+      '()                               ; prose about it
+      (let* ((before (or (buffer-text path)
+                         (and (file-exists? path) (call-with-input-file path get-string-all*))
+                         ""))
+             (at (and (not (string=? old "")) (string-contains before old)))
+             (after (if at
+                        (string-append (substring before 0 at) new
+                                       (substring before (+ at (string-length old)) (string-length before)))
+                        (string-append before new)))
+             (had (ai-grants before)))
+        (filter (lambda (g) (not (member g had))) (ai-grants after)))))
+
+(define (propose-for-agent path old new)
+  "Like propose, for an edit the agent made. One that lets the agent do
+more than now is asked for first, with Cancel preselected; the proposal
+then waits for you as any other."
+  (let ((grants (new-ai-grants path old new)))
+    (if (or (null? grants)
+            (eqv? 0 (ask "The agent wants to change what it may do itself"
+                         (visible-text
+                          (format "In ~a:~%~{  ~a~%~}'free runs at once, 'ask asks you each time. If you go on, the change is proposed in the buffer; accept it there."
+                                  (abbreviate path) grants))
+                         '("Show the change" "Cancel")
+                         #t)))
+        (propose path old new)
+        "the user declined: it changes what the agent may do (#:ai)")))
+
 (define-command (propose-edit path old new)
   "Propose replacing OLD with NEW in the text file PATH. OLD must occur exactly once (copy it from read-file, with enough lines around it); for a new or empty file OLD is empty. The change shows in the user's buffer and they accept or reject it, maybe after changing it; you are told with their next message. Make one proposal per place."
   #:ai 'free
   (let* ((p (agent-path 'propose-edit path))
-         (r (propose p old new)))
+         (r (propose-for-agent p old new)))
     (if (string? r)
         (error 'propose-edit r)
         (format "Proposed (number ~a) in ~a. The user answers it in the buffer." r (abbreviate p)))))
