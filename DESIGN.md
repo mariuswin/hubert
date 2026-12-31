@@ -518,6 +518,14 @@ flavour can use it, and settings after it win.
 - A centred column: `measure` sets the text width in characters (the width
   of "0" in the text face, the CSS `ch` unit); soft wrap follows it. Applies
   to text and the file browser.
+- `page-drawing` (off by default): a picture at the top of the page, the
+  text column a sheet over its lower part, with a hairline around it. The
+  view counts the space above the first line as part of that line
+  (`ViewLayout::set_head`), so scrolling, the scrollbar and the cursor need
+  to know nothing of the picture. It is decoded once, on the object workers;
+  it is half as wide again as the sheet and at most a third of the window's
+  height. `page-drawing-in` lists the files that have it; the agent's page
+  and the REPL never do.
 - `status-style`: `bar`, `running-head` (a small centred header: file name
   and an unsaved dot, `set-running-head!`) or `none`; without the bar,
   messages appear in the bottom margin for four seconds.

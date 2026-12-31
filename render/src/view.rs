@@ -126,6 +126,9 @@ pub struct ViewLayout<L> {
     row_height: f32,
     style_key: u64,
     viewport_height: f32,
+    /// Empty space above the first line (the page's drawing shows in it).
+    /// It counts as part of that line's height, so it scrolls with the text.
+    head: f32,
     /// Goal x for Up/Down: kept across vertical moves, reset by others.
     pub goal_x: Option<f32>,
     visible: Vec<VisibleLine<L>>,
@@ -141,6 +144,7 @@ impl<L: Clone> ViewLayout<L> {
             row_height,
             style_key: 0,
             viewport_height: 0.0,
+            head: 0.0,
             goal_x: None,
             visible: Vec::new(),
         }
@@ -181,6 +185,22 @@ impl<L: Clone> ViewLayout<L> {
             self.heights.reset(lines, row_height);
             self.goal_x = None;
         }
+    }
+
+    /// Sets the empty space above the first line.
+    pub fn set_head(&mut self, head: f32) {
+        if head != self.head {
+            if !self.heights.is_empty() {
+                self.heights.set(0, (self.heights.get(0) - self.head).max(1.0) + head);
+            }
+            self.head = head;
+            self.clamp_scroll();
+        }
+    }
+
+    /// The space above `line` that belongs to it.
+    fn above(&self, line: usize) -> f32 {
+        if line == 0 { self.head } else { 0.0 }
     }
 
     /// Applies line edits from the buffer to the height index.
@@ -226,7 +246,7 @@ impl<L: Clone> ViewLayout<L> {
         let (layout, text) =
             self.cache.get_or_build(&text, key, wrap, || LineLayout::build(&text, &style, shaper, wrap));
         if line < self.heights.len() {
-            self.heights.set(line, layout.height());
+            self.heights.set(line, layout.height() + self.above(line));
         }
         (layout, text)
     }
@@ -239,17 +259,19 @@ impl<L: Clone> ViewLayout<L> {
         // The anchor line's estimate may have been too tall.
         loop {
             let (layout, _) = self.layout_line(rope, self.scroll.line, shaper);
-            if self.scroll.offset < layout.height() || self.scroll.line + 1 >= lines {
-                self.scroll.offset = self.scroll.offset.min((layout.height() - 1.0).max(0.0));
+            let height = layout.height() + self.above(self.scroll.line);
+            if self.scroll.offset < height || self.scroll.line + 1 >= lines {
+                self.scroll.offset = self.scroll.offset.min((height - 1.0).max(0.0));
                 break;
             }
-            self.scroll.offset -= layout.height();
+            self.scroll.offset -= height;
             self.scroll.line += 1;
         }
         let mut y = -self.scroll.offset;
         let mut line = self.scroll.line;
         while y < self.viewport_height && line < lines {
             let (layout, text) = self.layout_line(rope, line, shaper);
+            y += self.above(line);
             let h = layout.height();
             self.visible.push(VisibleLine { line, y, layout, char_start: rope.line_to_char(line), text });
             y += h;
@@ -302,7 +324,7 @@ impl<L: Clone> ViewLayout<L> {
         } else if self.scroll.line >= n {
             self.scroll = ScrollAnchor { line: n - 1, offset: 0.0 };
         } else if self.scroll.line == n - 1 {
-            self.scroll.offset = 0.0;
+            self.scroll.offset = self.scroll.offset.min(self.above(n - 1));
         }
     }
 
@@ -326,7 +348,9 @@ impl<L: Clone> ViewLayout<L> {
         let (line, layout, _, byte) = self.locate(rope, pos, shaper);
         let (row, _) = layout.position_of_byte(byte);
         let top = layout.rows[row].y;
-        let bottom = top + layout.rows[row].height;
+        let bottom = top + layout.rows[row].height + self.above(line);
+        // The first row brings the space above it into view.
+        let top = if top > 0.0 { top + self.above(line) } else { top };
         let cursor_top = ScrollAnchor { line, offset: top };
         if cursor_top.before(&self.scroll) {
             self.scroll = cursor_top;
@@ -344,7 +368,7 @@ impl<L: Clone> ViewLayout<L> {
                 }
                 l -= 1;
                 let (lay, _) = self.layout_line(rope, l, shaper);
-                let h = lay.height();
+                let h = lay.height() + self.above(l);
                 if h >= remaining {
                     break ScrollAnchor { line: l, offset: h - remaining };
                 }
@@ -465,6 +489,39 @@ mod tests {
         assert_eq!(v.visible()[0].y, -5.0);
         assert_eq!(v.visible().len(), 11);
         assert!(v.cache.len() <= 21);
+    }
+
+    #[test]
+    fn the_space_above_the_first_line_scrolls_with_the_text() {
+        let rope = text_of(50, |i| format!("line {i}"));
+        let mut v = view(&rope, None, 200.0);
+        v.set_head(100.0);
+        v.layout_viewport(&rope, &mut FakeShaper);
+        assert_eq!((v.visible()[0].line, v.visible()[0].y), (0, 100.0));
+        assert_eq!(v.cursor_point(&rope, 0).unwrap().1, 100.0);
+        // Half of it scrolled away.
+        v.scroll_by(60.0);
+        v.layout_viewport(&rope, &mut FakeShaper);
+        assert_eq!((v.visible()[0].line, v.visible()[0].y), (0, 40.0));
+        assert_eq!(v.scroll_y(), 60.0);
+        // Past it the next line starts where it would without it.
+        v.scroll_by(60.0);
+        v.layout_viewport(&rope, &mut FakeShaper);
+        assert_eq!((v.visible()[0].line, v.visible()[0].y), (1, 0.0));
+        // The cursor on the first line brings all of it back.
+        v.autoscroll(&rope, 0, &mut FakeShaper);
+        assert_eq!(v.scroll, ScrollAnchor::default());
+        // Down again: the cursor's line ends at the viewport's bottom.
+        let pos = rope.line_to_char(8);
+        v.autoscroll(&rope, pos, &mut FakeShaper);
+        v.layout_viewport(&rope, &mut FakeShaper);
+        let (_, y, h) = v.cursor_point(&rope, pos).unwrap();
+        assert_eq!(y + h, 200.0);
+        // Gone again without a drawing.
+        v.set_head(0.0);
+        v.scroll_to_y(0.0);
+        v.layout_viewport(&rope, &mut FakeShaper);
+        assert_eq!(v.visible()[0].y, 0.0);
     }
 
     #[test]

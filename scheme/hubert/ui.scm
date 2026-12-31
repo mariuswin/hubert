@@ -103,6 +103,19 @@ like consult: Alt+. previews, line search follows the selection), 'window
   "Width of the text column in characters (the width of \"0\"), centred in
 the window; #f uses the full width.")
 
+(define-option page-drawing #f
+  "A picture at the top of the page, the text column laid over its lower
+part: a file name (best a PNG with a transparent background, about 2200
+pixels wide and a quarter as high), or #f. It scrolls with the text and
+shows only with a measure.")
+
+(define-option page-drawing-in '("md" "markdown" "org" "txt")
+  "The files that have page-drawing: a list of extensions, \"/\" for folders.")
+
+(define (send-page-drawing!)
+  (let ((file (option 'page-drawing)))
+    (%request (list 'page-drawing (and file (expand-home file)) (option 'page-drawing-in)))))
+
 (define-option status-style 'bar
   "What sits around the text: 'bar (a status line at the bottom),
 'running-head (a quiet header above the text, like a paper's page header;
@@ -135,6 +148,14 @@ fill-paragraph.")
        (unless (or (not value) (and (integer? value) (> value 0)))
          (error 'measure "expected a positive integer or #f" value))
        (%request (list 'measure value)))
+      ((page-drawing)
+       (unless (or (not value) (string? value))
+         (error 'page-drawing "expected a file name or #f" value))
+       (send-page-drawing!))
+      ((page-drawing-in)
+       (unless (and (list? value) (for-all string? value))
+         (error 'page-drawing-in "expected a list of file extensions" value))
+       (send-page-drawing!))
       ((status-style) (%request (list 'status-style value))))))
 
 (define (set-running-head! context segments)

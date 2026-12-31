@@ -189,6 +189,9 @@ pub struct Editor {
     /// Text column width in characters (the width of "0" in the default
     /// face), centred in the element; None uses the full width.
     pub measure: Option<usize>,
+    /// A drawing at the top of the page, the text column laid over its
+    /// lower part; only with a [`Self::measure`] and an object store.
+    pub drawing: Option<std::path::PathBuf>,
     /// Hard wrap while typing: (fill column in characters, markup).
     pub auto_fill: Option<(usize, Syntax)>,
     /// For a buffer without a file: a file name whose language and markup
@@ -266,6 +269,7 @@ impl Editor {
             paint_background: true,
             highlighting: true,
             measure: None,
+            drawing: None,
             auto_fill: None,
             page_type: None,
             markup: None,

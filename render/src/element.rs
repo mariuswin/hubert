@@ -18,6 +18,7 @@ use gpui::{
 use crate::editor::{Editor, FrameSample};
 use crate::gpui_shaper::{GpuiShaper, MarkupContext, hsla};
 use crate::layout::{LineLayout, PieceKind};
+use crate::objects::{ObjectKey, ObjectState};
 
 pub const SCROLLBAR_WIDTH: f32 = 10.0;
 
@@ -38,6 +39,7 @@ pub struct Prepainted {
     labels: Vec<(Bounds<Pixels>, ShapedLine)>,
     thumb: Option<Bounds<Pixels>>,
     background: Option<Hsla>,
+    page: Option<PageTop>,
     cursor_color: Hsla,
     scrollbar_color: Hsla,
     show_cursor: bool,
@@ -46,6 +48,39 @@ pub struct Prepainted {
     layout_us: u32,
     shaped: u32,
     started: Instant,
+}
+
+/// The drawing at the top of the page and the sheet of text over it.
+struct PageTop {
+    drawing: Option<(Bounds<Pixels>, Arc<RenderImage>)>,
+    sheet: Bounds<Pixels>,
+    paper: Hsla,
+    line: Hsla,
+}
+
+/// Where a page's drawing goes, in pixels from the page's top left.
+#[derive(Debug, PartialEq)]
+struct PageTopLayout {
+    /// The drawing: x, y, width, height.
+    drawing: (f32, f32, f32, f32),
+    /// The top of the sheet, below which the text begins.
+    sheet_top: f32,
+}
+
+/// The sheet's space beside the text, where the window has room for it.
+const SHEET_MARGIN: f32 = 32.0;
+
+/// Lays out a drawing of `natural` size on a page of `page` size around a
+/// sheet `sheet_w` wide: wider than the sheet, so that it shows on both
+/// sides, and never more than a third of the page's height.
+fn page_top(natural: (f32, f32), page: (f32, f32), sheet_w: f32) -> PageTopLayout {
+    let aspect = natural.1 / natural.0.max(1.0);
+    let w = (sheet_w * 1.5).min(page.0).min(natural.0).min(page.1 / 3.0 / aspect.max(0.01)).max(1.0);
+    let h = w * aspect;
+    PageTopLayout {
+        drawing: (((page.0 - w) / 2.0).round(), 8.0, w.round(), h.round()),
+        sheet_top: (8.0 + h * 0.72).round(),
+    }
 }
 
 impl Element for EditorElement {
@@ -105,6 +140,19 @@ impl Element for EditorElement {
             let left = pad + ((avail - text_w) / 2.0).max(0.0);
             let text_origin = point(bounds.origin.x + px(left), bounds.origin.y + px(pad * 0.5));
             let text_h = (f32::from(bounds.size.height) - pad * 0.5).max(1.0);
+            // The page's drawing and the space it takes above the text.
+            let page_w = f32::from(bounds.size.width) - bar;
+            let sheet_w = (text_w + 2.0 * SHEET_MARGIN).min(page_w);
+            let top = ed.drawing.as_ref().filter(|_| ed.measure.is_some()).zip(ed.objects.as_ref()).and_then(
+                |(path, store)| {
+                    let scale = (window.scale_factor() * 100.0) as u32;
+                    let (id, state) = store.get(&ObjectKey::Image { path: path.clone(), scale });
+                    let ObjectState::Ready { width, height, .. } = state else { return None };
+                    let layout = page_top((width, height), (page_w, f32::from(bounds.size.height)), sheet_w);
+                    Some((layout, store.image(id)?))
+                },
+            );
+            ed.view.set_head(top.as_ref().map_or(0.0, |(l, _)| l.sheet_top + pad));
             ed.text_bounds = Some(Bounds::new(text_origin, size(px(text_w), px(text_h))));
             let row_height = ed.style.row_height();
             let wrap = ed.soft_wrap.then_some(text_w);
@@ -221,6 +269,23 @@ impl Element for EditorElement {
                 }
             }
 
+            let page = top.map(|(l, image)| {
+                let y = bounds.origin.y - px(ed.view.scroll_y() as f32);
+                let (dx, dy, w, h) = l.drawing;
+                let at = Bounds::new(point(bounds.origin.x + px(dx), y + px(dy)), size(px(w), px(h)));
+                let sheet_y = (y + px(l.sheet_top)).max(bounds.origin.y - px(2.0));
+                let sheet_x = text_origin.x - px((sheet_w - text_w) / 2.0);
+                PageTop {
+                    drawing: (at.bottom() > bounds.top()).then_some((at, image)),
+                    sheet: Bounds::new(
+                        point(sheet_x, sheet_y),
+                        size(px(sheet_w), (bounds.bottom() - sheet_y + px(2.0)).max(px(0.0))),
+                    ),
+                    paper: hsla(ed.theme.background),
+                    line: hsla(math_color).opacity(0.22),
+                }
+            });
+
             // Scrollbar thumb from the height index.
             let range = ed.view.scroll_range();
             let thumb = (range > 0.0 && ed.show_scrollbar).then(|| {
@@ -248,6 +313,7 @@ impl Element for EditorElement {
                 agent_cursor_color: hsla(ed.theme.agent_cursor),
                 labels,
                 thumb,
+                page,
                 background: ed.paint_background.then(|| hsla(ed.theme.background)),
                 cursor_color: hsla(ed.theme.cursor),
                 scrollbar_color: hsla(ed.theme.scrollbar),
@@ -278,6 +344,15 @@ impl Element for EditorElement {
             window.paint_quad(fill(bounds, bg));
         }
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if let Some(page) = &p.page {
+                if let Some((at, image)) = &page.drawing {
+                    let _ = window.paint_image(*at, *at, Corners::default(), image.clone(), 0, false);
+                }
+                // The sheet covers the drawing's lower part, a hairline
+                // around it.
+                window.paint_quad(fill(page.sheet, page.line));
+                window.paint_quad(fill(page.sheet.inset(px(1.0)), page.paper));
+            }
             for (y, layout) in &p.lines {
                 paint_backgrounds(layout, p.text_origin, *y, window, cx);
             }
@@ -458,4 +533,25 @@ fn zero_width(ed: &mut Editor, style_key: u64, window: &mut Window) -> f32 {
     let w = ts.advance(ts.resolve_font(&s.font), s.size, '0').map_or(fallback, |a| f32::from(a.width));
     ed.zero_width = Some((style_key, w));
     w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_drawing_shows_beside_the_sheet_and_fits_the_page() {
+        // A wide window: half as wide again as the sheet, centred.
+        let l = page_top((2200.0, 440.0), (1900.0, 1000.0), 800.0);
+        assert_eq!(l.drawing, (350.0, 8.0, 1200.0, 240.0));
+        assert!(l.sheet_top > 8.0 && l.sheet_top < 248.0);
+        // Half a screen: no wider than the page.
+        let l = page_top((2200.0, 440.0), (900.0, 1000.0), 800.0);
+        assert_eq!(l.drawing.2, 900.0);
+        // A low window: no more than a third of its height.
+        let l = page_top((2200.0, 440.0), (1900.0, 300.0), 800.0);
+        assert_eq!(l.drawing.3, 100.0);
+        // Never larger than the drawing itself.
+        assert_eq!(page_top((400.0, 100.0), (1900.0, 1000.0), 800.0).drawing.2, 400.0);
+    }
 }

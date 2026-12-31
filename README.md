@@ -221,6 +221,35 @@ The pieces work alone too: `(set-option! 'measure 80)` (Ctrl+Shift+P
 `'none`), `(set-fonts! 'text '("Libertinus Serif") 'code '("Cascadia Code")
 'size 18)`, `(set-running-head! 'text '((name modified)))`.
 
+**A drawing on the page.** `(set-option! 'page-drawing "~/village.png")`
+puts a picture at the top of the page, with the text column laid over its
+lower part. It scrolls away with the text:
+
+<p align="center">
+  <img src="docs/img/page-drawing.png" alt="A Markdown page in the paper flavour: a pen drawing of hills, trees and a church spire at the top, the text on a sheet laid over its lower part" width="860"><br>
+  <sub>A Markdown file in the paper flavour with a <code>page-drawing</code>: a detail of an etching by Augustin Hirschvogel, 1546 (Cleveland Museum of Art, CC0).</sub>
+</p>
+
+It shows with a `measure`, in the files `page-drawing-in` lists
+(`'("md" "markdown" "org" "txt")`; add `"/"` for folders). A PNG with a
+transparent background, about 2200 pixels wide and a third as high, works
+best; [schemium](https://github.com/mariuswin/schemium) has two and a script
+that makes one from a scanned etching. No picture comes with Hubert.
+
+**Like a code editor.** The same Hubert with one monospaced face, the full
+width and dark colours, here in the flavours of
+[schemium](https://github.com/mariuswin/schemium#flavours), beside its browser
+and a terminal:
+
+| Nord | Catppuccin | Gruvbox |
+|---|---|---|
+| ![Hubert in Nord's cool greys and blues, beside a web page and a terminal](https://raw.githubusercontent.com/mariuswin/schemium/main/docs/media/flavour-nord.png) | ![The same in Catppuccin's dark violet and pastel colours](https://raw.githubusercontent.com/mariuswin/schemium/main/docs/media/flavour-catppuccin.png) | ![The same in Gruvbox's warm browns and yellow](https://raw.githubusercontent.com/mariuswin/schemium/main/docs/media/flavour-gruvbox.png) |
+
+`nord` and `gruvbox-dark` are themes of Hubert's; Catppuccin is a palette in
+[schemium's settings](https://github.com/mariuswin/schemium/blob/main/my/settings.scm),
+and the flavour itself is 12 lines of its
+[init.scm](https://github.com/mariuswin/schemium/blob/main/config/hubert/init.scm).
+
 A flavour of your own is a `define-flavour` in `init.scm`, and it can go as
 far as you like:
 

@@ -172,6 +172,9 @@ pub struct Settings {
     soft_wrap: bool,
     status_style: StatusStyle,
     measure: Option<usize>,
+    /// The drawing at the top of pages, and the file extensions that have
+    /// it ("/" for folders).
+    drawing: Option<(PathBuf, Vec<String>)>,
     auto_fill: Option<(usize, Vec<String>)>,
     markup_rules: HashMap<String, Arc<Rules>>,
     render_markup: Vec<String>,
@@ -191,6 +194,7 @@ pub fn is_global(kind: &str) -> bool {
             | "fonts"
             | "measure"
             | "auto-fill"
+            | "page-drawing"
             | "markup-rules"
             | "reload-objects"
             | "render-markup"
@@ -242,6 +246,7 @@ pub struct Workspace {
     status_style: StatusStyle,
     /// Text column width in characters for every editor (None: full width).
     measure: Option<usize>,
+    drawing: Option<(PathBuf, Vec<String>)>,
     /// Auto-fill from Scheme: fill column and the file extensions it is on for.
     auto_fill: Option<(usize, Vec<String>)>,
     /// Rendered markup: rules per syntax name, and the extensions it is on for.
@@ -310,6 +315,7 @@ impl Workspace {
             window: window.window_handle(),
             status_style: StatusStyle::Bar,
             measure: None,
+            drawing: None,
             auto_fill: None,
             markup_rules: HashMap::new(),
             render_markup: Vec::new(),
@@ -448,7 +454,9 @@ impl Workspace {
         let rule = self.auto_fill.clone();
         let markup = self.markup_for(&e, cx);
         let objects = self.objects.clone();
+        let drawing = self.drawing.clone();
         e.update(cx, |e, cx| {
+            e.drawing = drawing_for(e, drawing.as_ref());
             apply_auto_fill(e, rule.as_ref());
             e.set_markup(markup, cx);
             e.set_objects(objects, cx);
@@ -815,7 +823,12 @@ impl Workspace {
         let b = cx.new(|cx| FileBrowser::new(dir.clone(), theme, style, window, cx));
         let editor = b.read(cx).editor.clone();
         let measure = self.measure;
-        editor.update(cx, |e, _| e.measure = measure);
+        let (drawing, objects) = (folder_drawing(self.drawing.as_ref()), self.objects.clone());
+        editor.update(cx, |e, cx| {
+            e.measure = measure;
+            e.drawing = drawing;
+            e.set_objects(objects, cx);
+        });
         self._subs.push(cx.observe(&editor, |_, _, cx| cx.notify()));
         self._subs.push(cx.subscribe_in(&b, window, |ws, _, ev: &DiredEvent, _, cx| match ev {
             DiredEvent::Message(m) => ws.set_message(m.clone(), cx),
@@ -1025,6 +1038,7 @@ impl Workspace {
             soft_wrap: self.soft_wrap,
             status_style: self.status_style,
             measure: self.measure,
+            drawing: self.drawing.clone(),
             auto_fill: self.auto_fill.clone(),
             markup_rules: self.markup_rules.clone(),
             render_markup: self.render_markup.clone(),
@@ -1043,6 +1057,7 @@ impl Workspace {
         self.soft_wrap = s.soft_wrap;
         self.status_style = s.status_style;
         self.measure = s.measure;
+        self.drawing = s.drawing;
         self.auto_fill = s.auto_fill;
         self.markup_rules = s.markup_rules;
         self.render_markup = s.render_markup;
@@ -1650,6 +1665,29 @@ impl Workspace {
                         for it in &self.items {
                             if let Item::Text(e) = it {
                                 e.update(cx, |e, _| apply_auto_fill(e, rule.as_ref()));
+                            }
+                        }
+                    }
+                    "page-drawing" => {
+                        let exts = match arg(2) {
+                            Some(Value::List(xs)) => xs.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                            _ => Vec::new(),
+                        };
+                        self.drawing = str_arg(1).map(|p| (PathBuf::from(p), exts));
+                        for it in &self.items {
+                            match it {
+                                Item::Text(e) => e.update(cx, |e, cx| {
+                                    e.drawing = drawing_for(e, self.drawing.as_ref());
+                                    cx.notify();
+                                }),
+                                Item::Dir(b) => {
+                                    let drawing = folder_drawing(self.drawing.as_ref());
+                                    b.read(cx).editor.clone().update(cx, |e, cx| {
+                                        e.drawing = drawing;
+                                        cx.notify();
+                                    });
+                                }
+                                Item::Image(_) => {}
                             }
                         }
                     }
@@ -2919,6 +2957,20 @@ fn apply_auto_fill(e: &mut Editor, rule: Option<&(usize, Vec<String>)>) {
         }
         _ => None,
     };
+}
+
+/// The drawing at the top of `e`'s page, if its file's extension has one.
+/// Buffers without a file (the agent's page, the REPL) have none.
+fn drawing_for(e: &Editor, drawing: Option<&(PathBuf, Vec<String>)>) -> Option<PathBuf> {
+    let (path, exts) = drawing?;
+    let ext = e.buffer.path()?.extension()?.to_str()?;
+    exts.iter().any(|x| x.eq_ignore_ascii_case(ext)).then(|| path.clone())
+}
+
+/// The drawing at the top of folders ("/" among the extensions).
+fn folder_drawing(drawing: Option<&(PathBuf, Vec<String>)>) -> Option<PathBuf> {
+    let (path, exts) = drawing?;
+    exts.iter().any(|x| x == "/").then(|| path.clone())
 }
 
 fn path_value(p: &Path) -> Value {
