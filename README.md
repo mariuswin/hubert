@@ -448,6 +448,23 @@ in a terminal). The page is an output buffer and a buffer keymap,
 project whose folder the page is in
 ([Project environments](#project-environments)).
 
+### Help
+
+Hubert describes itself, your `init.scm` included.
+
+| Key | Shows |
+|---|---|
+| F1, then a key | What that key runs (without running it), the keymap it is bound in, what it does below that, and the command's source |
+| Shift+F1 | Any command, option, keymap, hook or procedure, picked by name or by what it does; the name at the cursor comes first |
+| Ctrl+F1 | Every key that works where you are |
+
+The answers are on the `*help*` page: **Enter** follows the name at the
+cursor (or the first one on the line), **Backspace** goes back. An option
+shows its value, its default and the line for `init.scm`. Ctrl+Shift+P
+`recent-commands` lists what you ran last, for "what did I just press?".
+In Scheme: `(describe-name 'save)`; describe a hook of your own with
+`(define-hook! 'name "What it is for.")`.
+
 ### REPL
 
 **Alt+R** (`repl`) turns to the `*repl*` page: write Scheme after the

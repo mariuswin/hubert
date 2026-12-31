@@ -21,7 +21,7 @@ the code; how it got here is in the git history.
 | Full programmability | Guile defines commands, keymaps, hooks and options | Done; modes planned |
 | Large files | Memory-mapped large-file mode with a lazy line index | Planned (milestone 6) |
 | Multiple cursors | Selection sets from helix-core; every command acts on all selections | Selections done; commands to add cursors planned |
-| Self-documenting | Registry with docstrings, source locations and describe commands | Registry and command palette; describe commands planned |
+| Self-documenting | Registry with docstrings, source locations and describe commands | Done for keys, commands, options, keymaps, hooks and procedures; faces and an inspector planned |
 | Working with an AI agent | Commands are its tools; its edits are proposals you answer | Editor side done; the agent itself is [Schemer](https://github.com/mariuswin/schemer) |
 
 ## Scope and principles
@@ -843,8 +843,7 @@ Heavy work runs on background threads and reports back to the UI thread.
 - Search: content and project search stream from `rg` and `fd` (above).
 - Files: open and save on background threads, atomic writes (temp file,
   then rename).
-- *Planned:* LSP (a client on lsp-types; diagnostics as styled ranges,
-  completion and hover in Guile), file watching, encoding detection.
+- *Planned:* file watching, encoding detection.
 
 ## Planned: large-file mode
 
@@ -857,15 +856,31 @@ lazily. Open question: helix-core runs on ropey, so either large-file
 buffers get an adapter that loads chunks into ropes on demand, or they use
 a reduced editing model. Decide after the milestone 6 benchmarks.
 
-## Planned: self-documentation
+## Self-documentation
 
-Every command, option, face, keymap, hook and mode is a registry entry the
-editor can describe: describe-key (which command, which keymap layer
-matched), describe-command, -option, -face, -mode with jump to source,
-apropos, a command log with timings, an inspector (buffers, views, the
-keymap stack, styled ranges at the cursor, objects, queue depths, frame
-times). Built so far: the registry with docstrings, the command palette and
-the REPL (below).
+Hubert describes itself from what it runs with: `help.scm` reads the
+registries of `core.scm` (commands, options, keymaps, hooks) and Guile's
+procedures, so `init.scm` and packages are described like the built-in
+parts, and nothing is written down twice.
+
+- `describe-key` (F1) sends the request `read-key`: the UI thread gives the
+  next key, or sequence, to Scheme instead of running it, with the focus and
+  the page it was pressed on. Scheme lists every keymap searched there that
+  binds the key: the first one runs, the others are what it hides. In a
+  picker the answer is a message, since a page would close it.
+- `describe` (Shift+F1) picks from everything with a description;
+  `describe-keys` (Ctrl+F1) shows the keymaps active here as tables.
+- The answers are Markdown on the `*help*` page, an output buffer with a
+  keymap: Enter follows the name at the cursor, Backspace goes back. A name
+  that is several things (a command and its procedure) is described as each.
+- Source is found as `,source` does (The REPL, below).
+- A hook is declared with `define-hook!` (what it is for, what its
+  procedures get); an option keeps its default beside its value.
+- `recent-commands` shows the last hundred commands and their times.
+  Built-ins that Rust runs have no time: nothing waits for them.
+
+*Planned:* faces (which one is at the cursor, and why), an inspector
+(buffers, views, styled ranges, objects, queue depths, frame times).
 
 ## The REPL
 
@@ -946,7 +961,7 @@ milestone ends with something usable.
 | 1 | Core and view: buffers, GPUI window, proportional text, CUA keys, open and save; a 100,000-line file scrolls at 120 Hz at 4K | Done |
 | 2 | Styling: faces, styled ranges, mixed sizes, variable line heights, tree-sitter highlights | Done |
 | 3 | Guile: embedding, the boundary, commands and keymaps in Scheme, physical keys | Done |
-| 4 | Self-documentation: describe commands, apropos, command log, REPL server | Open (registry, command palette and REPL exist) |
+| 4 | Self-documentation: describe commands, apropos, command log, REPL server | Done but for faces and the inspector |
 | 5 | Images: inline and block objects; Markdown and Org image rules | Done, with formulas and tables |
 | 6 | Services and big files: LSP, project search, large-file mode with benchmarks | Project search done; the rest open |
 | 7 | Video: GStreamer element and frame-upload measurements | Open |

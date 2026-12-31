@@ -277,7 +277,7 @@ text stack."
 ;; An option is a named setting with a docstring and, optionally, the list
 ;; of values it may take. Code reads it with (option 'name).
 (define-record-type opt
-  (fields name (mutable value) doc choices))
+  (fields name (mutable value) doc choices default))
 
 (define *options* (make-eq-hashtable))
 
@@ -287,7 +287,7 @@ text stack."
     ((_ name default doc choices) (register-option! 'name default doc choices))))
 
 (define (register-option! name default doc choices)
-  (hashtable-set! *options* name (make-opt name default doc choices)))
+  (hashtable-set! *options* name (make-opt name default doc choices default)))
 
 (define (find-option name)
   (or (hashtable-ref *options* name #f)
@@ -314,15 +314,27 @@ text stack."
 
 (define *hooks* (make-eq-hashtable))
 
+;; What each hook is for and what its procedures get, for add-hook! and the
+;; *help* page.
+(define *hook-docs* '())
+(define (define-hook! name doc)
+  "Describe hook NAME, for the *help* page."
+  (set! *hook-docs* (append (remp (lambda (e) (eq? (car e) name)) *hook-docs*)
+                            (list (list name doc)))))
+(for-each (lambda (h) (apply define-hook! h))
+  '((after-command "A command ran: its name.")
+    (option-changed "An option got a value: its name, the value.")
+    (dired-visit "The file browser shows a folder: the folder.")
+    (process-output "A process wrote a line: the process id, the line.")
+    (process-exit "A process ended: its id, the exit code or #f.")
+    (proposal-answered "You answered the agent's edit: a note for the agent.")
+    (repl-input "`hubert --repl` sent something: the connection, the input.")
+    (environment-changed "A project's tools are loaded: the file that describes them.")
+    (current-changed "You look at something else: its path or buffer name.")
+    (tick "Every ten seconds; the status segments are refreshed after it.")))
+
 (define (add-hook! hook proc)
-  "Run PROC when HOOK happens. Hooks: after-command (with the command
-name), option-changed (name, value), dired-visit (the folder shown),
-process-output (process id, a line it wrote), process-exit (process id,
-exit code or #f), proposal-answered (a note for the agent),
-repl-input (a connection, what `hubert --repl` sent), environment-changed
-(the file that describes a project's tools, now loaded),
-current-changed (the path or buffer name you now look at), tick (every ten seconds; status segments are refreshed
-after it)."
+  "Run PROC when HOOK happens. *hook-docs* lists the hooks."
   (hashtable-update! *hooks* hook (lambda (l) (append l (list proc))) '()))
 
 (define (remove-hook! hook proc)
@@ -456,6 +468,16 @@ hidden."
 (define (install-interrupt-handler!)
   (sigaction SIGUSR2 (lambda (sig) (when *in-event* (throw 'interrupted)))))
 
+;; What ran lately, newest first: ((name times ms-or-#f) ...). The same
+;; command again only counts up.
+(define *recent-commands* '())
+(define (note-command! name ms)
+  (set! *recent-commands*
+        (if (and (pair? *recent-commands*) (eq? (caar *recent-commands*) name))
+            (cons (list name (+ 1 (cadar *recent-commands*)) ms) (cdr *recent-commands*))
+            (let ((l (cons (list name 1 ms) *recent-commands*)))
+              (if (> (length l) 100) (list-head l 100) l)))))
+
 (define (run-command-event name)
   (let ((c (find-command name)))
     (if (not c)
@@ -464,6 +486,7 @@ hidden."
           (set! *waited* #f)
           (guarded name (lambda () (call-interactively c)))
           (let ((ms (- (now-ms) t0)))
+            (note-command! name (and (not *waited*) ms))
             (when (and (> ms slow-command-ms) (not *waited*))
               (log-line "slow command ~a: ~,1f ms" name ms)))
           (guarded 'after-command (lambda () (run-hook 'after-command name)))))))
@@ -495,6 +518,7 @@ hidden."
      (run-command-event (cadr ev))
      (%request '(builtin quit)))
     ((builtin-ran)                    ; a key ran a built-in in Rust
+     (note-command! (cadr ev) #f)
      (guarded 'after-command (lambda () (run-hook 'after-command (cadr ev)))))
     ((hook)                           ; something happened in the editor
      (guarded (cadr ev) (lambda () (apply run-hook (cdr ev)))))

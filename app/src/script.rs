@@ -523,6 +523,17 @@ mod tests {
             assert_eq!(head(&next(&source)), "done");
         }
 
+        // The *help* page shows a command's source and a procedure's
+        // arguments, compiled as they are here.
+        for (name, part) in [("shell-enter", "(define-command (shell-enter)"), ("bind!", "(bind! km keys command)")] {
+            let form = format!("(message \"~a\" (help-text '{name}))");
+            assert!(link.send(Value::List(vec![Value::sym("eval"), Value::str(&form)])));
+            let v = next(&source);
+            let text = v.items()[1].as_str().unwrap_or_default().to_string();
+            assert!(text.contains(part), "{name}: {text}");
+            assert_eq!(head(&next(&source)), "done");
+        }
+
         // Every declared built-in exists in Rust.
         assert!(link.send(Value::List(vec![
             Value::sym("eval"),

@@ -43,7 +43,7 @@ details, renaming, typeahead (a type-to-select query is running)."
 
 (define (name-of path) (path-last path))
 
-(define (describe paths)
+(define (describe-paths paths)
   (if (= (length paths) 1) (name-of (car paths)) (format "~a items" (length paths))))
 
 ;; Runs BODY with S bound to the state, if a file browser is open.
@@ -199,7 +199,7 @@ selection each: the file commands then act on all of them."
 (define (file-clipboard! paths cut?)
   (set! *file-clipboard* paths)
   (set! *file-clipboard-cut* cut?)
-  (message (if cut? "Cut ~a~a to move" "Copied ~a~a") (describe paths) (key-hint 'dired-paste)))
+  (message (if cut? "Cut ~a~a to move" "Copied ~a~a") (describe-paths paths) (key-hint 'dired-paste)))
 
 (define-command (dired-copy)
   "Copy the chosen entries (or the one at the cursor) to the file clipboard."
@@ -229,7 +229,7 @@ selection each: the file commands then act on all of them."
   (with-dired (s)
     (let ((paths (targets s)))
       (when (pair? paths)
-        (let ((r (pick (format "~a ~a to" verb (describe paths)) 'mode 'fuzzy 'scheme 'path 'dedupe #t
+        (let ((r (pick (format "~a ~a to" verb (describe-paths paths)) 'mode 'fuzzy 'scheme 'path 'dedupe #t
                        'groups '("zoxide" "Recent files' folders")
                        'sources '((zoxide 0) (recent-dirs 1)))))
           (when (and r (eq? (car r) 'dir))
@@ -252,8 +252,8 @@ selection each: the file commands then act on all of them."
     (let ((paths (targets s)))
       (when (and (pair? paths)
                  (if permanent
-                     (confirm (format "Delete ~a permanently?" (describe paths)) #f "Delete")
-                     (confirm (format "Move ~a to the trash?" (describe paths)) #f "Trash")))
+                     (confirm (format "Delete ~a permanently?" (describe-paths paths)) #f "Delete")
+                     (confirm (format "Move ~a to the trash?" (describe-paths paths)) #f "Trash")))
         (let ((r (if permanent (delete-files paths) (trash-files paths))))
           (report-job (if permanent "Deleted" "Trashed") r)
           (dired-do 'reload))))))

@@ -101,6 +101,9 @@ struct Keys {
     queue: VecDeque<(Keystroke, Option<u32>)>,
     /// The prefix keys of a sequence typed so far ("Alt+KeyO").
     pending: Vec<String>,
+    /// Scheme waits for a key (`read-key`): the next one is its answer, by
+    /// this id, instead of running.
+    reading: Option<i64>,
 }
 
 /// An event Scheme has not finished yet.
@@ -1150,7 +1153,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.flash_key(ks, focus, cx) || self.seek_key(ks, focus, cx) {
+        if self.keys.reading.is_none() && (self.flash_key(ks, focus, cx) || self.seek_key(ks, focus, cx)) {
             return true;
         }
         let keymaps = self.link.keymaps();
@@ -1181,7 +1184,9 @@ impl Workspace {
                         self.message = None;
                         cx.notify();
                     }
-                    self.run_binding(b, window, cx);
+                    if !self.answer_key(&seq, focus, own.as_deref(), cx) {
+                        self.run_binding(b, window, cx);
+                    }
                     return true;
                 }
                 Lookup::Prefix => {
@@ -1191,6 +1196,11 @@ impl Workspace {
                 }
                 Lookup::None => {}
             }
+        }
+        if self.keys.reading.is_some() {
+            let mut seq = std::mem::take(&mut self.keys.pending);
+            seq.extend(names.first().cloned());
+            return self.answer_key(&seq, focus, own.as_deref(), cx);
         }
         if !self.keys.pending.is_empty() {
             let seq = format!("{} {}", self.keys.pending.join(" "), names.first().map(String::as_str).unwrap_or("?"));
@@ -1210,6 +1220,16 @@ impl Workspace {
             return true;
         }
         false
+    }
+
+    /// Gives the key sequence to a command that waits for one (`read-key`),
+    /// with where it was pressed; false if none does.
+    fn answer_key(&mut self, seq: &[String], focus: Focus, buffer: Option<&str>, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.keys.reading.take() else { return false };
+        let at = buffer.map_or(Value::Bool(false), Value::str);
+        let key = Value::List(vec![Value::Str(seq.join(" ")), Value::sym(focus.name()), at]);
+        self.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(id), key]), cx);
+        true
     }
 
     /// A flash jump takes the typed characters (before any keymap: a page's
@@ -1581,6 +1601,7 @@ impl Workspace {
                             }
                         }
                     }
+                    "read-key" => self.keys.reading = int_arg(1),
                     "output-take-input" => {
                         if let (Some(id), Some(name)) = (int_arg(1), str_arg(2)) {
                             let i = self.output_buffer(&name, cx);

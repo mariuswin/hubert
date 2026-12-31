@@ -54,8 +54,8 @@
            (write c p))))))
 
 (for-each (lambda (f) (load (string-append here "/../hubert/" f)))
-          '("core.scm" "kinds.scm" "ai.scm" "keys.scm" "environment.scm" "shell.scm" "repl.scm"
-            "changes.scm" "compile.scm" "lsp.scm"))
+          '("core.scm" "kinds.scm" "ai.scm" "ui.scm" "keys.scm" "environment.scm" "shell.scm" "repl.scm"
+            "changes.scm" "compile.scm" "lsp.scm" "help.scm"))
 
 (define (ok? r) (eq? (car r) 'ok))
 (define (text r) (cdr r))
@@ -522,6 +522,59 @@ exec \"$@\"\n"))
   (setenv "PATH" own-path))
 
 (define failures (test-runner-fail-count (test-runner-current)))
+;;; ----- help.scm -----------------------------------------------------------
+
+(test-group "help"
+  (define (page) (and help-shown (car help-shown)))
+  (define (has? text) (and help-shown (string-contains (cdr help-shown) text) #t))
+  ;; Presses KEYS while describe-key waits; CONTEXT and BUFFER say where.
+  (define (press keys context buffer)
+    (set! requests '())
+    (call-with-prompt *event-prompt* describe-key
+      (lambda (k id request)
+        (test-equal "it waits for a key" 'read-key (car request))
+        (k (list keys context buffer)))))
+  (define (said) (cadr (find (lambda (r) (eq? (car r) 'message)) requests)))
+
+  (press "Ctrl+KeyS" 'text #f)
+  (test-equal "a key's page" "Ctrl+S" (page))
+  (test-assert "says what runs and where from" (has? "Runs `save`, from `global-map`."))
+  (press "Enter" 'text "*compile*")
+  (test-assert "a page's own key comes first" (has? "Runs `compile-goto`, from `compile-map`."))
+  (test-assert "and what it hides" (has? "Without that, `newline` from `cua-map`."))
+  (press "Enter" 'picker #f)
+  (test-assert "in a picker it is a message" (string-prefix? "Enter: picker-accept." (said)))
+  (press "Ctrl+Alt+KeyJ" 'text #f)
+  (test-equal "an unbound key" "Ctrl+Alt+J is not bound here" (said))
+  (test-assert "modifiers in any order" (same-keys? "Shift+Ctrl+KeyZ" "Ctrl+Shift+KeyZ"))
+  (test-assert "the + key" (and (same-keys? "Ctrl++" "Ctrl++") (not (same-keys? "Ctrl++" "Ctrl+-"))))
+
+  (define-option help-test 'a "A test option. More." '(a b))
+  (set-option! 'help-test 'b)
+  (describe-name 'help-test)
+  (test-assert "an option: value, default, choices"
+    (and (has? "Now: `b`") (has? "Default: `a`") (has? "(set-option! 'help-test 'b)")))
+  (describe-name 'compile-map)
+  (test-assert "a keymap: its page and keys" (and (has? "Used by the page `*compile*`") (has? "| Enter | `compile-goto` |")))
+  (describe-name 'process-exit)
+  (test-assert "a hook: what it is for" (has? "exit code or #f"))
+  (describe-name 'bind!)
+  (test-assert "a procedure: its description" (has? "#f unbinds"))
+  (help-go-back)
+  (test-equal "back" "process-exit" (page))
+  (test-equal "nothing" #f (help-text 'no-such-name))
+  (test-equal "the name at the cursor" 'set-option! (name-in "(set-option! 'x 1)" 5))
+  (test-equal "at its end" 'x (name-in "(set-option! 'x 1)" 15))
+  (test-equal "none" #f (name-in "a  b" 2))
+  (let ((names (map (lambda (c) (vector-ref c 1)) (describable-names))))
+    (test-assert "everything can be picked"
+      (every (lambda (n) (memq n names)) '(save help-test compile-map tick bind!))))
+  (note-command! 'save 1.5) (note-command! 'save 2.5)
+  (recent-commands)
+  (test-assert "recent commands count up" (has? "| `save` | 2 | 2.5 ms |"))
+  (test-assert "every command has a description"
+    (every (lambda (c) (help-text (command-name c))) (all-commands))))
+
 (test-end "hubert-scheme")
 (system* "rm" "-rf" tmp)
 (exit (zero? failures))
