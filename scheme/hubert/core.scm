@@ -327,6 +327,7 @@ text stack."
     (dired-visit "The file browser shows a folder: the folder.")
     (process-output "A process wrote a line: the process id, the line.")
     (process-exit "A process ended: its id, the exit code or #f.")
+    (shell-event "A shell page's Bash did something: the shell id, what, data.")
     (proposal-answered "You answered the agent's edit: a note for the agent.")
     (repl-input "`hubert --repl` sent something: the connection, the input.")
     (environment-changed "A project's tools are loaded: the file that describes them.")
@@ -629,9 +630,20 @@ option has that extension. #f: plain text."
   "Let you type in output buffer NAME after its text so far. That text is
 protected; later output goes in above what you type."
   (%request (list 'output-input name)))
-(define (output-take-input name)
-  "Return what you typed in output buffer NAME and protect it too."
-  (await 'output-take-input name))
+(define* (output-take-input name #:optional remove?)
+  "Return what you typed in output buffer NAME and protect it too, or with
+REMOVE? take it off the page."
+  (await 'output-take-input name remove?))
+(define (output-typed name)
+  "What is typed below output buffer NAME's output: (TEXT CURSOR), CURSOR
+being #f while the cursor is in the output; #f without such a buffer."
+  (%query (list 'output-typed name)))
+(define* (output-set-input name text #:optional (cursor (string-length text)))
+  "Put TEXT in the place of what is typed there, the cursor at CURSOR."
+  (%request (list 'output-set-input name text cursor)))
+(define (output-folder name folder)
+  "Say which FOLDER output buffer NAME is about: searches start there."
+  (%request (list 'output-folder name folder)))
 
 (define (output-edit name)
   "Make all of output buffer NAME editable as text (output-clear makes it

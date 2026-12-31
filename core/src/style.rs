@@ -7,6 +7,7 @@
 //! it: higher priority wins per attribute, unset attributes fall through to
 //! lower layers and finally to the default face.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -80,6 +81,186 @@ impl Face {
 /// Index of a face in a [`Faces`] registry.
 pub type FaceId = u32;
 
+/// What a program asked for with a terminal's SGR sequences. It is a face
+/// without a name: [`Ansi::id`] is a [`FaceId`] that holds all of it, and
+/// [`Faces::face`] makes the face, in the theme's colours.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Ansi {
+    /// Of the 256 colours; the first 16 are the theme's.
+    pub fg: Option<u8>,
+    pub bg: Option<u8>,
+    pub bold: bool,
+    pub dim: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub reverse: bool,
+    pub strike: bool,
+}
+
+/// Marks the ids of [`Ansi`] faces.
+const ANSI_ID: FaceId = 1 << 31;
+
+impl Ansi {
+    pub fn id(self) -> FaceId {
+        if self == Self::default() {
+            return DEFAULT_FACE;
+        }
+        let color = |c: Option<u8>| c.map_or(0, |c| c as u32 + 1);
+        let flags = [self.bold, self.dim, self.italic, self.underline, self.reverse, self.strike];
+        let flags = flags.iter().enumerate().fold(0, |acc, (i, f)| acc | ((*f as u32) << i));
+        ANSI_ID | color(self.fg) | (color(self.bg) << 9) | (flags << 18)
+    }
+
+    fn from_id(id: FaceId) -> Option<Self> {
+        if id & ANSI_ID == 0 {
+            return None;
+        }
+        let color = |v: u32| (v & 0x1ff).checked_sub(1).map(|c| c as u8);
+        let flag = |i: u32| id >> (18 + i) & 1 == 1;
+        Some(Self {
+            fg: color(id),
+            bg: color(id >> 9),
+            bold: flag(0),
+            dim: flag(1),
+            italic: flag(2),
+            underline: flag(3),
+            reverse: flag(4),
+            strike: flag(5),
+        })
+    }
+
+    /// Applies the parameters of an SGR sequence ("1;31").
+    pub fn sgr(&mut self, params: &str) {
+        let mut it = params.split(';');
+        while let Some(p) = it.next() {
+            // 38:5:N and 38:2::R:G:B carry their colour with them.
+            let mut sub = p.split(':');
+            let code = sub.next().unwrap_or("");
+            let number = |s: Option<&str>| s.and_then(|s| s.parse::<u32>().ok()).unwrap_or(0).min(255) as u8;
+            match code.parse::<u32>().unwrap_or(0) {
+                0 => *self = Self::default(),
+                1 => self.bold = true,
+                2 => self.dim = true,
+                3 => self.italic = true,
+                4 => self.underline = sub.next() != Some("0"),
+                7 => self.reverse = true,
+                9 => self.strike = true,
+                21 => self.underline = true,
+                22 => (self.bold, self.dim) = (false, false),
+                23 => self.italic = false,
+                24 => self.underline = false,
+                27 => self.reverse = false,
+                29 => self.strike = false,
+                n @ 30..=37 => self.fg = Some((n - 30) as u8),
+                39 => self.fg = None,
+                n @ 40..=47 => self.bg = Some((n - 40) as u8),
+                49 => self.bg = None,
+                n @ 90..=97 => self.fg = Some((n - 82) as u8),
+                n @ 100..=107 => self.bg = Some((n - 92) as u8),
+                n @ (38 | 48) => {
+                    let rest: Vec<&str> = sub.collect();
+                    let color = if let Some(kind) = rest.first() {
+                        match *kind {
+                            "5" => number(rest.get(1).copied()),
+                            _ => {
+                                let c = &rest[rest.len().saturating_sub(3)..];
+                                nearest(
+                                    number(c.first().copied()),
+                                    number(c.get(1).copied()),
+                                    number(c.get(2).copied()),
+                                )
+                            }
+                        }
+                    } else {
+                        match it.next() {
+                            Some("5") => number(it.next()),
+                            Some("2") => nearest(number(it.next()), number(it.next()), number(it.next())),
+                            _ => return,
+                        }
+                    };
+                    *(if n == 38 { &mut self.fg } else { &mut self.bg }) = Some(color);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+const CUBE: [u8; 6] = [0, 95, 135, 175, 215, 255];
+
+/// The nearest of the 240 fixed colours.
+fn nearest(r: u8, g: u8, b: u8) -> u8 {
+    let step = |v: u8| (0..6).min_by_key(|&i| CUBE[i].abs_diff(v)).unwrap_or(0);
+    let far = |c: [u8; 3]| -> u32 {
+        [(c[0], r), (c[1], g), (c[2], b)].iter().map(|(a, b)| (a.abs_diff(*b) as u32).pow(2)).sum()
+    };
+    let (i, j, k) = (step(r), step(g), step(b));
+    let grey = (((r as u32 + g as u32 + b as u32) / 3).saturating_sub(3) / 10).min(23) as u8;
+    let level = 8 + 10 * grey;
+    if far([level; 3]) < far([CUBE[i], CUBE[j], CUBE[k]]) { 232 + grey } else { (16 + 36 * i + 6 * j + k) as u8 }
+}
+
+/// The theme's part of the terminal colours.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Palette {
+    pub colors: [Rgba; 16],
+    pub background: Rgba,
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Palette { colors: [Rgba(0x000000ff); 16], background: Rgba(0xffffffff) }
+    }
+}
+
+impl Palette {
+    fn color(&self, n: u8) -> Rgba {
+        let rgb = |r: u8, g: u8, b: u8| Rgba(u32::from_be_bytes([r, g, b, 255]));
+        match n {
+            0..=15 => self.colors[n as usize],
+            16..=231 => {
+                let n = (n - 16) as usize;
+                rgb(CUBE[n / 36], CUBE[n / 6 % 6], CUBE[n % 6])
+            }
+            _ => {
+                let v = 8 + 10 * (n - 232);
+                rgb(v, v, v)
+            }
+        }
+    }
+}
+
+fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let (a, b) = (a.0.to_be_bytes(), b.0.to_be_bytes());
+    let m = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8;
+    Rgba(u32::from_be_bytes([m(0), m(1), m(2), 255]))
+}
+
+/// The WCAG contrast ratio of two colours.
+fn contrast(a: Rgba, b: Rgba) -> f32 {
+    let light = |c: Rgba| {
+        let c = c.0.to_be_bytes();
+        let l = |v: u8| (v as f32 / 255.0).powf(2.2);
+        0.2126 * l(c[0]) + 0.7152 * l(c[1]) + 0.0722 * l(c[2]) + 0.05
+    };
+    let (a, b) = (light(a), light(b));
+    if a > b { a / b } else { b / a }
+}
+
+/// Programs choose colours for a dark terminal or a light one; below this
+/// contrast the text moves towards `ink` until it can be read.
+const READABLE: f32 = 3.0;
+
+fn readable(mut fg: Rgba, bg: Rgba, ink: Rgba) -> Rgba {
+    for _ in 0..8 {
+        if contrast(fg, bg) >= READABLE {
+            break;
+        }
+        fg = mix(fg, ink, 0.3);
+    }
+    fg
+}
+
 /// Named faces. Face 0 is the default face; its attributes are the base of
 /// every merge. Redefining a face keeps its id and bumps the generation, so
 /// caches keyed by the generation drop stale layouts.
@@ -88,13 +269,14 @@ pub struct Faces {
     faces: Vec<(String, Face)>,
     by_name: HashMap<String, FaceId>,
     generation: u64,
+    palette: Palette,
 }
 
 pub const DEFAULT_FACE: FaceId = 0;
 
 impl Faces {
     pub fn new(default: Face) -> Self {
-        let mut f = Self { faces: Vec::new(), by_name: HashMap::new(), generation: 0 };
+        let mut f = Self { faces: Vec::new(), by_name: HashMap::new(), generation: 0, palette: Palette::default() };
         f.define("default", default);
         f
     }
@@ -121,6 +303,46 @@ impl Faces {
 
     pub fn get(&self, id: FaceId) -> &Face {
         &self.faces.get(id as usize).unwrap_or(&self.faces[0]).1
+    }
+
+    /// The colours programs in a shell page use.
+    pub fn set_palette(&mut self, palette: Palette) {
+        self.palette = palette;
+        // A new generation: layouts made with the old colours are stale.
+        let default = self.faces[0].1.clone();
+        self.define("default", default);
+    }
+
+    /// The face of any id, also of an [`Ansi`] one.
+    pub fn face(&self, id: FaceId) -> Cow<'_, Face> {
+        let Some(a) = Ansi::from_id(id) else { return Cow::Borrowed(self.get(id)) };
+        let page = self.palette.background;
+        let ink = self.default_face().foreground.unwrap_or(Rgba(0x000000ff));
+        let mut fg = a.fg.map(|c| self.palette.color(c));
+        let mut bg = a.bg.map(|c| self.palette.color(c));
+        if a.reverse {
+            (fg, bg) = (Some(bg.unwrap_or(page)), Some(fg.unwrap_or(ink)));
+        }
+        if a.dim {
+            fg = Some(mix(fg.unwrap_or(ink), bg.unwrap_or(page), 0.35));
+        }
+        let fg = match (fg, bg) {
+            (Some(fg), None) => Some(readable(fg, page, ink)),
+            (fg, Some(bg)) => {
+                let best = if contrast(page, bg) > contrast(ink, bg) { page } else { ink };
+                Some(readable(fg.unwrap_or(ink), bg, best))
+            }
+            (None, None) => None,
+        };
+        Cow::Owned(Face {
+            weight: a.bold.then_some(700),
+            slant: a.italic.then_some(Slant::Italic),
+            foreground: fg,
+            background: bg,
+            underline: a.underline.then_some(true),
+            strikethrough: a.strike.then_some(true),
+            ..Default::default()
+        })
     }
 
     pub fn name(&self, id: FaceId) -> &str {
@@ -153,6 +375,8 @@ pub const OWNER_SYNTAX: Owner = 1;
 pub const OWNER_MODE: Owner = 2;
 /// The marks of proposals waiting for an answer.
 pub const OWNER_PROPOSAL: Owner = 3;
+/// The colours of a program's output.
+pub const OWNER_OUTPUT: Owner = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StyledRange {
@@ -287,7 +511,7 @@ impl StyleLayer {
             active.clear();
             active.extend(covering.iter().copied().filter(|r| r.start <= a && r.end >= b));
             active.sort_by_key(|r| r.priority);
-            let face = active.iter().fold(base.clone(), |acc, r| acc.merged(faces.get(r.face)));
+            let face = active.iter().fold(base.clone(), |acc, r| acc.merged(&faces.face(r.face)));
             match out.last_mut() {
                 Some(last) if last.2 == face => last.1 = b,
                 _ => out.push((a, b, face)),
@@ -300,6 +524,28 @@ impl StyleLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_colours_can_be_read() {
+        let mut a = Ansi::default();
+        a.sgr("1;38;2;255;135;0;48:5:17");
+        assert_eq!(a, Ansi { fg: Some(208), bg: Some(17), bold: true, ..Default::default() });
+        assert_eq!(Ansi::from_id(a.id()), Some(a));
+        a.sgr("");
+        assert_eq!(a.id(), DEFAULT_FACE);
+
+        let ink = Rgba(0x151515ff);
+        let mut faces = Faces::new(Face { foreground: Some(ink), ..Default::default() });
+        faces.set_palette(Palette { background: Rgba(0xfffff8ff), ..Default::default() });
+        // Light grey, bright yellow and dim text on a white page.
+        for sgr in ["38;5;252", "38;5;226", "2", "7;38;5;252"] {
+            let mut a = Ansi::default();
+            a.sgr(sgr);
+            let f = faces.face(a.id()).into_owned();
+            let on = f.background.unwrap_or(Rgba(0xfffff8ff));
+            assert!(contrast(f.foreground.unwrap(), on) >= READABLE, "{sgr}: {f:x?}");
+        }
+    }
     use helix_core::{Rope, Transaction};
 
     fn range(start: usize, end: usize, face: FaceId, priority: i16) -> StyledRange {

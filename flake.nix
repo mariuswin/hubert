@@ -45,6 +45,9 @@
               # Searches run these (app/src/search/sources.rs).
               ripgrep
               fd
+              # Shell pages run Bash with its completion, which the plain
+              # bash of a build has not.
+              bashInteractive
             ];
             buildInputs = runtimeLibs ++ (with pkgs; [
               alsa-lib

@@ -155,7 +155,15 @@ pub enum EditorEvent {
     /// The cursor jumped (more than [`JUMP_LINES`] lines) from this
     /// position, for the window's jump list (Alt+Left).
     Jumped(usize),
+    /// The text area has room for another number of rows and columns.
+    Resized,
+    /// Ctrl+click: go where the text at the cursor points.
+    Followed,
 }
+
+/// A shell page is at least this wide (in characters) where the window has
+/// the room, whatever the measure for prose.
+const TERMINAL_COLUMNS: usize = 100;
 
 /// One measured frame of the editor element.
 #[derive(Debug, Clone, Copy, Default)]
@@ -192,6 +200,11 @@ pub struct Editor {
     /// A drawing at the top of the page, the text column laid over its
     /// lower part; only with a [`Self::measure`] and an object store.
     pub drawing: Option<std::path::PathBuf>,
+    /// A shell page: the code font, tabs of eight columns, and room for
+    /// at least [`TERMINAL_COLUMNS`]. See [`Self::set_terminal`].
+    terminal: bool,
+    /// Rows and columns the text area has room for, in the default face.
+    pub(crate) grid: (usize, usize),
     /// Hard wrap while typing: (fill column in characters, markup).
     pub auto_fill: Option<(usize, Syntax)>,
     /// For a buffer without a file: a file name whose language and markup
@@ -270,6 +283,8 @@ impl Editor {
             highlighting: true,
             measure: None,
             drawing: None,
+            terminal: false,
+            grid: (0, 0),
             auto_fill: None,
             page_type: None,
             markup: None,
@@ -376,7 +391,62 @@ impl Editor {
 
     /// Switches the colour scheme (face ids stay the same).
     pub fn set_theme(&mut self, theme: Arc<Theme>, cx: &mut Context<Self>) {
-        self.theme = theme;
+        self.theme = if self.terminal { Arc::new(theme.in_code_font()) } else { theme };
+        cx.notify();
+    }
+
+    /// Shows the page as a shell's: see [`Self::terminal`].
+    pub fn set_terminal(&mut self, cx: &mut Context<Self>) {
+        self.terminal = true;
+        self.set_theme(self.theme.clone(), cx);
+    }
+
+    /// The column's width in characters: the measure, but not less than a
+    /// shell page needs.
+    pub(crate) fn columns(&self) -> Option<usize> {
+        self.measure.map(|m| if self.terminal { m.max(TERMINAL_COLUMNS) } else { m })
+    }
+
+    /// Rows and columns the text area has room for; (0, 0) before the
+    /// first frame.
+    pub fn grid(&self) -> (usize, usize) {
+        self.grid
+    }
+
+    /// The width of a tab, `zero` being the width of "0".
+    pub(crate) fn tab_width(&self, zero: f32) -> f32 {
+        if self.terminal { 8.0 * zero } else { self.style.tab_width() }
+    }
+
+    /// Whether the cursor is on the screen (or nothing was shown yet).
+    fn cursor_in_view(&self) -> bool {
+        if self.view.visible().is_empty() {
+            return true;
+        }
+        let head = self.buffer.selection().primary().head;
+        self.view
+            .cursor_point(self.buffer.text(), head)
+            .is_some_and(|(_, y, h)| y + h > 0.0 && y < self.view.viewport_height())
+    }
+
+    /// Puts `text` in the place of what is typed on a page, the cursor `at`
+    /// characters into it.
+    pub fn change_input(&mut self, text: &str, at: usize, cx: &mut Context<Self>) {
+        self.buffer.set_input(text, at);
+        self.edited(cx);
+    }
+
+    /// Changes the output of a page with `f`, which returns how many lines
+    /// it dropped at the top. The view follows the cursor only if it was
+    /// on the screen: who scrolled up to read stays there.
+    pub fn change_output(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer) -> usize) {
+        let follow = self.cursor_in_view();
+        let dropped = f(&mut self.buffer);
+        self.sync_edits();
+        if dropped > 0 {
+            self.view.scroll.line = self.view.scroll.line.saturating_sub(dropped);
+        }
+        self.autoscroll |= follow;
         cx.notify();
     }
 
@@ -933,7 +1003,7 @@ impl Editor {
     /// all at the primary's goal x, through the lines as they are painted.
     fn heads_by(&mut self, dy: f32, heads: &[usize], window: &mut Window) -> Vec<usize> {
         let goal = self.view.goal_x;
-        let tab = self.style.tab_width();
+        let tab = self.tab_width(self.zero_width.map_or(0.0, |(_, w)| w));
         let rope = self.buffer.text().clone();
         // Lines laid out as they are painted (rendered markup, a table's
         // source unwrapped), so a row down is the row below on screen.
@@ -1236,6 +1306,11 @@ impl Editor {
             self.buffer.move_heads(true, |_, _| pos);
         } else {
             self.buffer.set_selection(hubert_core::Selection::point(pos));
+        }
+        if ev.modifiers.control {
+            self.moved(cx);
+            cx.emit(EditorEvent::Followed);
+            return;
         }
         self.selecting = true;
         self.moved(cx);

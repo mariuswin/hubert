@@ -72,7 +72,8 @@ running start a process of their own. `hubert --run COMMAND` opens a
 window for that command alone: Scheme gets the event `(run-alone COMMAND)`,
 runs it, and when it is done (a picker taken or cancelled) quits the window.
 Schemium's Super+O is `hubert --run programs`, a launcher over the window
-in front. Ctrl+Q (`quit`) closes its own window;
+in front. `hubert --terminal SOCKET` is no window at all but the end of a
+full-screen program in a terminal ("The shell page"). Ctrl+Q (`quit`) closes its own window;
 the process ends with its last window and removes the socket.
 
 A window's title is the buffer's name, then its project (the nearest folder
@@ -392,7 +393,7 @@ so Hubert shares code with the rest of the machine (Guix, `(my settings)`).
   of allowed values (checked by `set-option!`); one `option-changed` hook.
   *Planned:* typed and buffer-local options.
 - Hooks: `after-command`, `option-changed`, `dired-visit`, `process-output`,
-  `process-exit`, `proposal-answered`, `repl-input`, `environment-changed`, `tick` (every ten seconds).
+  `process-exit`, `shell-event`, `proposal-answered`, `repl-input`, `environment-changed`, `tick` (every ten seconds).
   *Planned:* edit, open, save, mode change, focus, idle.
 - Waiting commands (`pick`, `read-string`, `confirm`, file jobs) suspend
   through delimited continuations: the command aborts to a prompt around the
@@ -588,23 +589,82 @@ type below (the text above is protected; output goes in above what you
 type). `output-type` names the file it reads as ("page.md"): highlighted,
 its markup rendered. `editor-context` gives the file, cursor, selection and open buffers.
 A process runs in its own process group, and `process-stop` kills the
-group, so a shell's commands end with it instead of holding its output
-open. These are the pieces for the agent below and for the shell page.
+group, so a command's children end with it instead of holding its output
+open. These are the pieces for the agent below; the shell page has its own
+kind of process, on a terminal.
 The agent's tools (`read-file`, `propose-edit`, `q` in `eval-scheme`) skip
 `~/pass` and every path a guard from `add-agent-path-guard!` refuses;
 Schemer adds one for private folders.
 
 ## The shell page
 
-`shell.scm` builds `*shell*` from those pieces and a buffer keymap: a
-prompt with the page's folder, Enter takes what you typed and runs
-`sh -c "cd FOLDER && exec 2>&1 && COMMAND"`, output lines are appended
-above the input, `process-exit` writes `[exit N]` or `[stopped]` and the
-next prompt. `cd` is handled in Scheme (the page's folder, not Hubert's).
-While a command runs, Enter sends the line to its stdin. Line-based on
-purpose: programs that want a terminal (colours, full screen, password
-prompts without a newline) belong in a terminal; a pty would be the step
-after this one. Ctrl+R picks from the page's history.
+Meant as the everyday terminal: a real one (`foot`) is for programs that
+draw the whole screen. The page stays an ordinary buffer: what you type
+after the prompt is edited as text, output above it is protected, and
+search, selection, the mouse and Escape work as anywhere.
+
+**One Bash per page** (`shell.scm`, `shell.bash`, `app/src/pty.rs`) runs on
+a pseudo-terminal of its own and keeps variables, aliases, functions, `cd`
+and jobs between commands. Hubert draws the prompt and edits the line, so
+Bash runs without readline. Each command goes to it on a pipe
+(descriptor 9), as NUL-ended records: the variables that changed (the
+project's environment, below), then the command. What is typed on the
+terminal is one constant line that reads them, and the page does not show
+it. So a command may have any length, lines and quotes, and what you type
+while a program runs reaches that program as in any terminal. `shell.bash`
+is the `--rcfile`: it reads your `~/.bashrc`, then answers with private
+OSC sequences that carry a random token, so a file you `cat` cannot speak
+for the shell: a command started, it ended with this status in this
+folder, these are the completions. Only Bash; another shell would need its
+own such file.
+
+**Bytes to text** is `Terminal` in the core. A page is not a grid of
+cells: finished lines are plain text of any length. Only the last lines,
+as many as the window is high, can still change (a progress bar, `cargo`,
+`fzf --height`). The reading thread collects what arrives and the window
+takes it at most every 12 ms as one edit of the end of the buffer, so a
+million lines cost some dozens of edits; what would be trimmed at once
+(`shell-lines`, 100 000) never reaches the buffer. The program never waits
+for the window, and memory stays bounded. Not followed:
+scroll regions (`CSI r`), and 24-bit colours are rounded to the 256.
+
+**Colours** are faces that say "red, bold" (packed into the face id), not
+what red is: the theme does, from its own faces (`ansi.red` and so on
+override it), so output follows a change of theme. A foreground too close
+to its background is moved until it reads (3:1). Shell pages use the code
+font, whatever the flavour, since columns count on it.
+
+**Who gets the keys** follows how the program set its terminal, looked at
+after each piece of output and a few times a second:
+
+| The terminal | Example | Keys |
+|---|---|---|
+| Lines, echo | `cat`, `read` | Edited on the page, sent by Enter |
+| Lines, no echo | `sudo`, `ssh`, `git` asking for a password | Straight to the program: never in the buffer, the undo history, the shell history or Scheme |
+| Single keys | Python's prompt, `fzf --height` | Straight to the program, except Alt and Ctrl+Shift chords |
+
+What was typed ahead is given to a program that takes single keys, not to
+one that asks for a password.
+
+**Full-screen programs.** At the sequence that asks for the alternate
+screen, Hubert stops reading, so the program waits, and offers it: Enter
+starts `(option 'terminal)` with `hubert --terminal SOCKET`, which only
+passes bytes and its window's size between that terminal and the program
+already running. The program does not start again and keeps its place in
+the shell; when it leaves the alternate screen the terminal closes and the
+page goes on. Closing the terminal's window, or Ctrl+C at the offer, hangs
+the program up. `shell-full-screen` set to `'open` skips the question.
+Pagers are not needed on a page that scrolls, so `shell-variables` sets
+them to `cat`, and `EDITOR` to this Hubert with `--wait`.
+
+**History** is one file for all pages
+(`~/.local/state/hubert/shell-history`, readable by you alone), begun from
+`~/.bash_history`. A command that starts with a space is not kept.
+**Completion** asks the page's Bash, with the functions bash-completion
+gives it. **Places** (`FILE:LINE`) in a finished command's output go to
+the list F8 walks, against the folder the command ran in. The view follows
+the output only while the cursor is on the screen: who scrolled up to read
+stays there.
 
 ## Pages: list views from the same pieces
 

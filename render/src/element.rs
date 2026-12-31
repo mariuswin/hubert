@@ -15,7 +15,7 @@ use gpui::{
     TextAlign, TextRun, Window, fill, point, px, relative, size,
 };
 
-use crate::editor::{Editor, FrameSample};
+use crate::editor::{Editor, EditorEvent, FrameSample};
 use crate::gpui_shaper::{GpuiShaper, MarkupContext, hsla};
 use crate::layout::{LineLayout, PieceKind};
 use crate::objects::{ObjectKey, ObjectState};
@@ -133,8 +133,9 @@ impl Element for EditorElement {
             let avail = (f32::from(bounds.size.width) - 2.0 * pad - bar).max(1.0);
             let style_key = ed.theme.key() ^ ((f32::from(ed.style.font_size).to_bits() as u64) << 32);
             // A measure: a column of N characters, centred.
-            let text_w = match ed.measure {
-                Some(n) => (n as f32 * zero_width(ed, style_key, window)).min(avail),
+            let zero = zero_width(ed, style_key, window);
+            let text_w = match ed.columns() {
+                Some(n) => (n as f32 * zero).min(avail),
                 None => avail,
             };
             let left = pad + ((avail - text_w) / 2.0).max(0.0);
@@ -155,9 +156,15 @@ impl Element for EditorElement {
             ed.view.set_head(top.as_ref().map_or(0.0, |(l, _)| l.sheet_top + pad));
             ed.text_bounds = Some(Bounds::new(text_origin, size(px(text_w), px(text_h))));
             let row_height = ed.style.row_height();
+            // A little under a column of rounding still counts as one.
+            let grid = ((text_h / row_height) as usize, (text_w / zero.max(1.0) + 0.05) as usize);
+            if ed.grid != grid {
+                ed.grid = grid;
+                cx.emit(EditorEvent::Resized);
+            }
             let wrap = ed.soft_wrap.then_some(text_w);
             let rope = ed.buffer.text().clone();
-            let tab = ed.style.tab_width();
+            let tab = ed.tab_width(zero);
             let misses = ed.view.cache.misses;
             ed.mark_proposals();
             // Rendered markup: regions once per version, cursors this frame.

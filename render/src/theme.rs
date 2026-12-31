@@ -9,7 +9,7 @@
 //! (`keyword`, `function.builtin`, `markup.heading.1`, …); a capture uses
 //! the face of its longest matching scope prefix.
 
-use hubert_core::style::{Face, FaceId, FaceSize, Faces, Rgba, Slant};
+use hubert_core::style::{Face, FaceId, FaceSize, Faces, Palette, Rgba, Slant};
 
 /// Colours of everything around the text.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -178,7 +178,7 @@ impl Theme {
             scope_faces.push(faces.define(name, face));
             scopes.push(name.to_string());
         }
-        Theme {
+        let mut theme = Theme {
             name: "light".into(),
             faces,
             scopes,
@@ -190,7 +190,53 @@ impl Theme {
             scrollbar: Rgba(0x00000030),
             ui: UiColors::default(),
             families: [family.to_string(), mono.to_string()],
+        };
+        theme.set_palette();
+        theme
+    }
+
+    /// The same theme with the code font for all text (a shell page: its
+    /// columns line up).
+    pub fn in_code_font(&self) -> Self {
+        let mut t = self.clone();
+        if let Some(code) = t.faces.id("markup.code") {
+            let default = t.faces.default_face().merged(t.faces.get(code));
+            t.faces.define("default", default);
         }
+        t
+    }
+
+    /// The terminal colours, from the faces of the colour scheme: red is
+    /// the red of a diff, blue that of constants. A scheme can set each as
+    /// a face, `ansi.red` or `ansi.bright-red`.
+    fn set_palette(&mut self) {
+        let ink = self.faces.default_face().foreground.unwrap_or(Rgba(0x000000ff));
+        let light = |c: Rgba| c.0.to_be_bytes()[..3].iter().map(|&v| v as u32).sum::<u32>();
+        let dark_page = light(self.background) < light(ink);
+        let (black, white) = if dark_page { (self.ui.border, ink) } else { (ink, self.ui.border) };
+        let from = |name: &str| self.faces.id(name).and_then(|id| self.faces.get(id).foreground);
+        let table = [
+            ("black", None, black),
+            ("red", Some("diff.minus"), Rgba(0xcf222eff)),
+            ("green", Some("diff.plus"), Rgba(0x116329ff)),
+            ("yellow", Some("type"), Rgba(0x7d4e00ff)),
+            ("blue", Some("constant"), Rgba(0x0550aeff)),
+            ("magenta", Some("function"), Rgba(0x8250dfff)),
+            ("cyan", Some("string"), Rgba(0x0a3069ff)),
+            ("white", None, white),
+        ];
+        let mut colors = [ink; 16];
+        for (i, (name, face, fallback)) in table.into_iter().enumerate() {
+            let plain = face.and_then(from).unwrap_or(fallback);
+            colors[i] = from(&format!("ansi.{name}")).unwrap_or(plain);
+            let bright = match name {
+                "black" => self.ui.dimmed,
+                "white" if !dark_page => self.background,
+                _ => colors[i],
+            };
+            colors[i + 8] = from(&format!("ansi.bright-{name}")).unwrap_or(bright);
+        }
+        self.faces.set_palette(Palette { colors, background: self.background });
     }
 
     /// Lays a colour scheme over this theme. `colors` sets the editor and
@@ -238,6 +284,7 @@ impl Theme {
             }
             self.faces.define(n, face);
         }
+        self.set_palette();
         unknown
     }
 

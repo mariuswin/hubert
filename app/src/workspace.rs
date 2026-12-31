@@ -223,7 +223,7 @@ enum StatusStyle {
 const MESSAGE_TIME: std::time::Duration = std::time::Duration::from_secs(4);
 
 pub struct Workspace {
-    items: Vec<Item>,
+    pub(crate) items: Vec<Item>,
     active: usize,
     /// Where the cursor was before each jump, in this or another buffer
     /// (Alt+Left goes back), and where the jumps back came from (Alt+Right).
@@ -277,10 +277,14 @@ pub struct Workspace {
     saving: HashSet<gpui::EntityId>,
     /// What `current-changed` last told Scheme.
     current: Option<String>,
-    link: Link,
+    pub(crate) link: Link,
     keys: Keys,
     /// Child processes Scheme talks to (the agent's harness).
     processes: crate::process::Processes,
+    /// The shells of the shell pages (see `shell.rs`).
+    pub(crate) shells: HashMap<i64, crate::shell::Shell>,
+    /// The folder a page is about (a shell's), by the page's name.
+    folders: HashMap<String, PathBuf>,
     _subs: Vec<Subscription>,
 }
 
@@ -335,6 +339,8 @@ impl Workspace {
             current: None,
             link,
             keys: Keys::default(),
+            shells: HashMap::new(),
+            folders: HashMap::new(),
             processes: Default::default(),
             _subs: Vec::new(),
         };
@@ -465,10 +471,14 @@ impl Workspace {
             e.set_objects(objects, cx);
         });
         self._subs.push(cx.observe(&e, |_, _, cx| cx.notify()));
-        self._subs.push(cx.subscribe(&e, |ws, e, ev: &EditorEvent, _| {
-            if let EditorEvent::Jumped(pos) = ev {
-                ws.push_jump(Jump { editor: e.downgrade(), pos: *pos });
+        self._subs.push(cx.subscribe(&e, |ws, e, ev: &EditorEvent, cx| match ev {
+            EditorEvent::Jumped(pos) => ws.push_jump(Jump { editor: e.downgrade(), pos: *pos }),
+            EditorEvent::TypedReadOnly(text) => {
+                ws.shell_typed(&e, text, cx);
             }
+            EditorEvent::Resized => ws.shell_resized(&e, cx),
+            EditorEvent::Followed => ws.follow(&e, cx),
+            EditorEvent::Edited | EditorEvent::Moved => {}
         }));
         e
     }
@@ -592,7 +602,11 @@ impl Workspace {
         match self.items.get(self.active) {
             Some(Item::Dir(b)) => Some(b.read(cx).dir.clone()),
             Some(Item::Image(v)) => v.read(cx).path().parent().map(Path::to_path_buf),
-            Some(Item::Text(e)) => e.read(cx).buffer.path().and_then(|p| p.parent()).map(Path::to_path_buf),
+            Some(Item::Text(e)) => {
+                let b = &e.read(cx).buffer;
+                let page = b.name().filter(|_| b.path().is_none()).and_then(|n| self.folders.get(n));
+                b.path().and_then(|p| p.parent()).map(Path::to_path_buf).or_else(|| page.cloned())
+            }
             None => None,
         }
         .or_else(|| std::env::current_dir().ok())
@@ -851,17 +865,29 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The index of the output buffer called `name` (a read-only buffer
-    /// without a file that Scheme appends to), created if needed.
-    fn output_buffer(&mut self, name: &str, cx: &mut Context<Self>) -> usize {
-        let existing = self.items.iter().position(|it| match it {
+    /// The index of the page (a buffer without a file) called `name`.
+    pub(crate) fn page(&self, name: &str, cx: &App) -> Option<usize> {
+        self.items.iter().position(|it| match it {
             Item::Text(e) => {
                 let b = &e.read(cx).buffer;
                 b.path().is_none() && b.name() == Some(name)
             }
             Item::Dir(_) | Item::Image(_) => false,
-        });
-        existing.unwrap_or_else(|| {
+        })
+    }
+
+    /// The editor of the page called `name`, if it is open.
+    pub(crate) fn page_editor(&self, name: &str, cx: &App) -> Option<Entity<Editor>> {
+        match self.items.get(self.page(name, cx)?) {
+            Some(Item::Text(e)) => Some(e.clone()),
+            _ => None,
+        }
+    }
+
+    /// The index of the output buffer called `name` (a read-only buffer
+    /// without a file that Scheme appends to), created if needed.
+    pub(crate) fn output_buffer(&mut self, name: &str, cx: &mut Context<Self>) -> usize {
+        self.page(name, cx).unwrap_or_else(|| {
             let mut buffer = Buffer::default();
             buffer.set_name(Some(name.to_string()));
             buffer.set_read_only(true);
@@ -1156,6 +1182,9 @@ impl Workspace {
         if self.keys.reading.is_none() && (self.flash_key(ks, focus, cx) || self.seek_key(ks, focus, cx)) {
             return true;
         }
+        if focus == Focus::Text && self.shell_key(ks, cx) {
+            return true;
+        }
         let keymaps = self.link.keymaps();
         let names = keys::names(ks, if keymaps.layout_positions { None } else { physical });
         if crate::debug() {
@@ -1305,7 +1334,7 @@ impl Workspace {
 
     /// Sends an event that Scheme finishes with `(done)`; keys typed until
     /// then wait, for [`KEY_WAIT`] at most.
-    fn send_waited(&mut self, ev: Value, cx: &mut Context<Self>) {
+    pub(crate) fn send_waited(&mut self, ev: Value, cx: &mut Context<Self>) {
         let name = match ev.items() {
             [kind, name, ..] if kind == &Value::sym("command") || kind == &Value::sym("run-alone") => {
                 name.as_str().map(str::to_string)
@@ -1506,6 +1535,7 @@ impl Workspace {
                             ]));
                         }
                     }
+                    k if k.starts_with("shell-") => self.shell_request(items, cx),
                     "process-send" => {
                         if let (Some(id), Some(t)) = (int_arg(1), str_arg(2))
                             && let Err(e) = self.processes.send(id, &t)
@@ -1535,13 +1565,17 @@ impl Workspace {
                     }
                     "output-append" => {
                         if let (Some(name), Some(t)) = (str_arg(1), str_arg(2)) {
+                            self.settle_shell(&name, cx);
                             let i = self.output_buffer(&name, cx);
                             if let Some(Item::Text(e)) = self.items.get(i) {
                                 e.update(cx, |e, cx| {
-                                    e.buffer.append_generated(&t);
-                                    e.text_replaced(cx);
+                                    e.change_output(cx, |b| {
+                                        b.append_generated(&t);
+                                        0
+                                    })
                                 });
                             }
+                            self.shell_output_starts(&name, cx);
                         }
                     }
                     "output-type" => {
@@ -1603,10 +1637,20 @@ impl Workspace {
                     }
                     "read-key" => self.keys.reading = int_arg(1),
                     "output-take-input" => {
+                        // With a third argument the text leaves the page.
                         if let (Some(id), Some(name)) = (int_arg(1), str_arg(2)) {
+                            let remove = arg(3).is_some_and(|v| *v != Value::Bool(false));
+                            if !remove {
+                                self.settle_shell(&name, cx);
+                            }
                             let i = self.output_buffer(&name, cx);
                             let text = match self.items.get(i) {
                                 Some(Item::Text(e)) => e.update(cx, |e, cx| {
+                                    if remove {
+                                        let t = e.buffer.input().map_or_else(String::new, |(t, _)| t);
+                                        e.change_input("", 0, cx);
+                                        return t;
+                                    }
                                     let t = e.buffer.take_input();
                                     cx.notify();
                                     t
@@ -1614,6 +1658,23 @@ impl Workspace {
                                 _ => String::new(),
                             };
                             self.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(id), text.into()]), cx);
+                        }
+                    }
+                    "output-set-input" => {
+                        // The text typed on a page, replaced.
+                        if let (Some(name), Some(t)) = (str_arg(1), str_arg(2)) {
+                            let i = self.output_buffer(&name, cx);
+                            if let Some(Item::Text(e)) = self.items.get(i) {
+                                let at = int_arg(3).map_or(usize::MAX, |n| n.max(0) as usize).min(t.chars().count());
+                                e.update(cx, |e, cx| e.change_input(&t, at, cx));
+                            }
+                        }
+                    }
+                    "output-folder" => {
+                        // The folder a page is about: where searches from
+                        // it start.
+                        if let (Some(name), Some(d)) = (str_arg(1), str_arg(2)) {
+                            self.folders.insert(name, d.into());
                         }
                     }
                     "propose" => {
@@ -1806,6 +1867,24 @@ impl Workspace {
                     })
                 })
                 .unwrap_or(Value::Bool(false)),
+            // What is typed on a page: (text cursor), the cursor #f while it
+            // is in the output above.
+            Some("output-typed") => {
+                let input = items.get(1).and_then(Value::as_str).and_then(|n| self.page_editor(n, cx));
+                match input.and_then(|e| e.read(cx).buffer.input()) {
+                    Some((text, at)) => {
+                        Value::List(vec![text.into(), at.map_or(Value::Bool(false), |n| Value::Int(n as i64))])
+                    }
+                    None => Value::Bool(false),
+                }
+            }
+            Some("shell-script") => crate::shell::script().map_or(Value::Bool(false), |p| path(&p)),
+            // What the last command of a shell page wrote.
+            Some("shell-output") => items
+                .get(1)
+                .and_then(Value::as_int)
+                .and_then(|id| self.shell_output(id, cx))
+                .map_or(Value::Bool(false), Value::Str),
             // The number of this window (processes belong to their window).
             Some("window-id") => Value::Int(self.window_id() as i64),
             // Whether the cursor is in a proposal (of the active buffer).
@@ -2688,7 +2767,9 @@ impl Workspace {
                 window.remove_window();
                 return;
             }
-            ws.items.remove(i);
+            if let Item::Text(e) = ws.items.remove(i) {
+                ws.shell_closed(&e, cx);
+            }
             if ws.items.is_empty() {
                 let e = ws.new_editor(Buffer::default(), cx);
                 ws.items.push(Item::Text(e));
