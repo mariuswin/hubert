@@ -27,8 +27,7 @@ like dired, and has the search commands of an Emacs vertico/consult setup.
 Commands and keymaps are defined in Scheme and keys match physical key
 positions. The editor side of an AI agent (commands as tools, edits as
 proposals) is built; the agent itself is [Schemer](https://github.com/mariuswin/schemer).
-Self-documentation, LSP, large-file mode, video and modal editing come
-later. Linux only (Wayland and X11).
+Large-file mode, video and modal editing come later. Linux only (Wayland and X11).
 
 ## Build and run
 
@@ -191,6 +190,7 @@ The main procedures (docstrings in the sources):
 | `(message fmt arg ...)`, `(log-line fmt arg ...)` | Status line, stderr |
 | `(confirm message [detail yes-label])`, `(ask message detail buttons)` | Dialogs over the window (wait for the answer) |
 | `(copy-files paths dir)`, `(move-files paths dir)`, `(trash-files paths)`, `(delete-files paths)`, `(rename-files pairs)`, `(create-path dir name)` | File operations on a background thread; the command waits for the result, nothing else does |
+| `(edit-text path edits)`, `(set-marks path marks)` | Change many places of a file as one undo step (on disk if it is not open); underline places |
 | `(set-clipboard! text)`, `(run-detached program arg ...)` | Clipboard, start a program |
 | `(add-agent-path-guard! proc)`, `(agent-blocked-path? path)` | Keep paths from the agent (as `~/pass` always is) |
 | `(process-start id program arg ...)`, `(process-send id text)`, `(process-stop id)` | A child process that talks in lines: its output runs the `process-output` hook, its end `process-exit` |
@@ -631,12 +631,25 @@ Opening a file starts its language server when the program is on `PATH`,
 the project's own ([Project environments](#project-environments)) or yours
 (`(option 'language-servers)`: rust-analyzer, pyright, gopls, nil,
 clangd, typescript-language-server, guile-lsp-server), one per project
-and language. **Alt+P** (`problems`) shows what it reports on the
-`*problems*` page, errors first, and fills in as you save; Enter or **F8**
-/ **Shift+F8** go there. **F12** or **Alt+.** goes to the definition at
-the cursor (several: a picker), **Alt+I** shows what the server
-knows about it in the status line. The `problems-count` status segment
-gives `E2 W5`.
+and language.
+
+| Key | Command | |
+|---|---|---|
+| **Ctrl+Space** | `complete` | Names that fit at the cursor, in a picker: type on to narrow it, Enter takes one (with the import or include it needs, if the server adds that) |
+| **F12**, **Alt+.** | `goto-definition` | The definition of what is at the cursor (several: a picker) |
+| **Alt+I** | `describe-at-point` | The problem underlined at the cursor, else what the server knows about the name, in the status line |
+| **Shift+F6** | `rename-symbol` | Another name, everywhere in the project |
+| **Alt+Shift+F** | `format-text` | Format the file |
+| **Alt+P** | `problems` | Everything the server reports, on the `*problems*` page, errors first; Enter or **F8** / **Shift+F8** go there |
+
+What a server reports is underlined in the text while you type (a moment
+after you stop), in the colours of the faces `diagnostic.error`,
+`diagnostic.warning`, `diagnostic.info` and `diagnostic.hint`. The
+`problems-count` status segment gives `E2 W5`.
+
+Completion, a rename and formatting are one undo step each. A rename does
+not save the files you have open; files that are not open change on disk,
+and Hubert asks before it does that.
 
 ### Changes page (git and jj)
 

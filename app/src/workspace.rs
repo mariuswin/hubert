@@ -23,7 +23,7 @@ use gpui::{
 };
 use hubert_core::fill::Syntax;
 use hubert_core::io::LoadedText;
-use hubert_core::{Buffer, Selection, io};
+use hubert_core::{Buffer, Selection, Severity, TextEdit, io};
 use hubert_guile::Value;
 use hubert_media::viewer::is_picture;
 use hubert_render::editor::{Editor, EditorEvent, EditorStyle, InsertText};
@@ -275,6 +275,10 @@ pub struct Workspace {
     disk: HashMap<gpui::EntityId, DiskStamp>,
     /// Buffers being written now, which `check_disk` leaves alone.
     saving: HashSet<gpui::EntityId>,
+    /// Files whose text changed and Scheme does not know yet, and what
+    /// tells it (each edit starts it anew).
+    edited: std::collections::HashSet<PathBuf>,
+    edited_task: Option<gpui::Task<()>>,
     /// What `current-changed` last told Scheme.
     current: Option<String>,
     pub(crate) link: Link,
@@ -318,6 +322,8 @@ impl Workspace {
             soft_wrap,
             message: None,
             message_gen: 0,
+            edited: Default::default(),
+            edited_task: None,
             running_message: None,
             window: window.window_handle(),
             status_style: StatusStyle::Bar,
@@ -478,9 +484,26 @@ impl Workspace {
             }
             EditorEvent::Resized => ws.shell_resized(&e, cx),
             EditorEvent::Followed => ws.follow(&e, cx),
-            EditorEvent::Edited | EditorEvent::Moved => {}
+            EditorEvent::Edited => ws.tell_edited(&e, cx),
+            EditorEvent::Moved => {}
         }));
         e
+    }
+
+    /// Runs Scheme's `text-changed` hook with the file's path once its text
+    /// has stayed the same for a moment.
+    fn tell_edited(&mut self, e: &Entity<Editor>, cx: &mut Context<Self>) {
+        let Some(path) = e.read(cx).buffer.path().map(Path::to_path_buf) else { return };
+        self.edited.insert(path);
+        self.edited_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(EDIT_REST).await;
+            this.update(cx, |ws, _| {
+                for p in std::mem::take(&mut ws.edited) {
+                    ws.link.send(Value::List(vec![Value::sym("hook"), Value::sym("text-changed"), path_value(&p)]));
+                }
+            })
+            .ok();
+        }));
     }
 
     fn push_jump(&mut self, jump: Jump) {
@@ -915,6 +938,33 @@ impl Workspace {
         self.recent.add(&canon);
         cx.notify();
         Some(e)
+    }
+
+    /// Makes `edits` in `path`: as one undo step where it is open, else in
+    /// the file. Whether it was open.
+    fn edit_text(
+        &mut self,
+        path: &Path,
+        edits: &[TextEdit],
+        follow: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", sources::abbreviate(path));
+        if let Some(e) = self.editor_for_path(path, false, cx) {
+            return e.update(cx, |e, cx| {
+                e.buffer.apply_edits(edits, follow).map_err(|e| failed(&e))?;
+                e.edited_elsewhere(cx);
+                if follow {
+                    e.moved(cx);
+                }
+                Ok(true)
+            });
+        }
+        let canon = std::fs::canonicalize(path).map_err(|e| failed(&e))?;
+        let mut b = Buffer::from_loaded(io::load(&canon).map_err(|e| failed(&e))?, None);
+        b.apply_edits(edits, false).map_err(|e| failed(&e))?;
+        io::save_atomic(&canon, b.text(), b.has_bom()).map_err(|e| failed(&e))?;
+        Ok(false)
     }
 
     /// Makes a proposal in `path`: `old` must occur once (or be empty in
@@ -1710,6 +1760,55 @@ impl Workspace {
                             self.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(id), answer]), cx);
                         }
                     }
+                    "edit-text" => {
+                        // (edit-text id path ((line col line col text) ...)
+                        // follow?): answers open, file or an error's text.
+                        if let (Some(id), Some(path), Some(edits)) = (int_arg(1), str_arg(2), arg(3)) {
+                            let edits: Vec<TextEdit> = edits
+                                .items()
+                                .iter()
+                                .filter_map(|e| {
+                                    let (from, to) = place_range(e)?;
+                                    Some(TextEdit { from, to, text: e.items().get(4)?.as_str()?.to_string() })
+                                })
+                                .collect();
+                            let follow = arg(4).is_some_and(|v| *v != Value::Bool(false));
+                            let answer = match self.edit_text(Path::new(&path), &edits, follow, cx) {
+                                Ok(open) => Value::sym(if open { "open" } else { "file" }),
+                                Err(e) => Value::Str(e),
+                            };
+                            self.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(id), answer]), cx);
+                        }
+                    }
+                    "set-marks" => {
+                        // (set-marks path ((line col line col severity) ...)
+                        // new?): with NEW? only in a buffer just opened.
+                        if let (Some(path), Some(marks)) = (str_arg(1), arg(2))
+                            && let Some(e) = self.editor_for_path(Path::new(&path), false, cx)
+                        {
+                            let only_new = arg(3).is_some_and(|v| *v != Value::Bool(false));
+                            let marks: Vec<_> = marks
+                                .items()
+                                .iter()
+                                .filter_map(|m| {
+                                    let (from, to) = place_range(m)?;
+                                    let severity = match m.items().get(4)?.as_int()? {
+                                        1 => Severity::Error,
+                                        2 => Severity::Warning,
+                                        3 => Severity::Info,
+                                        _ => Severity::Hint,
+                                    };
+                                    Some((from, to, severity))
+                                })
+                                .collect();
+                            e.update(cx, |e, cx| {
+                                if !only_new || (e.buffer.marks().is_empty() && !e.buffer.can_undo()) {
+                                    e.buffer.set_marks(marks);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    }
                     "next-proposal" => self.next_proposal(window, cx),
                     "agent-cursor" => {
                         // (agent-cursor path char) or (agent-cursor #f).
@@ -2462,6 +2561,7 @@ impl Workspace {
             pane: spec.get_str("preview-style").as_deref() == Some("window"),
             free: spec.get("free").is_some_and(|v| v.truthy()),
             text: spec.get_str("text").unwrap_or_default(),
+            go_on: spec.get("go-on").is_some_and(|v| v.truthy()),
         };
         let p = self.open_picker(spec, id, window, cx);
         if steps.iter().all(|s| matches!(s, Step::Ready(_))) {
@@ -3084,6 +3184,12 @@ fn folder_drawing(drawing: Option<&(PathBuf, Vec<String>)>) -> Option<PathBuf> {
     exts.iter().any(|x| x == "/").then(|| path.clone())
 }
 
+/// The place from Scheme's (line col line col ...).
+fn place_range(v: &Value) -> Option<((usize, usize), (usize, usize))> {
+    let at = |i: usize| Some(v.items().get(i)?.as_int()?.max(0) as usize);
+    Some(((at(0)?, at(1)?), (at(2)?, at(3)?)))
+}
+
 fn path_value(p: &Path) -> Value {
     Value::Str(p.display().to_string())
 }
@@ -3225,6 +3331,8 @@ impl Render for Workspace {
 }
 
 /// How often buffers are checked against their files.
+/// How long a text stays the same before `text-changed` runs.
+const EDIT_REST: std::time::Duration = std::time::Duration::from_millis(400);
 const DISK_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 /// Every this many checks, modified buffers are copied for recovery.
 const RECOVER_TICKS: u32 = (crate::recover::EVERY.as_millis() / DISK_CHECK.as_millis()) as u32;

@@ -17,6 +17,10 @@ mod lines;
 #[path = "buffer_cursors.rs"]
 mod cursors;
 
+#[path = "buffer_marks.rs"]
+mod marks;
+pub use marks::{Mark, Severity, TextEdit};
+
 /// An edit made for you to answer (by the agent): chars `start..end` hold
 /// the proposed text, which was `old` before. It is in the text and the
 /// undo history already, as one step; accepting only drops the record.
@@ -112,6 +116,9 @@ pub struct Buffer {
     proposals_version: u64,
     /// Where the agent reads or writes, moved through edits.
     agent_cursor: Option<usize>,
+    /// What a language server has something to say about (see
+    /// [`Buffer::set_marks`]).
+    marks: Vec<Mark>,
 }
 
 impl Default for Buffer {
@@ -145,6 +152,7 @@ impl Buffer {
             next_proposal: 1,
             proposals_version: 0,
             agent_cursor: None,
+            marks: Vec::new(),
         }
     }
 
@@ -265,6 +273,7 @@ impl Buffer {
         self.version += 1;
         self.drop_proposals();
         self.agent_cursor = None;
+        self.marks.clear();
         self.line_edits.push(LineEdit { start: 0, old_count: old_lines, new_count: self.text.len_lines() });
         self.selection = Selection::point(cursor.min(self.text.len_chars()));
     }
@@ -651,6 +660,7 @@ impl Buffer {
         let old = self.text.clone();
         changes.apply(&mut self.text);
         self.styles.map(changes);
+        self.map_marks(changes);
         if !self.proposals.is_empty() {
             changes.update_positions(self.proposals.iter_mut().flat_map(|p| {
                 let Proposal { start, end, .. } = p;

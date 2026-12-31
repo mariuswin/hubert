@@ -86,6 +86,10 @@
       (dimmed ,(c 'dim))
       (header ,(c 'dim) bold)
       (match ,(c 'accent) bold)
+      (diagnostic.error ,(c 'red))
+      (diagnostic.warning ,(c 'orange))
+      (diagnostic.info ,(c 'accent))
+      (diagnostic.hint ,(c 'dim))
       ;; code
       (attribute ,(c 'orange))
       (comment ,(c 'dim) italic)

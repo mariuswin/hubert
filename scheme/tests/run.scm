@@ -661,6 +661,95 @@ exec \"$@\"\n"))
 (define failures (test-runner-fail-count (test-runner-current)))
 ;;; ----- marks, visits, typed searches, find.scm ---------------------------
 
+(test-group "language servers"
+  (define file (string-append home "/projects/lsp/main.c"))
+  (define other (string-append home "/projects/lsp/other.c"))
+  (define text "int 😀a = foo;\nfo\n")
+  (define s #f)
+  (define (sent method)                 ; the params of the last METHOD sent
+    (let ((r (find (lambda (r) (and (eq? (car r) 'process-send-json) (equal? (assq-ref (caddr r) 'method) method))) requests)))
+      (and r (caddr r))))
+  (define (says m) (run-hook 'process-output 77 m))
+  (define (at line from to) `((start (line . ,line) (character . ,from)) (end (line . ,line) (character . ,to))))
+  ;; RUN with the editor's answers: ANSWER gets each request that waits.
+  (define (play answer run)
+    (let go ((run run))
+      (call-with-prompt *event-prompt* run
+        (lambda (k id request) (go (lambda () (k (answer request))))))))
+  (define (answer-to method result)     ; the server's
+    `((jsonrpc . "2.0") (id . ,(assq-ref (sent method) 'id)) (result . ,result)))
+  (write-file file text)
+  (write-file other "foo();\n")
+  (mkdir-p (string-append home "/projects/lsp/.git"))
+  (set! open-buffers (list (cons file text)))
+  (set! looking-at file)
+  (set! context `((cursor 1 2) (line-text "fo") (modified #f)))
+  (set! s (make-server (server-key-for file) 77 (string-append home "/projects/lsp") "c" file #t '() 1
+                       (make-hash-table) (make-hash-table)
+                       '((renameProvider . #t) (completionProvider (resolveProvider . #t)))))
+  (hash-set! *servers* (server-key-for file) s)
+  (hash-set! *server-of-process* 77 s)
+
+  (says `((method . "textDocument/publishDiagnostics")
+          (params (uri . ,(path->uri file))
+                  (diagnostics . #(((range . ,(at 0 9 12)) (severity . 1) (message . "no foo\nmore")))))))
+  (test-equal "a problem is underlined, UTF-16 columns turned into characters"
+    `(set-marks ,file ((0 8 0 11 1)) #f) (car requests))
+  (set! context `((cursor 0 9) (line-text "int 😀a = foo;") (modified #f)))
+  (test-equal "and said at the cursor" '("error: no foo") (problems-here))
+
+  (run-hook 'text-changed file)
+  (test-equal "a document the server does not have is not sent" #f (sent "textDocument/didChange"))
+  (hash-set! (server-documents s) file 1)
+  (run-hook 'text-changed file)
+  (test-assert "text that rested goes to the server" (sent "textDocument/didChange"))
+
+  (set! context `((cursor 1 2) (line-text "fo") (modified #f)))
+  (complete)
+  (let ((edit #f))
+    (define (answer request)
+      (case (car request)
+        ((picker) '(item 0))
+        ((edit-text) (set! edit (cddr request)) 'open)))
+    (play answer
+          (lambda () (says (answer-to "textDocument/completion" '((isIncomplete . #f) (items . #(((label . "food") (sortText . "2")) ((label . "foo") (sortText . "1") (kind . 3)))))))))
+    (test-equal "the best comes first, asked for the rest of it" "foo" (assq-ref (assq-ref (sent "completionItem/resolve") 'params) 'label))
+    (play answer
+          (lambda () (says (answer-to "completionItem/resolve"
+                                      `((label . "foo")
+                                        (additionalTextEdits . #(((range . ,(at 0 0 0)) (newText . "#include <foo>\n")))))))))
+    (test-equal "it takes the place of what was typed, with its include"
+      `(,file ((1 0 1 2 "foo") (0 0 0 0 "#include <foo>\n")) #t) edit))
+  (complete)
+  (set! context `((cursor 0 0) (line-text "int") (modified #f)))
+  (test-equal "an answer about where you were is dropped" 'nothing
+    (let ((asked 'nothing))
+      (play (lambda (r) (set! asked r) #f) (lambda () (says (answer-to "textDocument/completion" '#(((label . "foo")))))))
+      asked))
+
+  (set! context `((cursor 0 9) (line-text "int 😀a = foo;") (modified #f)))
+  (let ((edits '()) (asked #f))
+    (define (answer request)
+      (case (car request)
+        ((picker) '(input "bar"))
+        ((confirm) (set! asked request) 0)
+        ((edit-text) (set! edits (cons (cddr request) edits)) 'open)))
+    (play answer rename-symbol)
+    (test-equal "the new name goes to the server, the cursor in UTF-16" '("bar" 10)
+      (let ((p (assq-ref (sent "textDocument/rename") 'params)))
+        (list (assq-ref p 'newName) (assq-ref (assq-ref p 'position) 'character))))
+    (play answer
+          (lambda ()
+            (says (answer-to "textDocument/rename"
+                             `((changes (,(string->symbol (path->uri file)) . #(((range . ,(at 0 9 12)) (newText . "bar"))))
+                                        (,(string->symbol (path->uri other)) . #(((range . ,(at 0 0 3)) (newText . "bar"))))))))))
+    (test-assert "a file that is not open is asked about" (and asked (string-contains (format "~s" asked) "other.c")))
+    (test-equal "every file changes" `((,file ((0 8 0 11 "bar")) #f) (,other ((0 0 0 3 "bar")) #f)) (reverse edits)))
+  (test-equal "moving files is not done" #f (workspace-edits '((documentChanges . #(((kind . "rename")))))))
+  (test-equal "characters and UTF-16 units" '(1 4 3) (list (units->chars "😀ab" 2) (chars->units "😀ab" 3) (units->chars "😀ab" 4)))
+  (set! looking-at #f)
+  (set! context '()))
+
 (test-group "find"
   (define (names rs) (map record-name rs))
   (define mark (string-append home "/marks/guix/guile.scm"))

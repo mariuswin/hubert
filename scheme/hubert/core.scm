@@ -331,6 +331,7 @@ text stack."
     (proposal-answered "You answered the agent's edit: a note for the agent.")
     (repl-input "`hubert --repl` sent something: the connection, the input.")
     (environment-changed "A project's tools are loaded: the file that describes them.")
+    (text-changed "A file's text changed and then rested a moment: its path.")
     (current-changed "You look at something else: its path or buffer name.")
     (tick "Every ten seconds; the status segments are refreshed after it.")))
 
@@ -578,6 +579,16 @@ hidden."
 (define (goto-char pos) "Move the cursor to character POS." (%request (list 'goto-char pos)))
 (define (switch-to-buffer i) (%request (list 'switch-buffer i)))
 (define (insert text) "Insert TEXT at every cursor." (%request (list 'insert text)))
+(define* (edit-text path edits #:optional follow?)
+  "Make EDITS, a list of (LINE COLUMN LINE COLUMN TEXT) from 0, in PATH: one
+undo step where it is open, else in the file itself. FOLLOW? puts the
+cursor after the first. Returns open, file, or what went wrong, a string."
+  (await 'edit-text path edits follow?))
+(define* (set-marks path marks #:optional new?)
+  "Underline MARKS, a list of (LINE COLUMN LINE COLUMN SEVERITY) from 0, in
+PATH where it is open; SEVERITY is 1 (error) to 4 (hint). NEW?: only if it
+was just opened."
+  (%request (list 'set-marks path marks new?)))
 (define (set-clipboard! text) "Put TEXT on the system clipboard." (%request (list 'set-clipboard text)))
 (define (run-detached program . args)
   "Start PROGRAM with ARGS (strings) and don't wait for it."
@@ -851,7 +862,8 @@ OPTIONS is a property list:
                                    (with the 'window style only for 'items)
   'initial N                       entry selected first
   'input #t                        no entries: return (input TEXT)
-  'text STRING                     what the input starts with
+  'text STRING                     what the input starts with, selected
+  'go-on #t                        not selected: the cursor is after it
   'free #t                         entries, but the typed text may be the
                                    answer: Enter with nothing matching, or
                                    Alt+Enter, returns (input TEXT)

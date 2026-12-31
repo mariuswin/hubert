@@ -91,6 +91,8 @@ pub struct Spec {
     pub free: bool,
     /// What the input starts with, selected up to its extension.
     pub text: String,
+    /// The cursor goes after it, to type on; else it is selected.
+    pub go_on: bool,
 }
 
 pub enum PickerEvent {
@@ -167,7 +169,8 @@ impl Picker {
             style.padding = px(6.);
             let mut buffer = Buffer::from_text(spec.text.as_str().into());
             let end = spec.text.rfind('.').filter(|&i| i > 0).unwrap_or(spec.text.len());
-            buffer.set_selection(Selection::single(0, spec.text[..end].chars().count()));
+            let start = if spec.go_on { spec.text.chars().count() } else { 0 };
+            buffer.set_selection(Selection::single(start, spec.text[..end].chars().count().max(start)));
             let mut e = Editor::new(buffer, style, theme.clone(), cx);
             e.highlighting = false;
             e.soft_wrap = false;

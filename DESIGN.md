@@ -826,14 +826,32 @@ decodes with serde_json and hands to Scheme as data, guile-json style
 and encodes the same way back. `lsp.scm` is the client: a server per
 (window, project, command), started when you look at a file of its
 language and the program is on the project's `PATH` or Hubert's; documents are sent whole (on open,
-before a request when modified, on save; the editor has no change stream
-yet, and full text is cheap at file sizes people edit); positions are
-negotiated as UTF-32, so columns are characters as everywhere else in
-Hubert. Diagnostics fill `*problems*` as `file:line:col: severity:
+when the text has rested 400 ms (hook `text-changed`), before a request
+when modified, on save; full text is cheap at file sizes people edit).
+Positions are negotiated as UTF-32, so columns are characters as everywhere
+else in Hubert; for a server that only counts UTF-16 units they are
+converted, which costs nothing in a text without characters past U+FFFF. Diagnostics fill `*problems*` as `file:line:col: severity:
 message` lines, which `set-places!` hands to F8 like the compile page;
 definition is `open-file`, hover a message. Requests from the server get
-null (configuration: one null per item). Not yet: inline underlines,
-completion, rename, formatting.
+null (configuration: one null per item).
+
+- **Underlines** are the buffer's marks (`set-marks`,
+  core/src/buffer_marks.rs): char ranges moved through every edit, as
+  proposals are, so they stay under their words until the server says
+  something new. A text opened later gets the ones already known.
+- **Edits** from a server go through one request, `edit-text`: a list of
+  places and texts, one undo step in an open buffer, else written to the
+  file (atomically, as saving does). Completion lets the cursor go to the
+  end of its first edit; for the others the cursors stay.
+- **Completion** is the picker every other list uses, asked for with
+  Ctrl+Space; there is no list that pops up while you type. The answer is
+  dropped when the cursor went on meanwhile. Snippets are declined, so
+  servers send plain names.
+- **Rename** checks that the text is still what the server saw, and asks
+  before it changes files that are not open: those have no undo. A rename
+  that would move files is refused.
+
+Not yet: code actions (fixes), references, signatures, symbols.
 
 ## Kinds and q
 
@@ -1034,7 +1052,7 @@ milestone ends with something usable.
 | 3 | Guile: embedding, the boundary, commands and keymaps in Scheme, physical keys | Done |
 | 4 | Self-documentation: describe commands, apropos, command log, REPL server | Done but for faces and the inspector |
 | 5 | Images: inline and block objects; Markdown and Org image rules | Done, with formulas and tables |
-| 6 | Services and big files: LSP, project search, large-file mode with benchmarks | Project search done; the rest open |
+| 6 | Services and big files: LSP, project search, large-file mode with benchmarks | Project search and LSP done; large files open |
 | 7 | Video: GStreamer element and frame-upload measurements | Open |
 | 8 | Modal editing: a modal keymap package | Open |
 

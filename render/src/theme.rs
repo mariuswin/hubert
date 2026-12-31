@@ -119,6 +119,11 @@ impl Theme {
         faces.define("dimmed", color(0x6e7781));
         faces.define("header", Face { weight: Some(700), foreground: fg(0x57606a), ..Default::default() });
         faces.define("match", Face { foreground: fg(0x0969da), weight: Some(700), ..Default::default() });
+        // What a language server underlines.
+        faces.define("diagnostic.error", color(0xcf222e));
+        faces.define("diagnostic.warning", color(0xbc4c00));
+        faces.define("diagnostic.info", color(0x0969da));
+        faces.define("diagnostic.hint", color(0x6e7781));
         // A proposal waiting for an answer, and the text it replaces (shown
         // below it).
         faces.define("proposal", Face { background: Some(Rgba(0x2da44e33)), ..Default::default() });

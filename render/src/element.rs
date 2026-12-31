@@ -12,8 +12,10 @@ use std::time::Instant;
 use gpui::{
     App, Bounds, ContentMask, Corners, CursorStyle, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
     Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, RenderImage, ShapedLine, SharedString, Style,
-    TextAlign, TextRun, Window, fill, point, px, relative, size,
+    TextAlign, TextRun, UnderlineStyle, Window, fill, point, px, relative, size,
 };
+
+use hubert_core::Severity;
 
 use crate::editor::{Editor, EditorEvent, FrameSample};
 use crate::gpui_shaper::{GpuiShaper, MarkupContext, hsla};
@@ -31,6 +33,8 @@ pub struct Prepainted {
     text_origin: gpui::Point<Pixels>,
     lines: Vec<(f32, Arc<LineLayout<ShapedLine>>)>,
     rects: Vec<(Bounds<Pixels>, Hsla)>,
+    /// Waves under what a language server marks.
+    waves: Vec<(Bounds<Pixels>, Hsla)>,
     cursors: Vec<Bounds<Pixels>>,
     /// The agent's cursor, in its own colour, shown also without focus.
     agent_cursor: Option<Bounds<Pixels>>,
@@ -66,6 +70,9 @@ struct PageTopLayout {
     /// The top of the sheet, below which the text begins.
     sheet_top: f32,
 }
+
+/// The height of the wave under what a language server marks.
+const WAVE_HEIGHT: f32 = 4.0;
 
 /// The sheet's space beside the text, where the window has room for it.
 const SHEET_MARGIN: f32 = 32.0;
@@ -233,7 +240,25 @@ impl Element for EditorElement {
                 selection_rects(ed, &rope, r.from(), r.to(), text_origin, nl_width, None, &mut rects);
             }
             if let Some(m) = ed.marked.clone() {
-                selection_rects(ed, &rope, m.start, m.end, text_origin, 0.0, Some(2.0), &mut rects);
+                let ink =
+                    hsla(ed.theme.faces.default_face().foreground.unwrap_or(hubert_core::style::Rgba(0x000000ff)));
+                selection_rects(ed, &rope, m.start, m.end, text_origin, 0.0, Some((2.0, ink)), &mut rects);
+            }
+
+            // What a language server says something about, underlined in
+            // the colour of how bad it is.
+            let mut waves = Vec::new();
+            for m in ed.buffer.marks() {
+                let face = match m.severity {
+                    Severity::Error => "diagnostic.error",
+                    Severity::Warning => "diagnostic.warning",
+                    Severity::Info => "diagnostic.info",
+                    Severity::Hint => "diagnostic.hint",
+                };
+                let faces = &ed.theme.faces;
+                let Some(color) = faces.id(face).and_then(|id| faces.get(id).foreground) else { continue };
+                let wave = Some((WAVE_HEIGHT, hsla(color)));
+                selection_rects(ed, &rope, m.start, m.end, text_origin, 0.0, wave, &mut waves);
             }
 
             let mut cursors = Vec::new();
@@ -315,6 +340,7 @@ impl Element for EditorElement {
                 text_origin,
                 lines,
                 rects,
+                waves,
                 cursors,
                 agent_cursor,
                 agent_cursor_color: hsla(ed.theme.agent_cursor),
@@ -368,6 +394,10 @@ impl Element for EditorElement {
             }
             for (y, layout) in &p.lines {
                 paint_line(layout, p.text_origin, *y, &p.images, bounds, window, cx);
+            }
+            for (r, color) in &p.waves {
+                let style = UnderlineStyle { thickness: px(1.0), color: Some(*color), wavy: true };
+                window.paint_underline(r.origin, r.size.width, &style);
             }
             if let Some(c) = p.agent_cursor {
                 window.paint_quad(fill(c, p.agent_cursor_color));
@@ -477,7 +507,7 @@ fn paint_object(
 }
 
 /// Rectangles covering chars `from..to` on the visible lines. With
-/// `underline`, draws a bar of that thickness at the row bottom instead.
+/// `underline`, a bar of that thickness and colour at the row bottom instead.
 #[allow(clippy::too_many_arguments)]
 fn selection_rects(
     ed: &Editor,
@@ -486,14 +516,10 @@ fn selection_rects(
     to: usize,
     origin: gpui::Point<Pixels>,
     nl_width: f32,
-    underline: Option<f32>,
+    underline: Option<(f32, Hsla)>,
     out: &mut Vec<(Bounds<Pixels>, Hsla)>,
 ) {
-    let color = if underline.is_some() {
-        hsla(ed.theme.faces.default_face().foreground.unwrap_or(hubert_core::style::Rgba(0x000000ff)))
-    } else {
-        hsla(ed.theme.selection)
-    };
+    let color = underline.map_or_else(|| hsla(ed.theme.selection), |(_, c)| c);
     for v in ed.view.visible() {
         let line_chars = v.text.chars().count();
         let line_end = v.char_start + line_chars;
@@ -517,7 +543,7 @@ fn selection_rects(
             let x2 = v.layout.x_of_byte(b) - row.x_start + row.x + extra;
             let top = v.y + row.y;
             let (y, h) = match underline {
-                Some(t) => (top + row.height - t, t),
+                Some((t, _)) => (top + row.height - t, t),
                 None => (top, row.height),
             };
             out.push((Bounds::new(point(origin.x + px(x1), origin.y + px(y)), size(px(x2 - x1), px(h))), color));

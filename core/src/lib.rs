@@ -16,6 +16,8 @@ pub mod syntax;
 pub mod table;
 pub mod terminal;
 
-pub use buffer::{Buffer, EditKind, LineEdit, Proposal, Snapshot, line_end as buffer_line_end};
+pub use buffer::{
+    Buffer, EditKind, LineEdit, Mark, Proposal, Severity, Snapshot, TextEdit, line_end as buffer_line_end,
+};
 pub use helix_core;
 pub use helix_core::{Range, Rope, RopeSlice, Selection};
