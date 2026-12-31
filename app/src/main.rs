@@ -25,7 +25,7 @@ mod viewer;
 mod windows;
 mod workspace;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{App, SharedString, px};
@@ -63,12 +63,15 @@ struct Args {
     wait: bool,
     run: Option<String>,
     repl: bool,
+    safe: bool,
+    check_config: bool,
     terminal: Option<PathBuf>,
 }
 
 const USAGE: &str = "usage: hubert [FILE] [--font FAMILY] [--font-size PX] [--no-wrap]
               [--size WxH] [--fullscreen] [--standalone] [--wait]
-              [--run COMMAND] [--repl]
+              [--run COMMAND] [--repl] [--safe]
+       hubert --check-config [INIT.SCM]
               [--bench-scroll [--bench-out FILE] [--bench-frames-scale F]]
 
 A Hubert already running on this display opens FILE in a new window that
@@ -78,7 +81,11 @@ hubert returns only when that window closes (or the file's buffer is closed
 with Ctrl+W), so it can be EDITOR for git. --run opens a window for COMMAND alone: it
 runs at once, and the window closes when the command is done (Super+O
 runs `hubert --run programs`). --repl talks to the running Hubert in
-Scheme, on a terminal or with a script on its input. (--terminal SOCKET
+Scheme, on a terminal or with a script on its input. --safe starts a
+process of its own without ~/.config/hubert/init.scm and what it loads,
+to mend them when Hubert no longer works with them. --check-config loads
+the file (default: that one) in a process without a window, says what is
+wrong with it and exits with 1 if anything is. (--terminal SOCKET
 is what a shell page starts in a terminal for a full-screen program.)
 
 Keys and commands are defined in Scheme (scheme/hubert/*.scm, then
@@ -99,6 +106,8 @@ fn parse_args() -> Result<Args, String> {
         wait: false,
         run: None,
         repl: false,
+        safe: false,
+        check_config: false,
         terminal: None,
     };
     let mut it = std::env::args().skip(1);
@@ -118,6 +127,8 @@ fn parse_args() -> Result<Args, String> {
             "--standalone" => a.standalone = true,
             "--wait" => a.wait = true,
             "--repl" => a.repl = true,
+            "--safe" => a.safe = true,
+            "--check-config" => a.check_config = true,
             "--terminal" => a.terminal = Some(val("--terminal")?.into()),
             "--run" => a.run = Some(val("--run")?),
             "--size" => {
@@ -166,6 +177,23 @@ pub fn debug() -> bool {
     *DEBUG.get_or_init(|| std::env::var_os("HUBERT_DEBUG").is_some())
 }
 
+/// `--check-config`: whether FILE (default: your init.scm) loads.
+fn check_config(file: Option<&Path>) -> bool {
+    let Some(file) = file.map(Path::to_path_buf).or_else(script::init_file) else {
+        eprintln!("hubert: no home folder");
+        return false;
+    };
+    if !file.exists() {
+        eprintln!("hubert: {} does not exist", file.display());
+        return false;
+    }
+    let good = script::check(&file, std::time::Duration::from_secs(10));
+    if good {
+        println!("{} loads without errors", file.display());
+    }
+    good
+}
+
 fn main() {
     gpu::restrict();
     let args = match parse_args() {
@@ -195,8 +223,13 @@ fn main() {
         return;
     }
 
-    // One process for every window: a running Hubert takes the file.
-    let shared = !args.standalone && !args.bench;
+    if args.check_config {
+        std::process::exit(if check_config(args.file.as_deref()) { 0 } else { 1 });
+    }
+
+    // One process for every window: a running Hubert takes the file. (Not
+    // in a safe start: the running one has loaded your files.)
+    let shared = !args.standalone && !args.bench && !args.safe;
     if shared && windows::hand_over(args.file.as_deref(), args.fullscreen, args.wait, args.run.as_deref()) {
         return;
     }
@@ -208,7 +241,7 @@ fn main() {
         cx.set_prompt_builder(prompt::build);
         // Scheme starts loading while the window opens; keys typed before
         // it is ready wait in the workspace's queue.
-        let (link, requests) = script::start();
+        let (link, requests) = script::start(if args.safe { script::Config::Safe } else { script::Config::Init });
 
         let family = pick_font(cx, args.font.as_deref(), FONT_CANDIDATES);
         let mono = pick_font(cx, None, MONO_CANDIDATES);

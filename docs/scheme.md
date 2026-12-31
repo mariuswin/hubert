@@ -70,6 +70,10 @@ never waits for Scheme. The built-in files are compiled to Guile bytecode at
 build time and load in under 10 ms; `init.scm` is evaluated without
 compiling. Commands over 50 ms are logged as slow.
 
+After a change, `check-config` (or `hubert --check-config`) loads your
+`init.scm` in a separate process and says what is wrong; `hubert --safe`
+starts without it ([Installing](install.md)).
+
 The main procedures (docstrings in the sources):
 
 | Procedure | Does |

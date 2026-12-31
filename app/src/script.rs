@@ -13,14 +13,14 @@
 //! Scheme sources: the built-in files in `scheme/hubert/`, compiled at build
 //! time and embedded in the binary (or loaded from `$HUBERT_SCHEME_DIR` when
 //! set, for working on them without rebuilding), then
-//! `~/.config/hubert/init.scm` if present.
+//! `~/.config/hubert/init.scm` if present (see [`Config`]).
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use hubert_guile::{Runtime, Value, ptr, unspecified};
@@ -116,9 +116,76 @@ impl Link {
     }
 }
 
+/// Which file of yours is loaded after the built-in ones.
+pub enum Config {
+    /// `~/.config/hubert/init.scm`, if it exists.
+    Init,
+    /// None: a start that a mistake in `init.scm`, or in what it loads,
+    /// cannot spoil.
+    Safe,
+    /// This one (`--check-config`).
+    File(PathBuf),
+}
+
+/// `$XDG_CONFIG_HOME/hubert/init.scm`, whether it exists or not.
+pub fn init_file() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .map(|c| c.join("hubert/init.scm"))
+}
+
+/// Set when something in the Scheme files was wrong while they loaded.
+static FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Loads the built-in files and `file` without a window, and says on stderr
+/// what is wrong. True if nothing is. Questions about the editor get #f, as
+/// if nothing were open, and what the file asks the editor to do (start a
+/// program, change the theme) is not done. The caller ends the process
+/// afterwards: a file that never ends is still running.
+pub fn check(file: &Path, limit: Duration) -> bool {
+    let (_link, mut requests) = start(Config::File(file.to_path_buf()));
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        while let Some(r) = futures::executor::block_on(futures::StreamExt::next(&mut requests)) {
+            match r {
+                Request::Query(_, q, reply) => {
+                    let _ = reply.send(answer_without_window(&q));
+                }
+                // The event loop's first word: everything is loaded.
+                Request::Do(_, v) if v.items().first().and_then(Value::as_str) == Some("ready") => {
+                    let _ = tx.send(());
+                }
+                Request::Do(..) => {}
+            }
+        }
+    });
+    if rx.recv_timeout(limit).is_err() {
+        eprintln!("hubert: {} did not finish loading within {} seconds", file.display(), limit.as_secs());
+        return false;
+    }
+    !FAILED.load(Ordering::Relaxed)
+}
+
+fn answer_without_window(q: &Value) -> Value {
+    let path = |p: &Path| Value::Str(p.display().to_string());
+    let items = q.items();
+    match items.first().and_then(Value::as_str) {
+        Some("home") => path(&crate::search::sources::home()),
+        Some("current-directory") => std::env::current_dir().map_or(Value::Bool(false), |d| path(&d)),
+        Some("project-root") => items
+            .get(1)
+            .and_then(Value::as_str)
+            .map_or(Value::Bool(false), |d| path(&crate::search::sources::project_root(Path::new(d)))),
+        Some("builtins") => Value::List(crate::builtins::NAMES.iter().map(|n| Value::sym(*n)).collect()),
+        Some("buffers" | "font-families" | "dired-entries") => Value::List(vec![]),
+        _ => Value::Bool(false),
+    }
+}
+
 /// Starts the Scheme thread, with a link for window 1. Requests arrive on
 /// the returned receiver.
-pub fn start() -> (Link, UnboundedReceiver<Request>) {
+pub fn start(config: Config) -> (Link, UnboundedReceiver<Request>) {
     let (ev_tx, ev_rx) = mpsc::channel();
     let (req_tx, req_rx) = unbounded();
     let keymaps = Arc::new(Mutex::new(Arc::new(Keymaps::default())));
@@ -126,7 +193,10 @@ pub fn start() -> (Link, UnboundedReceiver<Request>) {
     if HOST.set(host).is_err() {
         panic!("the Scheme thread was started twice");
     }
-    std::thread::Builder::new().name("scheme".into()).spawn(run).expect("cannot start the Scheme thread");
+    std::thread::Builder::new()
+        .name("scheme".into())
+        .spawn(move || run(config))
+        .expect("cannot start the Scheme thread");
     (Link { id: 1, events: ev_tx, keymaps }, req_rx)
 }
 
@@ -141,7 +211,13 @@ fn message(text: String) {
         .unbounded_send(Request::Do(current(), Value::List(vec![Value::sym("message"), Value::Str(text)])));
 }
 
-fn run() {
+/// Something in the Scheme files is wrong.
+fn problem(text: String) {
+    FAILED.store(true, Ordering::Relaxed);
+    message(text);
+}
+
+fn run(config: Config) {
     let t = Instant::now();
     let rt = Runtime::init();
     // SAFETY: each function matches its argument count and catches panics.
@@ -156,23 +232,25 @@ fn run() {
 
     let load = |path: &Path| {
         if let Err(e) = rt.load(&path.to_string_lossy()) {
-            message(format!("Error in {}: {e}", path.display()));
+            problem(format!("Error in {}: {e}", path.display()));
         }
     };
     match std::env::var_os("HUBERT_SCHEME_DIR").map(PathBuf::from) {
         Some(dir) => SOURCES.iter().for_each(|name| load(&dir.join(name))),
         None => {
             if let Err(e) = rt.load_compiled(COMPILED) {
-                message(format!("Error in the built-in Scheme: {e}"));
+                problem(format!("Error in the built-in Scheme: {e}"));
             }
         }
     }
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map(|c| c.join("hubert/init.scm"));
-    if let Some(init) = config.filter(|p| p.exists()) {
-        load(&init);
+    match config {
+        Config::Init => {
+            if let Some(init) = init_file().filter(|p| p.exists()) {
+                load(&init);
+            }
+        }
+        Config::Safe => message("Safe start: your init.scm is not loaded".into()),
+        Config::File(file) => load(&file),
     }
     if crate::debug() {
         eprintln!(
@@ -239,7 +317,7 @@ extern "C" fn set_keymaps(x: ptr) -> ptr {
         let (km, bad) = Keymaps::from_value(&unsafe { Value::from_scheme(x) });
         *host().keymaps.lock().unwrap() = Arc::new(km);
         if !bad.is_empty() {
-            message(format!("Bad key names: {}", bad.join(", ")));
+            problem(format!("Bad key names: {}", bad.join(", ")));
         }
         unspecified()
     })
@@ -271,7 +349,7 @@ mod tests {
         let config = std::env::temp_dir().join(format!("hubert-test-config-{}", std::process::id()));
         // SAFETY: the only test in this binary that reads the environment.
         unsafe { std::env::set_var("XDG_CONFIG_HOME", &config) };
-        let (link, mut rx) = start();
+        let (link, mut rx) = start(Config::Init);
         // Status segments (the built-in ones change as files open) are
         // skipped unless `segments`.
         fn next_from(rx: &mut UnboundedReceiver<Request>, answer: &dyn Fn(&Value) -> Value, segments: bool) -> Value {

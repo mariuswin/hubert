@@ -93,6 +93,20 @@ the text as written)."
       (when (and command (not (string=? (string-trim-both command) "")))
         (compile-run! root command)))))
 
+(define-command (check-config)
+  "Load your init.scm in a separate Hubert without a window and show on the
+*compile* page what is wrong with it. The Hubert you work in stays as it
+is. Use it after changing init.scm or a file it loads, before you start
+Hubert again."
+  (let* ((dir (string-append (or (getenv "XDG_CONFIG_HOME") (string-append (home-directory) "/.config"))
+                             "/hubert"))
+         (self (false-if-exception (readlink "/proc/self/exe")))
+         ;; Replaced by a newer one while it runs: that one, from PATH.
+         (program (if (and self (file-exists? self)) self "hubert")))
+    (if (file-exists? (string-append dir "/init.scm"))
+        (compile-run! dir (string-append (shell-quote program) " --check-config"))
+        (message "There is no ~a/init.scm" (abbreviate dir)))))
+
 (define-command (compile-again)
   "Run the last compile command again."
   (if compile-command

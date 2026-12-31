@@ -402,6 +402,9 @@ so Hubert shares code with the rest of the machine (Guix, `(my settings)`).
 - Errors: a failing command shows its error in the status line and on
   stderr; the editor keeps running. Commands over 50 ms are logged as slow
   (a command that waited for a picker or dialog is not timed).
+- `init.scm` cannot lock you out: `--safe` starts without it, and
+  `--check-config` loads it in a process without a window first (the event
+  loop's `ready` says that it is loaded; ten seconds at most).
 - *Planned:* major and minor modes; packages from a user directory and Guix
   profiles beyond `init.scm`.
 

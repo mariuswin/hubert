@@ -47,7 +47,8 @@ Options:
 
 ```
 hubert [FILE] [--font FAMILY] [--font-size PX] [--no-wrap] [--size WxH] [--fullscreen]
-       [--standalone] [--wait] [--run COMMAND] [--bench-scroll [--bench-out FILE] [--bench-frames-scale F]]
+       [--standalone] [--wait] [--run COMMAND] [--safe] [--bench-scroll [--bench-out FILE] [--bench-frames-scale F]]
+hubert --check-config [FILE]
 ```
 
 One Hubert process serves every window on a display: when one is already
@@ -60,6 +61,16 @@ closes FILE: set `EDITOR="hubert --wait"` and git's commit messages open in
 Hubert. `hubert --run COMMAND` opens a window that runs COMMAND and closes
 when it is done: `hubert --run programs` is a launcher for a window
 manager key.
+
+If Hubert no longer works with your `init.scm`, `hubert --safe` starts one
+without it (and so without every file it loads), as a process of its own;
+mend the file there. To find a mistake before it matters,
+`hubert --check-config` loads `init.scm` in a process without a window,
+prints what is wrong and exits with 1 if anything is; the command
+`check-config` does it from inside Hubert. It takes another file too. It
+finds errors that happen while the file loads (also one that never ends),
+not those in a command you run later. The file does run: only what it asks
+the editor to do is left out.
 
 Unsaved text survives a crash: modified buffers are copied every 5 seconds
 to `~/.local/state/hubert/recover/`, and after a crash the next start says
