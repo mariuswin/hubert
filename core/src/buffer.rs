@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use helix_core::{
@@ -35,6 +36,9 @@ pub struct Proposal {
     /// (restored when it is redone).
     revision: usize,
     made: (usize, usize),
+    /// A cheap rope snapshot only for proposals made on a clean buffer.
+    clean_before: Option<Rope>,
+    created_version: u64,
 }
 
 /// Consecutive edits of the same kind within this window form one undo step.
@@ -111,7 +115,6 @@ pub struct Buffer {
     proposals: Vec<Proposal>,
     /// Proposals taken back by undo, back again on redo.
     undone_proposals: Vec<Proposal>,
-    next_proposal: u64,
     /// Changes whenever the proposals do (moved, made, answered).
     proposals_version: u64,
     /// Where the agent reads or writes, moved through edits.
@@ -149,7 +152,6 @@ impl Buffer {
             protected: None,
             proposals: Vec::new(),
             undone_proposals: Vec::new(),
-            next_proposal: 1,
             proposals_version: 0,
             agent_cursor: None,
             marks: Vec::new(),
@@ -709,6 +711,13 @@ impl Buffer {
         if old == text {
             return Err("the new text is the same as the old");
         }
+        // All windows share Scheme. Never recycle an id, even after closing
+        // a buffer, or let it wrap through the signed Scheme bridge.
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_ID
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n <= i64::MAX as u64).then_some(n + 1))
+            .map_err(|_| "no proposal ids left")?;
+        let clean_before = (!self.has_changes() && self.proposals.is_empty()).then(|| self.text.clone());
         self.commit_pending();
         let tx = Transaction::change(
             &self.text,
@@ -717,8 +726,6 @@ impl Buffer {
         let selection = self.selection.clone().map(tx.changes());
         self.apply(tx, selection, EditKind::Other);
         let end = from + text.chars().count();
-        let id = self.next_proposal;
-        self.next_proposal += 1;
         let revision = self.history.current_revision();
         self.undone_proposals.clear();
         self.insert_proposal(Proposal {
@@ -729,6 +736,8 @@ impl Buffer {
             proposed: text.to_string(),
             revision,
             made: (from, end),
+            clean_before,
+            created_version: self.version,
         });
         Ok(id)
     }
@@ -766,6 +775,23 @@ impl Buffer {
     /// The text a proposal's range holds now (you may have changed it).
     pub fn proposal_text(&self, p: &Proposal) -> String {
         self.text.slice(p.start..p.end.min(self.text.len_chars())).to_string()
+    }
+
+    /// Check and answer in one mutable borrow. Unlike a history revision,
+    /// the text version also detects edits undone since creation.
+    pub fn answer_proposal(
+        &mut self,
+        id: u64,
+        accept: bool,
+        expected_before: Option<&str>,
+    ) -> Option<(Proposal, String)> {
+        if let Some(expected) = expected_before {
+            let [p] = self.proposals.as_slice() else { return None };
+            if p.id != id || p.created_version != self.version || p.clean_before.as_ref()? != expected {
+                return None;
+            }
+        }
+        if accept { self.accept_proposal(id) } else { self.reject_proposal(id) }
     }
 
     /// Accepts proposal `id`: the text stays, the record goes. Returns it
@@ -998,6 +1024,61 @@ mod tests {
     }
 
     #[test]
+    fn guarded_answer_checks_the_whole_original_and_preserves_undo() {
+        let mut b = buf("α two\n");
+        let id = b.propose(2, 5, "2").unwrap();
+        assert!(b.answer_proposal(id, true, Some("two")).is_none());
+        assert!(b.answer_proposal(id, false, Some("α 2\n")).is_none());
+        let (p, now) = b.answer_proposal(id, true, Some("α two\n")).unwrap();
+        assert_eq!((p.old.as_str(), now.as_str()), ("two", "2"));
+        assert!(b.is_modified());
+        assert!(b.answer_proposal(id, false, None).is_none());
+        assert!(b.undo());
+        assert_eq!(b.text().to_string(), "α two\n");
+        assert!(!b.is_modified());
+    }
+
+    #[test]
+    fn guard_refuses_dirty_and_intervening_edits_even_if_undone() {
+        let mut dirty = buf("one");
+        dirty.insert_text("!");
+        let before = dirty.text().to_string();
+        let id = dirty.propose(1, 4, "1").unwrap();
+        assert!(dirty.answer_proposal(id, true, Some(&before)).is_none());
+        assert!(dirty.answer_proposal(id, false, None).is_some());
+        assert_eq!(dirty.text().to_string(), before);
+
+        let mut b = buf("one two");
+        let id = b.propose(4, 7, "2").unwrap();
+        b.insert_text("!");
+        assert!(b.answer_proposal(id, false, Some("one two")).is_none());
+        assert!(b.undo());
+        assert_eq!(b.text().to_string(), "one 2");
+        assert!(b.answer_proposal(id, true, Some("one two")).is_none());
+        assert!(b.answer_proposal(id, false, None).is_some());
+        assert_eq!(b.text().to_string(), "one two");
+    }
+
+    #[test]
+    fn exact_answer_never_uses_another_proposal_or_recycles_an_id() {
+        let mut b = buf("one two");
+        let first = b.propose(0, 3, "1").unwrap();
+        let second = b.propose(2, 5, "2").unwrap();
+        assert!(b.answer_proposal(first, true, Some("one two")).is_none());
+        assert!(b.answer_proposal(second, false, None).is_some());
+        assert_eq!(b.text().to_string(), "1 two");
+        assert!(b.answer_proposal(second, true, None).is_none());
+        assert_eq!(b.proposals()[0].id, first);
+        drop(b);
+        let mut reopened = buf("one two");
+        let fresh = reopened.propose(0, 3, "1").unwrap();
+        assert_ne!(first, fresh);
+        assert!(reopened.answer_proposal(first, false, None).is_none());
+        assert!(reopened.answer_proposal(fresh, false, Some("one two")).is_some());
+        assert_eq!(reopened.text().to_string(), "one two");
+    }
+
+    #[test]
     fn rejecting_a_proposal_brings_the_old_text_back() {
         let mut b = buf("a\nb\nc\n");
         let id = b.propose(2, 4, "B\nBB\n").unwrap();
@@ -1006,7 +1087,8 @@ mod tests {
         b.set_selection(Selection::point(3));
         b.insert_text("!");
         assert_eq!(b.proposal_text(&b.proposals()[0]), "B!\nBB\n");
-        let (_, now) = b.reject_proposal(id).unwrap();
+        assert!(b.answer_proposal(id, false, Some("a\nb\nc\n")).is_none());
+        let (_, now) = b.answer_proposal(id, false, None).unwrap();
         assert_eq!(now, "B!\nBB\n");
         assert_eq!(b.text().to_string(), "a\nb\nc\n");
         assert!(b.proposals().is_empty());

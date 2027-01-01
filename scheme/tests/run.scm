@@ -5,7 +5,7 @@
 
 (use-modules (srfi srfi-64))
 
-(define here (dirname (current-filename)))
+(define here (dirname (or (current-filename) (canonicalize-path (car (command-line))))))
 (define tmp (string-append (or (getenv "TMPDIR") "/tmp") "/hubert-scheme-test-" (number->string (getpid))))
 (define home (string-append tmp "/home"))
 (define project (string-append home "/projects/demo"))
@@ -148,6 +148,17 @@
         (lambda () (set! v (thunk)))
         (lambda (k id request) (set! req request) (k reply)))
       (cons req v)))
+  (let* ((reply '("file" "one" "1" "1!" #f))
+         (r (answered (lambda () (answer-proposal-by-id 17 #f)) reply)))
+    (test-equal "reject by id, not cursor" '(answer-proposal-by-id 17 #f)
+      (cons (caar r) (cddar r)))
+    (test-equal "return the editor's tuple" reply (cdr r)))
+  (let ((r (answered (lambda () (answer-proposal-by-id 23 #t "one two")) #f)))
+    (test-equal "send full text with the answer in one request"
+      '(answer-proposal-by-id 23 #t "one two") (cons (caar r) (cddar r)))
+    (test-equal "stale is false" #f (cdr r)))
+  (test-equal "invalid id never falls back to cursor" #f (answer-proposal-by-id 1.5 #t))
+  (test-equal "invalid guard never becomes unguarded" #f (answer-proposal-by-id 17 #t #f))
   (let ((r (answered (lambda () (pe "main.scm" "unsaved" "saved")) 1)))
     (test-equal "propose-edit asks the editor for a proposal"
       (list 'propose (string-append project "/main.scm") "unsaved" "saved")

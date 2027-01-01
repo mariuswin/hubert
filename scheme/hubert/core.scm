@@ -766,7 +766,7 @@ lines (Ctrl+L, Shift+Down) choose several, as marks do elsewhere."
 (define (propose path old new)
   "Replace OLD, which must occur once in file PATH, with NEW as a proposal.
 PATH is opened behind your buffers if needed. Returns the proposal's
-number, or a string saying why not."
+number (unique for this editor process), or a string saying why not."
   (await 'propose path old new))
 
 (define (answer-proposal accept?)
@@ -774,6 +774,17 @@ number, or a string saying why not."
 Returns (path old proposed now accepted?), NOW being the text it held
 (you may have changed it), or #f when there is none."
   (await 'answer-proposal accept?))
+
+(define (answer-proposal-by-id id accept? . expected-before)
+  "Answer only the live proposal numbered ID, in any window, without
+switching buffers or saving. Returns (path old proposed now accepted?) or
+#f if missing, ambiguous or stale. An optional string requires the whole
+clean buffer before the proposal to match it, no other proposal, and no
+intervening text changes, even ones since undone."
+  (and (exact-integer? id) (<= 1 id (- (expt 2 63) 1))
+       (or (null? expected-before)
+           (and (null? (cdr expected-before)) (string? (car expected-before))))
+       (apply await 'answer-proposal-by-id id accept? expected-before)))
 
 (define (proposal-here?)
   "Whether the cursor is in a proposal."

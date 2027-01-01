@@ -33,7 +33,7 @@ use gpui::{
     WindowOptions, px, size,
 };
 use hubert_guile::Value;
-use hubert_render::editor::EditorStyle;
+use hubert_render::editor::{Editor, EditorStyle};
 use hubert_render::theme::Theme;
 
 use crate::script::{Link, Request, WindowId};
@@ -212,6 +212,29 @@ pub fn open(how: Open, cx: &mut App) {
 fn workspace(id: WindowId, cx: &App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
     let e = cx.global::<Windows>().open.get(&id)?;
     Some((e.handle, e.ws.upgrade()?))
+}
+
+/// Search every live buffer, not paths or the review list. The source
+/// workspace is already borrowed to handle the request.
+pub(crate) fn proposal_editor(source: &Workspace, id: u64, cx: &App) -> Option<Entity<Editor>> {
+    let others = cx
+        .global::<Windows>()
+        .open
+        .iter()
+        .filter(|&(&window, _)| window != source.window_id())
+        .filter_map(|(_, entry)| entry.ws.upgrade())
+        .map(|ws| ws.read(cx).all_editors());
+    unique_proposal(std::iter::once(source.all_editors()).chain(others), id, |e| &e.read(cx).buffer)
+}
+
+fn unique_proposal<'a, E>(
+    windows: impl Iterator<Item = Vec<E>>,
+    id: u64,
+    buffer: impl Fn(&E) -> &'a hubert_core::Buffer,
+) -> Option<E> {
+    let mut matches = windows.flatten().filter(|e| buffer(e).proposals().iter().any(|p| p.id == id));
+    let editor = matches.next()?;
+    matches.next().is_none().then_some(editor)
 }
 
 /// The window Hubert last had focus in, else any open one.
@@ -549,6 +572,24 @@ pub fn serve(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_proposal_across_two_windows() {
+        use hubert_core::Buffer;
+        let mut left = Buffer::with_text("same");
+        let mut right = Buffer::with_text("same");
+        let a = left.propose(0, 4, "left").unwrap();
+        let b = right.propose(0, 4, "right").unwrap();
+        assert_ne!(a, b);
+        let windows = [vec![&left], vec![&right]];
+        let owner = unique_proposal(windows.into_iter(), b, |e| *e).unwrap();
+        assert!(std::ptr::eq(owner, &right));
+        let ambiguous = [vec![&right], vec![&right]];
+        assert!(unique_proposal(ambiguous.into_iter(), b, |e| *e).is_none());
+        right.answer_proposal(b, false, None).unwrap();
+        assert!(unique_proposal([vec![&left], vec![&right]].into_iter(), b, |e| *e).is_none());
+        assert_eq!(left.proposals()[0].id, a);
+    }
 
     #[test]
     fn socket_lines() {

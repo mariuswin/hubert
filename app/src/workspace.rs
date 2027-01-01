@@ -1001,11 +1001,23 @@ impl Workspace {
     /// active buffer: (path old proposed now accepted?) or #f.
     fn answer_proposal(&mut self, accept: bool, cx: &mut Context<Self>) -> Value {
         let Some(e) = self.active_editor().cloned() else { return Value::Bool(false) };
-        e.update(cx, |e, cx| {
-            let head = e.buffer.selection().primary().head;
-            let Some(id) = e.buffer.proposal_near(head).map(|p| p.id) else { return Value::Bool(false) };
-            let answered = if accept { e.buffer.accept_proposal(id) } else { e.buffer.reject_proposal(id) };
-            let Some((p, now)) = answered else { return Value::Bool(false) };
+        let buffer = &e.read(cx).buffer;
+        let head = buffer.selection().primary().head;
+        let Some(p) = buffer.proposal_near(head) else { return Value::Bool(false) };
+        Self::answer_in(&e, p.id, accept, None, cx)
+    }
+
+    fn answer_in(
+        editor: &Entity<Editor>,
+        id: u64,
+        accept: bool,
+        expected_before: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Value {
+        editor.update(cx, |e, cx| {
+            let Some((p, now)) = e.buffer.answer_proposal(id, accept, expected_before) else {
+                return Value::Bool(false);
+            };
             e.edited_elsewhere(cx);
             let path = e.buffer.path().map(|p| p.display().to_string()).unwrap_or_else(|| e.buffer.display_name());
             Value::List(vec![path.into(), p.old.into(), p.proposed.into(), now.into(), Value::Bool(accept)])
@@ -1758,6 +1770,25 @@ impl Workspace {
                             let accept = arg(2).is_some_and(|v| *v != Value::Bool(false));
                             let answer = self.answer_proposal(accept, cx);
                             self.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(id), answer]), cx);
+                        }
+                    }
+                    "answer-proposal-by-id" => {
+                        if let Some(waiter) = int_arg(1) {
+                            // Do not coerce floats to ids or symbols to guard strings.
+                            let answer = (|| {
+                                let Value::Int(id) = arg(2)? else { return None };
+                                let id = u64::try_from(*id).ok()?;
+                                let accept = *arg(3)? != Value::Bool(false);
+                                let expected = match arg(4) {
+                                    None => None,
+                                    Some(Value::Str(s)) if items.len() == 5 => Some(s.as_str()),
+                                    _ => return None,
+                                };
+                                let editor = crate::windows::proposal_editor(self, id, cx)?;
+                                Some(Self::answer_in(&editor, id, accept, expected, cx))
+                            })()
+                            .unwrap_or(Value::Bool(false));
+                            self.send_waited(Value::List(vec![Value::sym("resume"), Value::Int(waiter), answer]), cx);
                         }
                     }
                     "edit-text" => {
@@ -2845,7 +2876,7 @@ impl Workspace {
         .detach();
     }
 
-    fn all_editors(&self) -> Vec<Entity<Editor>> {
+    pub(crate) fn all_editors(&self) -> Vec<Entity<Editor>> {
         self.items.iter().filter_map(|it| if let Item::Text(e) = it { Some(e.clone()) } else { None }).collect()
     }
 
