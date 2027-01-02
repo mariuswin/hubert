@@ -11,17 +11,159 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use hubert_guile::Value;
 
 struct Proc {
     json: bool,
-    stdin: Option<ChildStdin>,
-    child: Arc<Mutex<Child>>,
+    stdin: Option<Input>,
+    write_timeout: Duration,
+    // Clear under the lock when reaped: a late stop must not signal a reused pid.
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+// Start a writer only for children we actually send to. One FIFO for both
+// protocols, with a byte budget including the frame currently being written.
+const INPUT_BYTES: usize = 8 << 20;
+const INPUT_SLOTS: usize = 64;
+
+enum Input {
+    Idle(ChildStdin),
+    Active(mpsc::SyncSender<(usize, Frame)>, Arc<AtomicUsize>),
+}
+
+enum Frame {
+    Text(String),
+    Json(Value),
+}
+
+// Charge for the queued tree before cloning it. Only the writer converts
+// it to JSON, including escaping, computing Content-Length and framing.
+fn json_cost(value: &Value) -> usize {
+    let extra = match value {
+        Value::Str(s) | Value::Sym(s) => s.len(),
+        Value::List(items) | Value::Vector(items) => items.iter().map(json_cost).sum(),
+        Value::Dotted(items, tail) => items.iter().map(json_cost).sum::<usize>() + json_cost(tail),
+        _ => 0,
+    };
+    size_of::<Value>() + extra
+}
+
+impl Proc {
+    fn enqueue(&mut self, cost: usize, frame: impl FnOnce() -> Frame) -> Result<(), String> {
+        if cost > INPUT_BYTES {
+            return Err("stdin frame exceeds 8 MiB".into());
+        }
+        if self.child.lock().unwrap().is_none() {
+            return Err("stdin is closed".into());
+        }
+        if matches!(self.stdin, Some(Input::Idle(_))) {
+            let Some(Input::Idle(pipe)) = self.stdin.take() else { unreachable!() };
+            let (tx, rx) = mpsc::sync_channel(INPUT_SLOTS);
+            let pending = Arc::new(AtomicUsize::new(0));
+            let budget = pending.clone();
+            let child = self.child.clone();
+            let timeout = self.write_timeout;
+            std::thread::Builder::new()
+                .name("process stdin".into())
+                .spawn(move || {
+                    write_input(pipe, rx, budget, child.clone(), timeout);
+                    // A broken stdin cannot deliver the queued requests.
+                    // End this protocol session so callers get an exit hook.
+                    if let Some(process) = child.lock().unwrap().as_mut() {
+                        kill_group(process);
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            self.stdin = Some(Input::Active(tx, pending));
+        }
+        let Some(Input::Active(tx, pending)) = &self.stdin else { return Err("stdin is closed".into()) };
+        if Arc::strong_count(pending) == 1 {
+            return Err("stdin is closed".into());
+        }
+        // Only this thread adds bytes; the writer can only free space.
+        if pending.load(Ordering::Relaxed) + cost > INPUT_BYTES {
+            return Err("stdin queue full".into());
+        }
+        pending.fetch_add(cost, Ordering::Relaxed);
+        tx.try_send((cost, frame())).map_err(|e| {
+            pending.fetch_sub(cost, Ordering::Relaxed);
+            match e {
+                mpsc::TrySendError::Full(_) => "stdin queue full".into(),
+                mpsc::TrySendError::Disconnected(_) => "stdin is closed".into(),
+            }
+        })
+    }
+}
+
+fn write_input(
+    mut pipe: ChildStdin,
+    rx: mpsc::Receiver<(usize, Frame)>,
+    pending: Arc<AtomicUsize>,
+    child: Arc<Mutex<Option<Child>>>,
+    timeout: Duration,
+) {
+    // Even an inherited read end outside the process group must not strand
+    // this worker on stop. Only the producer and writer own the budget.
+    let fd = pipe.as_raw_fd();
+    // SAFETY: pipe owns this fd throughout; preserve other status flags.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return;
+        }
+    }
+    let alive = || Arc::strong_count(&pending) == 2 && child.lock().unwrap().is_some();
+    while alive() {
+        let (cost, frame) = match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(frame) => frame,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => return,
+        };
+        let frame = match frame {
+            Frame::Text(text) => text,
+            Frame::Json(message) => {
+                let body = crate::json::from_value(&message).to_string();
+                format!("Content-Length: {}\r\n\r\n{body}", body.len())
+            }
+        };
+        let mut bytes = frame.as_bytes();
+        let mut progress = std::time::Instant::now();
+        while !bytes.is_empty() {
+            if !alive() {
+                return;
+            }
+            match pipe.write(bytes) {
+                Ok(0) => return,
+                Ok(n) => {
+                    bytes = &bytes[n..];
+                    progress = std::time::Instant::now();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if progress.elapsed() >= timeout {
+                        return;
+                    }
+                    let mut out = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+                    // SAFETY: one live descriptor. Retry the write after a wakeup,
+                    // checking cancellation at least every 50 ms.
+                    if unsafe { libc::poll(&mut out, 1, 50) } < 0
+                        && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+                    {
+                        return;
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+        pending.fetch_sub(cost, Ordering::Relaxed);
+    }
 }
 
 #[derive(Default)]
@@ -31,6 +173,14 @@ pub struct Processes {
 
 fn hook(name: &str, id: i64, arg: Value) -> Value {
     Value::List(vec![Value::sym("hook"), Value::sym(name), Value::Int(id), arg])
+}
+
+fn kill_group(child: &mut Child) {
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // SAFETY: kill(2) with the group our own child leads.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+    }
+    let _ = child.kill();
 }
 
 impl Processes {
@@ -56,63 +206,81 @@ impl Processes {
             .spawn()
             .map_err(|e| format!("{prog}: {e}"))?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
-        let stdin = child.stdin.take();
-        let child = Arc::new(Mutex::new(child));
+        let stdin = child.stdin.take().map(Input::Idle);
+        let child = Arc::new(Mutex::new(Some(child)));
         let waiter = child.clone();
         std::thread::Builder::new()
             .name(format!("process {id}"))
             .spawn(move || {
+                // No exit hook can be delivered if Scheme is gone. Still
+                // stop and reap on this worker, outside the UI's lock.
+                let disconnected = || {
+                    let mut child = waiter.lock().unwrap().take().unwrap();
+                    kill_group(&mut child);
+                    let _ = child.wait();
+                };
                 let mut reader = BufReader::new(stdout);
                 if json {
                     while let Some(message) = read_message(&mut reader) {
                         if !events(hook("process-output", id, message)) {
-                            return;
+                            return disconnected();
                         }
                     }
                 } else {
                     for line in reader.lines() {
                         let Ok(line) = line else { break };
                         if !events(hook("process-output", id, Value::Str(line))) {
-                            return;
+                            return disconnected();
                         }
                     }
                 }
                 // Poll, so `stop` never waits for the lock while the child
                 // keeps running with its stdout closed.
                 let code = loop {
-                    match waiter.lock().unwrap().try_wait() {
-                        Ok(Some(status)) => break status.code().map_or(Value::Bool(false), |c| Value::Int(c.into())),
+                    let mut slot = waiter.lock().unwrap();
+                    match slot.as_mut().unwrap().try_wait() {
+                        Ok(Some(status)) => {
+                            *slot = None;
+                            break status.code().map_or(Value::Bool(false), |c| Value::Int(c.into()));
+                        }
                         Ok(None) => {}
-                        Err(_) => break Value::Bool(false),
+                        Err(_) => {
+                            *slot = None;
+                            break Value::Bool(false);
+                        }
                     }
+                    drop(slot);
                     std::thread::sleep(Duration::from_millis(50));
                 };
                 events(hook("process-exit", id, code));
             })
-            .map_err(|e| e.to_string())?;
-        self.procs.insert(id, Proc { json, stdin, child });
+            .map_err(|e| {
+                // No waiter was created. Do not lose the only child handle.
+                if let Some(mut process) = child.lock().unwrap().take() {
+                    kill_group(&mut process);
+                    let _ = process.wait();
+                }
+                e.to_string()
+            })?;
+        self.procs.insert(id, Proc { json, stdin, child, write_timeout: Duration::from_secs(30) });
         Ok(())
     }
 
-    /// Writes `text` to the stdin of process `id`.
+    /// Success means queued, not delivered. A failed writer disconnects the queue.
     pub fn send(&mut self, id: i64, text: &str) -> Result<(), String> {
-        let p = self.procs.get_mut(&id).ok_or_else(|| format!("no process {id}"))?;
-        let stdin = p.stdin.as_mut().ok_or("stdin is closed")?;
-        stdin.write_all(text.as_bytes()).and_then(|_| stdin.flush()).map_err(|e| e.to_string())
+        self.procs
+            .get_mut(&id)
+            .ok_or_else(|| format!("no process {id}"))?
+            .enqueue(text.len(), || Frame::Text(text.to_owned()))
     }
 
-    /// Writes `message` to the JSON process `id` as one framed JSON-RPC
-    /// message.
+    /// Queue the header and body together or reject the entire message.
     pub fn send_json(&mut self, id: i64, message: &Value) -> Result<(), String> {
         let p = self.procs.get_mut(&id).ok_or_else(|| format!("no process {id}"))?;
         if !p.json {
             return Err("not a JSON process".into());
         }
-        let stdin = p.stdin.as_mut().ok_or("stdin is closed")?;
-        let body = crate::json::from_value(message).to_string();
-        write!(stdin, "Content-Length: {}\r\n\r\n{body}", body.len())
-            .and_then(|_| stdin.flush())
-            .map_err(|e| e.to_string())
+        p.enqueue(json_cost(message), || Frame::Json(message.clone()))
     }
 
     /// Closes the stdin of process `id` and kills it with its process
@@ -120,12 +288,9 @@ impl Processes {
     pub fn stop(&mut self, id: i64) {
         if let Some(mut p) = self.procs.remove(&id) {
             drop(p.stdin.take());
-            let mut child = p.child.lock().unwrap();
-            if let Ok(pid) = i32::try_from(child.id()) {
-                // SAFETY: kill(2) with the group our own child leads.
-                unsafe { libc::kill(-pid, libc::SIGKILL) };
-            }
-            let _ = child.kill();
+            let mut slot = p.child.lock().unwrap();
+            let Some(child) = slot.as_mut() else { return };
+            kill_group(child);
         }
     }
 }
@@ -189,16 +354,56 @@ mod tests {
     }
 
     #[test]
+    fn stalled_child_does_not_block_events_and_is_reaped_before_exit_hook() {
+        let mut ps = Processes::default();
+        let (tx, rx) = mpsc::channel();
+        let other = tx.clone();
+        ps.start(-1, &["sleep".into(), "30".into()], false, move |v| tx.send(v).is_ok()).unwrap();
+        let child = ps.procs[&-1].child.clone();
+        let pid = child.lock().unwrap().as_ref().unwrap().id() as i32;
+        ps.start(-2, &["true".into()], false, move |v| other.send(v).is_ok()).unwrap();
+        assert_eq!(recv(&rx), hook("process-exit", -2, Value::Int(0)));
+        assert!(ps.procs[&-2].child.lock().unwrap().is_none());
+        ps.stop(-2);
+        ps.stop(-1);
+        assert_eq!(recv(&rx), hook("process-exit", -1, Value::Bool(false)));
+        assert_reaped(pid);
+    }
+
+    fn assert_reaped(pid: i32) {
+        // SAFETY: wait only for this test's child, without a status buffer.
+        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) }, -1);
+        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ECHILD));
+    }
+
+    #[test]
     fn stop_ends_what_a_shell_started() {
-        // sleep keeps the shell's stdout open; the exit event comes only
-        // once it is gone too.
+        // A TERM-resistant descendant holds stdout open. Wait for its
+        // handshake rather than racing the fork with a fixed delay.
         let (tx, rx) = mpsc::channel();
         let mut ps = Processes::default();
-        ps.start(8, &["sh".into(), "-c".into(), "sleep 30; echo late".into()], false, move |v| tx.send(v).is_ok())
-            .unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        ps.stop(8);
-        assert!(matches!(recv(&rx), Value::List(l) if l[1] == Value::sym("process-exit")));
+        let script = "(trap '' TERM; echo ready; exec sleep 10) & wait";
+        ps.start(-1, &["sh".into(), "-c".into(), script.into()], false, move |v| tx.send(v).is_ok()).unwrap();
+        assert_eq!(recv(&rx), hook("process-output", -1, Value::str("ready")));
+        ps.stop(-1);
+        assert_eq!(recv(&rx), hook("process-exit", -1, Value::Bool(false)));
+    }
+
+    #[test]
+    fn lost_receiver_still_reaps_child() {
+        let (tx, rx) = mpsc::channel();
+        let mut ps = Processes::default();
+        ps.start(-1, &["cat".into()], false, move |v| {
+            tx.send(v).unwrap();
+            false
+        })
+        .unwrap();
+        let pid = ps.procs[&-1].child.lock().unwrap().as_ref().unwrap().id() as i32;
+        ps.send(-1, "ready\n").unwrap();
+        assert_eq!(recv(&rx), hook("process-output", -1, Value::str("ready")));
+        // The worker drops the sender on return.
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected));
+        assert_reaped(pid);
     }
 
     #[test]
@@ -215,6 +420,56 @@ mod tests {
         assert_eq!(recv(&rx), hook("process-output", 9, msg));
         assert!(ps.send(9, "x").is_ok() && ps.send_json(7, &Value::Nil).is_err());
         ps.stop(9);
+    }
+
+    #[test]
+    fn unresponsive_reader_times_out_and_is_reaped() {
+        let mut ps = Processes::default();
+        let (tx, rx) = mpsc::channel();
+        ps.start(1, &["sleep".into(), "5".into()], true, move |v| tx.send(v).is_ok()).unwrap();
+        let proc = ps.procs.get_mut(&1).unwrap();
+        proc.write_timeout = Duration::from_millis(100);
+        let pid = proc.child.lock().unwrap().as_ref().unwrap().id() as i32;
+        ps.send_json(1, &Value::Str("x".repeat(2 << 20))).unwrap();
+        assert_eq!(recv(&rx), hook("process-exit", 1, Value::Bool(false)));
+        assert_reaped(pid);
+    }
+
+    #[test]
+    fn stalled_stdin_is_bounded_and_stoppable() {
+        let mut ps = Processes::default();
+        let (tx, rx) = mpsc::channel();
+        // A finite sleep bounds the regression even with the old blocking write.
+        ps.start(1, &["sleep".into(), "3".into()], true, move |v| tx.send(v).is_ok()).unwrap();
+        let text = "x".repeat(INPUT_BYTES / 2 + 1);
+        let start = std::time::Instant::now();
+        ps.send(1, &text).unwrap();
+        assert_eq!(ps.send(1, &text).unwrap_err(), "stdin queue full");
+        let rejected = (0..=INPUT_SLOTS).find_map(|_| ps.send_json(1, &Value::Nil).err());
+        assert_eq!(rejected.as_deref(), Some("stdin queue full"));
+        let Some(Input::Active(_, pending)) = &ps.procs[&1].stdin else { panic!() };
+        let writer = Arc::downgrade(pending);
+        ps.stop(1);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert_eq!(recv(&rx), hook("process-exit", 1, Value::Bool(false)));
+        while writer.strong_count() != 0 {
+            assert!(start.elapsed() < Duration::from_secs(2), "writer still running");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn raw_and_json_share_one_fifo_across_partial_writes() {
+        let mut ps = Processes::default();
+        let (tx, rx) = mpsc::channel();
+        ps.start(1, &["cat".into()], true, move |v| tx.send(v).is_ok()).unwrap();
+        let big = Value::str("ü".repeat(128 * 1024));
+        ps.send_json(1, &big).unwrap();
+        ps.send(1, "Content-Length: 1\r\n\r\n2").unwrap();
+        ps.send_json(1, &Value::Int(3)).unwrap();
+        for msg in [big, Value::Int(2), Value::Int(3)] {
+            assert_eq!(recv(&rx), hook("process-output", 1, msg));
+        }
     }
 
     #[test]

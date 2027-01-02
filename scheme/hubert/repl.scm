@@ -160,6 +160,55 @@ what it printed and its exit code (#f: it was stopped). The process's id."
      (write (cons 'hubert-value answer))
      (newline)))
 
+;; The parameter travels with the suspended continuation, not with events
+;; handled while it waits. Never evaluate editor Scheme on a worker thread.
+(define run-scheme-active? (make-parameter #f))
+(define-option run-scheme-timeout 30
+  "Seconds to wait for each child of run-scheme.")
+(define run-scheme-waits '())           ; (window . cancel), newest first
+
+(define-command (cancel-run-scheme)
+  "Stop the most recent run-scheme child still waiting in this window."
+  (let ((cancel (assv-ref run-scheme-waits (window-id))))
+    (if cancel (cancel) (message "No run-scheme child waiting here"))))
+
+(define* (run-scheme-child argv #:optional merge-errors?)
+  ;; Both exits arrive as ordinary events. Use fresh negative ids so a
+  ;; late exit (including a stopped timer) cannot answer another call.
+  (let* ((window (window-id)) (wait (next-id!))
+         (child (- wait)) (timer (- (next-id!)))
+         (seconds (option 'run-scheme-timeout))
+         (failure #f)
+         (stop (lambda (reason)
+                 (unless failure
+                   (set! failure reason)
+                   (process-stop child))))
+         (entry (cons window (lambda () (stop "child cancelled")))))
+    (unless (and (every string? argv) (real? seconds) (finite? seconds) (positive? seconds))
+      (error 'run-scheme "Expected string arguments and a positive timeout"))
+    (set! run-scheme-waits (cons entry run-scheme-waits))
+    (set! repl-calls
+          (acons timer (lambda (_ code)
+                         (stop (if (eqv? code 0) "child timed out" "child timer failed")))
+                 (acons child
+                        (lambda (output code)
+                          ;; Only answer after process-exit (the child was reaped).
+                          (set! run-scheme-waits (delq! entry run-scheme-waits))
+                          (set! repl-calls (assv-remove! repl-calls timer))
+                          (process-stop timer)
+                          (unless failure (process-stop child)) ; release the completed handle
+                          (later window
+                            (lambda () (resume-waiting wait (cons output code)))))
+                        repl-calls)))
+    (apply process-start child "sh" "-c"
+           (if merge-errors? "exec \"$@\" </dev/null 2>&1" "exec \"$@\" </dev/null") "sh" argv)
+    (process-start timer "sleep" (number->string (exact->inexact seconds)))
+    (set! *waited* #t)
+    (let ((result (suspend wait #f)))
+      (when failure (error 'run-scheme failure))
+      (unless (cdr result) (error 'run-scheme "child failed to start or was killed"))
+      result)))
+
 (define (evaluate-in part form)
   "Evaluate FORM in the running program PART (a name in repl-programs, or
 hubert) and return its value; waits for it, so only a command or the REPL
@@ -171,29 +220,36 @@ anything else as the text it is written as."
      ((string=? name "hubert") (primitive-eval form))
      ((not program) (error 'in (format "there is ~a, not" (string-join (repl-to-names) ", ")) name))
      (else
-      (let* ((id (next-id!))
-             (window (window-id))
-             (expression (repl-current))
-             (process
-              (repl-ask! program (format "~s" (remote-form form))
-                         (lambda (output code)
-                           (if (or code (not expression))
-                               (later window (lambda () (resume-waiting id output)))
-                               ;; You gave up: the rest never runs.
-                               (hashtable-delete! *waiting* id))))))
-        (when expression (set-cdr! expression process))
-        (set! *waited* #t)
-        (let* ((output (suspend id #f))
-               (answer (false-if-exception (call-with-input-string output read))))
-          (when expression (set-cdr! expression #t))
-          (if (and (pair? answer) (eq? (car answer) 'hubert-value))
-              (begin
-                (display (caddr answer))
-                (if (eq? (cadr answer) 'ok)
-                    (apply values (if (null? (cdddr answer)) (list (if #f #f)) (cdddr answer)))
-                    (error (string->symbol name) (string-trim-right (cadddr answer)))))
-              ;; Not running, or stopped by its time limit.
-              (error (string->symbol name) (string-trim-both output)))))))))
+      (let* ((text (format "~s" (remote-form form)))
+             (output (if (run-scheme-active?)
+                         (car (run-scheme-child (append (cdr program) (list text)) #t))
+                         (repl-wait program text)))
+             (answer (false-if-exception (call-with-input-string output read))))
+        (if (and (pair? answer) (eq? (car answer) 'hubert-value))
+            (begin
+              (display (caddr answer))
+              (if (eq? (cadr answer) 'ok)
+                  (apply values (if (null? (cdddr answer)) (list (if #f #f)) (cdddr answer)))
+                  (error (string->symbol name) (string-trim-right (cadddr answer)))))
+            ;; Not running, or stopped by its time limit.
+            (error (string->symbol name) (string-trim-both output))))))))
+
+(define (repl-wait program text)
+  (let* ((id (next-id!))
+         (window (window-id))
+         (expression (repl-current))
+         (process
+          (repl-ask! program text
+                     (lambda (output code)
+                       (if (or code (not expression))
+                           (later window (lambda () (resume-waiting id output)))
+                           ;; You gave up: the rest never runs.
+                           (hashtable-delete! *waiting* id))))))
+    (when expression (set-cdr! expression process))
+    (set! *waited* #t)
+    (let ((output (suspend id #f)))
+      (when expression (set-cdr! expression #t))
+      output)))
 
 ;; (in 'page (length (all-pages))): like quasiquote, so ,X is the value of
 ;; X here: (in 'page (open-page (current-page) ,url)).
@@ -534,8 +590,61 @@ the unfinished expression, or one that waits for something."
        (remote-text part line))
       (else (format "~a is not a procedure in ~a" name part))))))
 
+;; Local bindings in guile-user only. Outside an approved run-scheme use
+;; Guile's own procedures, including for events during a suspended call.
+(define (system* program . args)
+  (if (run-scheme-active?)
+      (let ((result (run-scheme-child (cons program args))))
+        (display (car result))
+        (ash (cdr result) 8))
+      (apply (@ (guile) system*) program args)))
+
+(define (system . args)
+  (if (and (run-scheme-active?) (pair? args))
+      (apply system* "sh" "-c" args)
+      (apply (@ (guile) system) args)))
+
+;; Raw pids have no Hubert process handle for cancellation or reaping.
+(define (spawn . args)
+  (if (run-scheme-active?) (error 'run-scheme "use system* instead of spawn")
+      (apply (@ (guile) spawn) args)))
+
+(define (waitpid . args)
+  (if (run-scheme-active?) (error 'run-scheme "cannot wait on an unmanaged pid")
+      (apply (@ (guile) waitpid) args)))
+
+;; The line process API supports buffered text input, not interactive pipes.
+(define run-scheme-ports (make-weak-key-hash-table))
+(define (open-pipe* mode program . args)
+  (if (run-scheme-active?)
+      (begin
+        (unless (equal? mode OPEN_READ) (error 'run-scheme "only read pipes supported"))
+        (let* ((result (run-scheme-child (cons program args)))
+               (port (open-input-string (car result))))
+          (hashq-set! run-scheme-ports port (ash (cdr result) 8))
+          port))
+      (apply (@ (ice-9 popen) open-pipe*) mode program args)))
+
+(define (open-pipe command mode)
+  (if (run-scheme-active?) (open-pipe* mode "sh" "-c" command)
+      ((@ (ice-9 popen) open-pipe) command mode)))
+
+(define (open-input-pipe command)
+  (if (run-scheme-active?) (open-pipe command OPEN_READ)
+      ((@ (ice-9 popen) open-input-pipe) command)))
+
+(define (open-output-pipe command)
+  (if (run-scheme-active?) (error 'run-scheme "only read pipes supported")
+      ((@ (ice-9 popen) open-output-pipe) command)))
+
+(define (close-pipe port)
+  (let ((status (hashq-ref run-scheme-ports port)))
+    (cond (status (hashq-remove! run-scheme-ports port) (close-port port) status)
+          ((run-scheme-active?) (error 'run-scheme "cannot wait on an unmanaged pipe"))
+          (else ((@ (ice-9 popen) close-pipe) port)))))
+
 (define-command (run-scheme part code)
-  "Evaluate CODE, Guile expressions, in the running program PART (see look-up-scheme) with all its rights, and return what it prints and its values. The user sees CODE and must agree each time, so keep it short and readable, and say first what it is for. Look names up instead of guessing. Definitions last until PART ends; to keep one, propose an edit of its init.scm. To search the user's things use eval-scheme, which asks nothing."
+  "Evaluate CODE, Guile expressions, in the running program PART (see look-up-scheme) with all its rights, and return what it prints and its values. The user sees CODE and must agree each time, so keep it short and readable, and say first what it is for. For child commands in Hubert use system* or open-pipe* with OPEN_READ (buffered text, per-child timeout). Look names up instead of guessing. Definitions last until PART ends; to keep one, propose an edit of its init.scm. To search the user's things use eval-scheme, which asks nothing."
   #:ai 'ask
   (agent-part! part)
   (agent-shown
@@ -545,7 +654,7 @@ the unfinished expression, or one that waits for something."
                                  (let ((x (read p)))
                                    (if (eof-object? x) (reverse forms) (loop (cons x forms))))))))
           (values-text
-           (parameterize ((current-output-port port))
+           (parameterize ((current-output-port port) (run-scheme-active? #t))
              (call-with-values (lambda () (evaluate-in part `(begin ,@forms)))
                (lambda vs (string-concatenate (map repl-value->text vs))))))
           (all (string-append (get-output-string port) values-text)))
