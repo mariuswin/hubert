@@ -98,12 +98,19 @@ The main procedures (docstrings in the sources):
 | `(output-buffer name [show])`, `(output-append name text)`, `(output-clear name)`, `(output-type name file-name)`, `(output-input name)`, `(output-take-input name [remove])`, `(output-typed name)`, `(output-set-input name text)`, `(output-folder name folder)`, `(output-edit name)`, `(output-text name)`, `(edit-page! name apply)`, `(editor-context)`, `(cursor-lines)` | Buffers that Scheme writes to, read-only or with room to type below (the text above is protected, output goes in above what you type), shown plain or as a file of a name would be (`"page.md"`: highlighted, its markup rendered); the file, cursor and selection you are looking at; the text of every line a cursor or selection is on; a page edited as text, `apply` getting the old and the new lines on Ctrl+S (Escape puts it back) |
 | `(propose path old new)`, `(answer-proposal accept?)`, `(proposal-here?)`, `(set-agent-cursor! path [pos])` | Proposed edits: in the text and the undo history at once, as one step, marked (face `proposal`, the old text below in `proposal.old`, in a rendered table as rows in its columns) until you answer; accepting drops the marks, so one undo takes the change back; rejecting puts the old text back. Commands `accept-proposal`, `reject-proposal`, `next-proposal`. The agent's cursor shows where it reads or writes, in its own colour (`agent-cursor`) |
 | `(answer-proposal-by-id id accept? [expected-before])` | `propose` returns an integer ID unique for the process (including across windows and closed buffers), or an error string. Answer only that live proposal, without cursor fallback, focus changes or saving. Like `answer-proposal`, returns `(path old proposed now accepted?)`, where `now` is the proposal range just before answering. Missing, stale or ambiguous IDs and failed guards return `#f` without answering. Optional `expected-before` is the **full original text**, not just `old`: the buffer must have been clean and free of proposals, this must be its only proposal, and no text edits (even undone ones) may have intervened. Checked atomically with the answer. |
+| `(proposal-chat! name)` | After creating the chat output page, register its name in that window (`#f` clears it). While it is active, `buffer-text` and `propose` can use a document open in another window. `next-proposal` opens or focuses the document without switching away from the chat page. Return with the window manager. |
 | `(dired-state)`, `(dired-entries)`, `(dired-do op arg ...)` | The file browser's state and view (see `files.scm`) |
 | `(define-option name default "doc" [choices])`, `(option 'name)`, `(set-option! 'name value)` | Options (Ctrl+Shift+P `set-option` changes them too) |
 | `(define-theme ...)`, `(define-palette-theme ...)`, `(apply-theme 'name)` | Colour schemes (`themes.scm`) |
 | `(set-status-line! context left right [separator])`, `(define-status-segment (name) body ...)` | The status line |
 | `(add-hook! 'after-command proc)`, `'option-changed`, `'dired-visit`, `'process-output`, `'process-exit`, `'shell-event`, `'proposal-answered`, `'repl-input`, `'environment-changed`, `'tick` (every 10 s) | Hooks |
 | `(run-command 'name)`, `(all-commands)`, `(keys-for-command 'name)` | The registry |
+
+Process sends queue in order on a worker. The queue holds up to 64 waiting
+messages and charges up to 8 MiB including the active message. A full queue,
+a failed write or 30 seconds without progress while writing stops that child
+process group. The exit hook lets the caller abandon outstanding requests.
+An idle process with nothing to write has no such deadline.
 
 A failing command shows its error in the status line (and on stderr); the
 editor keeps running. Set `HUBERT_SCHEME_DIR=scheme/hubert` to load the

@@ -74,7 +74,7 @@ Hubert, waiting until you close the file.")
           (mutable held) (mutable vars) (mutable walk) (mutable completing) (mutable ended?)
           (mutable told?)))
 
-(define shell-pages '())                ; the one used last first
+(define shell-pages '())
 (define shell-next-process 5000)        ; other files have fixed numbers below
 
 (define (shell-quote s)
@@ -84,10 +84,13 @@ Hubert, waiting until you close the file.")
 (define (shell-page-of id)
   (find (lambda (s) (= (shell-page-id s) id)) shell-pages))
 
+(define (shell-in w)
+  (find (lambda (s) (eqv? (shell-page-window s) w)) shell-pages))
+
 (define (shell-here)
   ;; The shell whose page you look at, or #f.
-  (let ((name (current-buffer-name)) (w (window-id)))
-    (find (lambda (s) (and (equal? (shell-page-name s) name) (eqv? (shell-page-window s) w))) shell-pages)))
+  (let ((s (shell-in (window-id))))
+    (and s (equal? (shell-page-name s) (current-buffer-name)) s)))
 
 (define-syntax with-shell
   ;; Commands of the pages' keys.
@@ -109,13 +112,13 @@ Hubert, waiting until you close the file.")
                (option 'shell-program) "--noediting" "--rcfile" (%query '(shell-script)) "-i")
   (shell-command (shell-page-id s) #f (shell-variable-settings)))
 
-(define (shell-open! folder)
+(define (shell-open! w folder)
   ;; A new page with a shell in FOLDER.
   (let* ((taken (map shell-page-name shell-pages))
          (name (let loop ((n 1))
                  (let ((name (if (= n 1) "*shell*" (format "*shell ~a*" n))))
                    (if (member name taken) (loop (+ n 1)) name))))
-         (s (make-shell-page shell-next-process name (window-id) folder #f #f "" #f '() #f #f #f #f)))
+         (s (make-shell-page shell-next-process name w folder #f #f "" #f '() #f #f #f #f)))
     (set! shell-next-process (+ shell-next-process 1))
     (set! shell-pages (cons s shell-pages))
     (set-buffer-keymap! name 'shell-map)
@@ -123,37 +126,46 @@ Hubert, waiting until you close the file.")
     (shell-start! s)
     s))
 
-(define (shell-turn-to! s)
-  (set! shell-pages (cons s (delq s shell-pages)))
-  (output-buffer (shell-page-name s) #t)
-  (goto-char 1000000000))
-
 (define-command (shell)
-  "Turn to the *shell* page, which runs Bash: write a command after the
-prompt and press Enter. It starts in the folder you are looking at. On a
-shell page: turn to the next one."
-  (let* ((here (shell-here))
-         (mine (filter (lambda (s) (eqv? (shell-page-window s) (window-id))) shell-pages)))
-    (cond ((null? mine) (shell-open! (current-directory*)))
-          ;; The one used longest ago, so that the key goes through all.
-          (here (shell-turn-to! (last mine)))
-          (else (shell-turn-to! (car mine))))))
+  "Focus a shell window in the current folder, opening one if needed."
+  (%request (list 'shell-window (current-directory*) #f)))
 
 (define-command (shell-new)
-  "Open another shell page, in the folder you are looking at."
-  (shell-open! (current-directory*)))
+  "Open a fresh shell window in the current folder."
+  (%request (list 'shell-window (current-directory*) #t)))
+
+;; Only the new window creates a page. An existing window just gets focus.
+(add-hook! 'shell-window-open
+  (lambda (folder)
+    (let ((w (window-id)))
+      (when (and w (not (shell-in w))) (shell-open! w folder)))))
+
+(define (shell-confirm-close s quit?)
+  ;; Don't stop Bash until the window really closes: discarding other
+  ;; unsaved buffers can still be cancelled.
+  (when (and (or (not (shell-page-busy s))
+                 (confirm (format "~a is still running." (shell-page-command s))
+                          "Closing the page ends it." "Close"))
+             (memq s shell-pages))
+    (%request (list 'shell-close-confirmed (shell-page-name s) quit?))))
 
 (define-command (shell-close)
   "Close this shell page and its shell; asks if a command is running."
-  (with-shell (s)
-    (when (or (not (shell-page-busy s))
-              (confirm (format "~a is still running." (shell-page-command s)) "Closing the page ends it." "Close"))
-      (shell-forget! s)
-      (close-buffer))))
+  (with-shell (s) (shell-confirm-close s #f)))
 
-(define (shell-forget! s)
-  (set! shell-pages (delq s shell-pages))
-  (shell-stop (shell-page-id s)))
+(add-hook! 'shell-confirm-close
+  (lambda (name quit?)
+    (let ((s (shell-in (window-id))))
+      (when (and s (equal? name (shell-page-name s))) (shell-confirm-close s quit?)))))
+
+(add-hook! 'shell-window-closed
+  (lambda (w)
+    ;; Rust drops the PTY. Never send a stop request from a dead window.
+    (let ((s (shell-in w)))
+      (when s
+        (shell-page-waiting-set! s #f)
+        (set-buffer-keymap! (shell-page-name s) #f)
+        (set! shell-pages (delq s shell-pages))))))
 
 ;;; ----- history ------------------------------------------------------------
 

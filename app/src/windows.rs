@@ -56,6 +56,9 @@ pub struct Defaults {
 /// How one window opens.
 #[derive(Default)]
 pub struct Open {
+    /// Source window and its live background editor, not a path to reload.
+    pub proposal: Option<(WindowId, Entity<Editor>)>,
+    pub shell: Option<PathBuf>,
     pub file: Option<PathBuf>,
     pub fullscreen: bool,
     /// The scroll benchmark: frame pacing off, and a hook once the file is
@@ -80,13 +83,23 @@ pub struct Windows {
     defaults: Defaults,
     next: WindowId,
     open: HashMap<WindowId, Entry>,
+    opening: Vec<WindowId>,
+    // From the open request until Scheme starts the page (or opening fails).
+    starting: HashMap<WindowId, PathBuf>,
 }
 
 impl Global for Windows {}
 
 /// Sets up the windows: Scheme's requests are routed from here on.
 pub fn init(link: Link, requests: UnboundedReceiver<Request>, defaults: Defaults, cx: &mut App) {
-    cx.set_global(Windows { link, defaults, next: 1, open: HashMap::new() });
+    cx.set_global(Windows {
+        link,
+        defaults,
+        next: 1,
+        open: HashMap::new(),
+        opening: Vec::new(),
+        starting: HashMap::new(),
+    });
     route(requests, cx);
     // A closed window leaves the table; a `hubert --wait` on it is let go.
     cx.on_window_closed(|cx, closed| {
@@ -95,6 +108,12 @@ pub fn init(link: Link, requests: UnboundedReceiver<Request>, defaults: Defaults
             windows.open.iter().filter(|(_, e)| e.handle.window_id() == closed).map(|(id, _)| *id).collect();
         for id in gone {
             crate::recover::forget_window(id);
+            windows.starting.remove(&id);
+            windows.link.for_window(id).send(Value::List(vec![
+                Value::sym("hook"),
+                Value::sym("shell-window-closed"),
+                Value::Int(id as i64),
+            ]));
             if let Some(Entry { waiter: Some(mut w), .. }) = windows.open.remove(&id) {
                 let _ = w.write_all(b"done\n");
             }
@@ -117,8 +136,18 @@ pub fn init(link: Link, requests: UnboundedReceiver<Request>, defaults: Defaults
 /// Opens a new window with its own workspace.
 pub fn open(how: Open, cx: &mut App) {
     let windows = cx.global_mut::<Windows>();
+    let source = how.proposal.as_ref().map(|(id, _)| *id);
+    if let Some(id) = source {
+        if windows.opening.contains(&id) {
+            return;
+        }
+        windows.opening.push(id);
+    }
     let id = windows.next;
     windows.next += 1;
+    if let Some(folder) = &how.shell {
+        windows.starting.insert(id, folder.clone());
+    }
     let link = windows.link.for_window(id);
     let d = windows.defaults.clone();
     // A new window looks like the others.
@@ -140,10 +169,16 @@ pub fn open(how: Open, cx: &mut App) {
         thermal_frame_interval: if bench_mode { None } else { defaults.thermal_frame_interval },
         ..Default::default()
     };
-    let Open { file, bench, waiter, run, .. } = how;
+    let Open { file, bench, waiter, run, proposal, shell, .. } = how;
     let window = cx.open_window(options, move |window, cx| {
         let ws = cx.new(|cx| {
             let mut ws = Workspace::new(d.theme, d.style, d.wrap, d.ui_font, link, settings, window, cx);
+            // Only transfer ownership once the platform has created the window.
+            if let Some((source, editor)) = proposal
+                && let Some((_, chat)) = workspace(source, cx)
+            {
+                ws.take_proposal(chat, editor, window, cx);
+            }
             if let Some(bench) = bench {
                 ws.on_loaded = Some(Box::new(move |ws, window, cx| {
                     if let Some(e) = ws.active_editor() {
@@ -159,6 +194,9 @@ pub fn open(how: Open, cx: &mut App) {
                     ws.close_window_with = Some(path.clone());
                 }
                 ws.open_path(path, None, window, cx);
+            }
+            if let Some(folder) = shell {
+                ws.hook("shell-window-open", vec![folder.display().to_string().into()]);
             }
             if let Some(command) = run {
                 ws.run_alone(command, cx);
@@ -181,7 +219,7 @@ pub fn open(how: Open, cx: &mut App) {
         let quit_target = ws.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             let Some(ws) = quit_target.upgrade() else { return true };
-            if !ws.read(cx).any_modified(cx) {
+            if ws.read(cx).shell_page.is_none() && !ws.read(cx).any_modified(cx) {
                 return true;
             }
             ws.update(cx, |ws, cx| ws.quit(&crate::workspace::Quit, window, cx));
@@ -194,11 +232,15 @@ pub fn open(how: Open, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         let opened = window.await;
+        if let Some(id) = source {
+            cx.update(|cx| cx.global_mut::<Windows>().opening.retain(|w| *w != id));
+        }
         // The renderer has its Vulkan instance now.
         crate::gpu::release();
         if let Err(e) = opened {
             eprintln!("hubert: cannot open window: {e:#}");
             cx.update(|cx| {
+                cx.global_mut::<Windows>().starting.remove(&id);
                 if cx.global::<Windows>().open.is_empty() {
                     cx.quit();
                 }
@@ -209,9 +251,19 @@ pub fn open(how: Open, cx: &mut App) {
 }
 
 /// The workspace of window `id`, if it is still open.
-fn workspace(id: WindowId, cx: &App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
+pub(crate) fn workspace(id: WindowId, cx: &App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
     let e = cx.global::<Windows>().open.get(&id)?;
     Some((e.handle, e.ws.upgrade()?))
+}
+
+/// Never borrow the requesting workspace: it is handling the Scheme request.
+pub(crate) fn document(source: WindowId, path: &Path, canon: &Path, cx: &App) -> Option<(WindowId, Entity<Editor>)> {
+    cx.global::<Windows>()
+        .open
+        .iter()
+        .filter(|&(&id, _)| id != source)
+        .filter_map(|(&id, entry)| Some((id, entry.ws.upgrade()?.read(cx).file_editor(path, canon, cx)?)))
+        .max_by_key(|(id, e)| (e.read(cx).buffer.is_modified(), *id))
 }
 
 /// Search every live buffer, not paths or the review list. The source
@@ -255,6 +307,33 @@ fn route(mut requests: UnboundedReceiver<Request>, cx: &mut App) {
     .detach();
 }
 
+/// Focus only a visible shell. Never switch buffers, even in the caller.
+fn shell_window(source: WindowId, folder: &Path, fresh: bool, cx: &mut App) {
+    let windows = cx.global::<Windows>();
+    if !windows.open.contains_key(&source) {
+        return;
+    }
+    if !fresh {
+        let target = windows
+            .open
+            .iter()
+            .filter_map(|(&id, entry)| {
+                let ws = entry.ws.upgrade()?;
+                ws.read(cx).shows_shell(folder, cx).then_some((id, entry.handle))
+            })
+            .max_by_key(|(id, _)| (*id == source, *id));
+        if let Some((_, handle)) = target
+            && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+        {
+            return;
+        }
+        if cx.global::<Windows>().starting.values().any(|d| d == folder) {
+            return;
+        }
+    }
+    open(Open { shell: Some(folder.to_owned()), ..Default::default() }, cx);
+}
+
 fn deliver(req: Request, cx: &mut App) {
     if let Request::Do(_, v) = &req
         && (repl_request(v) || hook_request(v, cx))
@@ -263,7 +342,17 @@ fn deliver(req: Request, cx: &mut App) {
     }
     let id = match &req {
         Request::Do(id, v) => {
-            if v.items().first().and_then(Value::as_str).is_some_and(is_global) {
+            let kind = v.items().first().and_then(Value::as_str);
+            if kind == Some("shell-window") {
+                if let [_, Value::Str(folder), Value::Bool(fresh)] = v.items() {
+                    shell_window(*id, Path::new(folder), *fresh, cx);
+                }
+                return;
+            }
+            if kind == Some("shell-start") {
+                cx.global_mut::<Windows>().starting.remove(id);
+            }
+            if kind.is_some_and(is_global) {
                 let ids: Vec<WindowId> = cx.global::<Windows>().open.keys().copied().collect();
                 for id in ids {
                     if let Some((h, ws)) = workspace(id, cx) {
@@ -278,9 +367,12 @@ fn deliver(req: Request, cx: &mut App) {
         }
         Request::Query(id, ..) => *id,
     };
-    // The event's window, or (closed meanwhile, or before the first event)
-    // the current one.
+    // Only startup has no owner. Late output, close requests and `done`
+    // from a closed window must never land in the current one.
     let target = workspace(id, cx).or_else(|| {
+        if id != 0 {
+            return None;
+        }
         let ws = current(cx)?;
         let id = ws.read(cx).window_id();
         workspace(id, cx)
@@ -603,5 +695,198 @@ mod tests {
         let (o, _) = parse_line("open\tfullscreen,run=programs\t\n").unwrap();
         assert_eq!(o.run.as_deref(), Some("programs"));
         assert!(o.fullscreen);
+    }
+
+    fn first_window(cx: &mut App) {
+        let theme = Arc::new(Theme::light("sans", "mono", 14.));
+        cx.set_global(crate::workspace::CurrentTheme(theme.clone()));
+        let defaults = Defaults {
+            theme,
+            style: EditorStyle::new(px(14.)),
+            wrap: true,
+            ui_font: "sans".into(),
+            size: (800., 600.),
+        };
+        init(Link::disconnected(), unbounded().1, defaults, cx);
+        open(Open::default(), cx);
+    }
+
+    async fn wait_for_window(id: WindowId, cx: &mut gpui::AsyncApp) {
+        for _ in 0..100 {
+            if cx.update(|cx| workspace(id, cx).is_some()) {
+                return;
+            }
+            cx.background_executor().timer(Duration::from_millis(10)).await;
+        }
+        panic!("window {id} did not open");
+    }
+
+    #[test]
+    #[ignore = "needs fonts and a temporary XDG_STATE_HOME"]
+    fn stalled_child_keeps_editor_and_picker_responsive() {
+        gpui_platform::headless().run(|cx| {
+            first_window(cx);
+            cx.spawn(async move |cx| {
+                wait_for_window(1, cx).await;
+                let send = |cx: &mut App, args| deliver(Request::Do(1, Value::List(args)), cx);
+                let start = std::time::Instant::now();
+                cx.update(|cx| {
+                    let argv = vec![Value::sym("process-start"), Value::Int(42), "sleep".into(), "10".into()];
+                    send(cx, argv);
+                    send(cx, vec![Value::sym("process-send"), Value::Int(42), Value::Str("x".repeat(2 << 20))]);
+                });
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                cx.update(|cx| {
+                    let (handle, ws) = workspace(1, cx).unwrap();
+                    let editor = ws.read(cx).active_editor().unwrap().clone();
+                    editor.update(cx, |e, _| e.buffer.insert_text("draft"));
+                    send(cx, vec![Value::sym("picker"), Value::Int(1), Value::List(vec![])]);
+                    handle.update(cx, |_, window, cx| {
+                        ws.update(cx, |w, cx| w.test_cancel_picker(window, cx));
+                    }).unwrap();
+                    editor.update(cx, |e, _| e.buffer.insert_text(" saved"));
+                    assert_eq!(editor.read(cx).buffer.text().to_string(), "draft saved");
+                    send(cx, vec![Value::sym("process-stop"), Value::Int(42)]);
+                    assert!(start.elapsed() < Duration::from_secs(3));
+                    cx.quit();
+                });
+            }).detach();
+        });
+    }
+
+    #[test]
+    #[ignore = "needs fonts and a temporary XDG_STATE_HOME"]
+    fn shell_windows() {
+        gpui_platform::headless().run(|cx| {
+            first_window(cx);
+            cx.spawn(async move |cx| {
+                let send = |cx: &mut App, id, args| deliver(Request::Do(id, Value::List(args)), cx);
+                let show = |cx: &mut App, fresh| {
+                    send(cx, 1, vec![Value::sym("shell-window"), "/one".into(), Value::Bool(fresh)]);
+                };
+                let page = |cx: &mut App, id, name: &str| {
+                    send(cx, id, vec![Value::sym("output-buffer"), name.into(), true.into()]);
+                };
+                wait_for_window(1, cx).await;
+                cx.update(|cx| {
+                    page(cx, 1, "Chat");
+                    send(cx, 1, vec![Value::sym("output-input"), "Chat".into()]);
+                    let chat = workspace(1, cx).unwrap().1;
+                    let e = chat.read(cx).active_editor().unwrap().clone();
+                    e.update(cx, |e, _| e.buffer.set_input("draft", 2));
+                    show(cx, false);
+                    show(cx, false);
+                    assert_eq!(cx.global::<Windows>().next, 3);
+                });
+                wait_for_window(2, cx).await;
+                cx.update(|cx| {
+                    // Simulate the Scheme hook. Even a failed Bash start leaves a restartable page.
+                    let ws = workspace(2, cx).unwrap().1;
+                    let dirty = ws.read(cx).active_editor().unwrap().clone();
+                    dirty.update(cx, |e, _| e.buffer.insert_text("unsaved"));
+                    page(cx, 2, "*shell*");
+                    let cd = |cx: &mut App, dir: &str| {
+                        send(cx, 2, vec![Value::sym("output-folder"), "*shell*".into(), dir.into()])
+                    };
+                    cd(cx, "/one");
+                    let mut start = vec![Value::sym("shell-start"), Value::Int(5000), "*shell*".into()];
+                    start.extend(["/one".into(), Value::Int(100), "/nonexistent/bash".into()]);
+                    send(cx, 2, start);
+                    assert!(cx.global::<Windows>().starting.is_empty());
+                    show(cx, false);
+                    assert_eq!(cx.global::<Windows>().next, 3);
+                    show(cx, true);
+                    assert_eq!(cx.global::<Windows>().next, 4);
+                    cd(cx, "/two");
+                    assert!(ws.read(cx).shows_shell(Path::new("/two"), cx));
+                    page(cx, 2, "Other");
+                    assert!(!ws.read(cx).shows_shell(Path::new("/two"), cx));
+                    let close = vec![Value::sym("shell-close-confirmed"), "*shell*".into(), false.into()];
+                    send(cx, 2, close.clone()); // stale answer while looking at another page
+                    assert!(ws.read(cx).page("Other", cx).is_some());
+                    page(cx, 2, "*shell*");
+                    send(cx, 2, close);
+                    assert!(ws.read(cx).page("*shell*", cx).is_none());
+                    assert!(ws.read(cx).any_modified(cx));
+                });
+                // Closed before the hook: a retry must not be swallowed or affect chat.
+                wait_for_window(3, cx).await;
+                cx.update(|cx| workspace(3, cx).unwrap().0.update(cx, |_, w, _| w.remove_window()).unwrap());
+                cx.update(|cx| {
+                    assert!(workspace(3, cx).is_none());
+                    page(cx, 3, "late");
+                    show(cx, false);
+                    assert_eq!(cx.global::<Windows>().next, 5);
+                    let chat = workspace(1, cx).unwrap().1;
+                    let page = chat.read(cx).active_editor().unwrap();
+                    assert_eq!(page.read(cx).buffer.input(), Some(("draft".into(), Some(2))));
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    #[ignore = "needs fonts and a temporary XDG_STATE_HOME for recent files and recovery"]
+    fn review_from_chat() {
+        gpui_platform::headless().run(|cx| {
+            first_window(cx);
+            cx.spawn(async move |cx| {
+                for id in 1..=2 {
+                    wait_for_window(id, cx).await;
+                    cx.update(|cx| {
+                        let send = |cx: &mut App, args| deliver(Request::Do(1, Value::List(args)), cx);
+                        let (handle, chat) = workspace(1, cx).unwrap();
+                        let path = "/nonexistent/hubert-review-test";
+                        let propose = |cx: &mut App, old: &str, new: &str| {
+                            send(cx, vec![Value::sym("propose"), Value::Int(id as i64), path.into(), old.into(), new.into()]);
+                        };
+                        if id == 1 {
+                            send(cx, vec![Value::sym("output-buffer"), "Chat".into(), Value::Bool(true)]);
+                            send(cx, vec![Value::sym("output-append"), "Chat".into(), "history\n".into()]);
+                            for command in ["output-input", "proposal-chat"] {
+                                send(cx, vec![Value::sym(command), "Chat".into()]);
+                            }
+                            let page = chat.read(cx).active_editor().unwrap().clone();
+                            page.update(cx, |e, _| e.buffer.set_input("draft", 2));
+                            propose(cx, "", "first");
+                            // Repeated requests before the window opens must not create duplicates.
+                            for _ in 0..2 {
+                                send(cx, vec![Value::sym("next-proposal")]);
+                            }
+                        } else {
+                            let doc = workspace(2, cx).unwrap().1;
+                            let e = doc.read(cx).active_editor().unwrap().clone();
+                            // Auto must still find the exact ID after the buffer moved out of chat.
+                            let moved = e.read(cx).buffer.proposals()[0].id;
+                            assert!(proposal_editor(chat.read(cx), moved, cx).as_ref() == Some(&e));
+                            e.update(cx, |e, _| {
+                                e.buffer.reject_proposal(moved).unwrap();
+                                e.buffer.insert_text("unsaved work");
+                            });
+                            assert!(proposal_editor(chat.read(cx), moved, cx).is_none());
+                            let (tx, rx) = mpsc::channel();
+                            let query = Value::List(vec![Value::sym("buffer-text"), path.into()]);
+                            deliver(Request::Query(1, query, tx), cx);
+                            assert_eq!(rx.recv().unwrap().as_str(), Some("unsaved work"));
+                            propose(cx, "work", "edit");
+                            send(cx, vec![Value::sym("next-proposal")]);
+                            let b = &e.read(cx).buffer;
+                            assert_eq!(b.text().to_string(), "unsaved edit");
+                            assert_eq!(b.selection().primary().head, 8);
+                            assert_eq!(cx.global::<Windows>().next, 3);
+                            // Simulate returning to the same window, without an agent command.
+                            handle.update(cx, |_, window, _| window.activate_window()).unwrap();
+                            let page = chat.read(cx).active_editor().unwrap();
+                            assert_eq!(page.read(cx).buffer.text().to_string(), "history\ndraft");
+                            assert_eq!(page.read(cx).buffer.input(), Some(("draft".into(), Some(2))));
+                            cx.quit();
+                        }
+                    });
+                }
+            })
+            .detach();
+        });
     }
 }

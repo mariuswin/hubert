@@ -141,15 +141,21 @@ answer when the command is 'ask."
       (error who "not available" path))
     p))
 
+;; The frontend may request a bounded buffer slice and handle disk I/O
+;; in its own process. The path guard and command policy always run first.
+(define agent-page-reader (make-parameter #f))
+
 (define-command (read-file path)
   "Read the text file PATH (absolute, or relative to the current folder; ~ for home). An open buffer is read with your unsaved changes."
   #:ai 'free
   (let ((p (agent-path 'read-file path)))
     (set-agent-cursor! p)
-    (or (buffer-text p)
-        (if (file-exists? p)
-            (call-with-input-file p get-string-all*)
-            (error 'read-file "no such file" path)))))
+    (if (agent-page-reader)
+        ((agent-page-reader) p)
+        (or (buffer-text p)
+            (if (file-exists? p)
+                (call-with-input-file p get-string-all*)
+                (error 'read-file "no such file" path))))))
 
 ;;; ----- proposals ----------------------------------------------------------
 
@@ -239,6 +245,11 @@ then waits for you as any other."
   "Reject the proposal at or after the cursor: the old text comes back."
   (answer-proposal-command #f))
 
+(define (proposal-chat! name)
+  "Register this window's existing output page NAME as the chat. From it,
+next-proposal shows the document in another window. #f clears it."
+  (%request (list 'proposal-chat name)))
+
 (define-command (next-proposal)
-  "Go to the next proposal, in this buffer or the next one that has one."
+  "Go to the next proposal. From chat, open or focus its document window."
   (%request '(next-proposal)))

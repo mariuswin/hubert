@@ -176,6 +176,24 @@ impl Buffer {
         &self.text
     }
 
+    /// One-based line number (negative from EOF) and a bounded prefix.
+    /// Use the rope index so a read request never flattens the whole document.
+    pub fn line_prefix(&self, offset: i64, cap: usize) -> Option<(usize, String)> {
+        let text = self.text();
+        let len = text.len_chars();
+        let lines = if len == 0 { 1 } else { text.char_to_line(len - 1) + 1 };
+        let index = if offset < 0 {
+            lines.saturating_sub(offset.unsigned_abs() as usize)
+        } else {
+            offset.max(1) as usize - 1
+        };
+        if index >= lines {
+            return None;
+        }
+        let start = text.line_to_char(index);
+        Some((index + 1, text.slice(start..len.min(start.saturating_add(cap))).to_string()))
+    }
+
     pub fn selection(&self) -> &Selection {
         &self.selection
     }
@@ -945,6 +963,15 @@ mod tests {
         }
         assert_eq!(lines, b.text().len_lines());
         lines
+    }
+
+    #[test]
+    fn line_prefix_is_bounded_and_counts_a_final_newline_once() {
+        let b = Buffer::with_text("αβ\nsecond\n");
+        assert_eq!(b.line_prefix(1, 1), Some((1, "α".into())));
+        assert_eq!(b.line_prefix(-1, 20), Some((2, "second\n".into())));
+        assert_eq!(b.line_prefix(3, 10), None);
+        assert_eq!(Buffer::with_text("").line_prefix(-1, 1), Some((1, String::new())));
     }
 
     #[test]

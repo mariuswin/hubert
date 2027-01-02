@@ -91,6 +91,11 @@ impl EventSender {
 }
 
 impl Link {
+    #[cfg(test)]
+    pub fn disconnected() -> Self {
+        Self { id: 0, events: mpsc::channel().0, keymaps: Default::default() }
+    }
+
     /// This window's number.
     pub fn id(&self) -> WindowId {
         self.id

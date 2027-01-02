@@ -339,6 +339,7 @@ impl Workspace {
         argv: &[String],
         cx: &mut Context<Self>,
     ) {
+        self.shell_page = Some(page.clone());
         let i = self.output_buffer(&page, cx);
         let Some(crate::workspace::Item::Text(e)) = self.items.get(i) else { return };
         let e = e.clone();

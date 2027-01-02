@@ -71,6 +71,8 @@ __hubert_complete() {
     # Completion functions set options with compopt, which works only inside
     # Bash's own completion.
     compopt() {
+      # bash-completion's _filedir calls us with a newline IFS. Join "$*" with spaces.
+      local IFS=' '
       [[ " $* " != *' -o filenames '* ]] || files=1
       [[ " $* " != *' -o nospace '* ]] || nospace=1
     }

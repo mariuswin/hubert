@@ -39,11 +39,12 @@ use crate::fsops;
 use crate::keys::{self, Binding, Focus, Lookup};
 use crate::picker::{Action, Candidate, Picker, PickerEvent, Source, Spec};
 use crate::preview::{self, Content};
-use crate::script::{Link, Request};
+use crate::script::{Link, Request, WindowId};
 use crate::search::matcher::{Mode, Scheme};
 use crate::search::sources::{self, Kind, RecentFiles};
 use crate::status::StatusLine;
 use crate::viewer::{Viewer, ViewerEvent};
+use crate::windows;
 
 actions!(hubert, [OpenDialog, Save, SaveAs, Quit, CloseBuffer, ToggleWrap, JumpBack, JumpForward]);
 
@@ -224,6 +225,8 @@ const MESSAGE_TIME: std::time::Duration = std::time::Duration::from_secs(4);
 
 pub struct Workspace {
     pub(crate) items: Vec<Item>,
+    proposal_chat: Option<WeakEntity<Editor>>,
+    reviews: Vec<(WindowId, WeakEntity<Editor>)>,
     active: usize,
     /// Where the cursor was before each jump, in this or another buffer
     /// (Alt+Left goes back), and where the jumps back came from (Alt+Right).
@@ -285,6 +288,8 @@ pub struct Workspace {
     keys: Keys,
     /// Child processes Scheme talks to (the agent's harness).
     processes: crate::process::Processes,
+    /// Remains registered after Bash exits: Enter can restart it.
+    pub(crate) shell_page: Option<String>,
     /// The shells of the shell pages (see `shell.rs`).
     pub(crate) shells: HashMap<i64, crate::shell::Shell>,
     /// The folder a page is about (a shell's), by the page's name.
@@ -309,6 +314,8 @@ impl Workspace {
     ) -> Self {
         let mut ws = Self {
             items: Vec::new(),
+            proposal_chat: None,
+            reviews: Vec::new(),
             active: 0,
             jumps_back: Vec::new(),
             jumps_forward: Vec::new(),
@@ -345,6 +352,7 @@ impl Workspace {
             current: None,
             link,
             keys: Keys::default(),
+            shell_page: None,
             shells: HashMap::new(),
             folders: HashMap::new(),
             processes: Default::default(),
@@ -619,6 +627,12 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(crate) fn shows_shell(&self, folder: &Path, cx: &App) -> bool {
+        self.shell_page.as_ref().is_some_and(|name| {
+            self.page(name, cx) == Some(self.active) && self.folders.get(name).is_some_and(|d| d == folder)
+        })
+    }
+
     /// The folder searches start from: the file browser's folder, the
     /// active file's folder, or the working directory.
     fn current_dir(&self, cx: &App) -> PathBuf {
@@ -640,7 +654,7 @@ impl Workspace {
     fn is_scratch(&self, i: usize, cx: &App) -> bool {
         matches!(self.items.get(i), Some(Item::Text(e)) if {
             let b = &e.read(cx).buffer;
-            b.path().is_none() && !b.is_modified() && b.text().len_chars() == 0
+            b.path().is_none() && b.name().is_none() && !b.is_modified() && b.text().len_chars() == 0
         })
     }
 
@@ -921,14 +935,34 @@ impl Workspace {
         })
     }
 
+    pub(crate) fn file_editor(&self, path: &Path, canon: &Path, cx: &App) -> Option<Entity<Editor>> {
+        self.items.iter().find_map(|it| match it {
+            Item::Text(e) => e.read(cx).buffer.path().is_some_and(|p| p == canon || p == path).then(|| e.clone()),
+            Item::Dir(_) | Item::Image(_) => None,
+        })
+    }
+
+    fn in_chat(&self) -> bool {
+        self.proposal_chat.as_ref().and_then(WeakEntity::upgrade).is_some_and(|e| self.active_editor() == Some(&e))
+    }
+
+    /// Reads and edits from chat must agree on the live copy, including unsaved work.
+    fn document(&self, path: &Path, cx: &App) -> Option<(WindowId, Entity<Editor>)> {
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Some(e) = self.file_editor(path, &canon, cx) {
+            return Some((self.window_id(), e));
+        }
+        if self.in_chat() {
+            return windows::document(self.window_id(), path, &canon, cx);
+        }
+        None
+    }
+
     /// The editor of the open buffer for `path`; with `load`, a file not
     /// open yet is opened behind the others (a missing one is empty).
     fn editor_for_path(&mut self, path: &Path, load: bool, cx: &mut Context<Self>) -> Option<Entity<Editor>> {
         let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let open = self.items.iter().find_map(|it| match it {
-            Item::Text(e) => e.read(cx).buffer.path().is_some_and(|p| p == canon || p == path).then(|| e.clone()),
-            Item::Dir(_) | Item::Image(_) => None,
-        });
+        let open = self.file_editor(path, &canon, cx);
         if open.is_some() || !load {
             return open;
         }
@@ -970,8 +1004,14 @@ impl Workspace {
     /// Makes a proposal in `path`: `old` must occur once (or be empty in
     /// an empty buffer). Returns its id; the agent's cursor goes there.
     fn propose(&mut self, path: &Path, old: &str, new: &str, cx: &mut Context<Self>) -> Result<u64, String> {
-        let e = self.editor_for_path(path, true, cx).ok_or_else(|| format!("cannot open {}", path.display()))?;
-        e.update(cx, |e, cx| {
+        let (owner, e) = match self.document(path, cx) {
+            Some(found) => found,
+            None => {
+                let e = self.editor_for_path(path, true, cx).ok_or_else(|| format!("cannot open {}", path.display()))?;
+                (self.window_id(), e)
+            }
+        };
+        let result = e.update(cx, |e, cx| {
             let text = e.buffer.text().to_string();
             let from = if old.is_empty() {
                 if !text.is_empty() {
@@ -994,7 +1034,11 @@ impl Workspace {
             e.buffer.set_agent_cursor(Some(from));
             e.edited_elsewhere(cx);
             Ok(id)
-        })
+        });
+        if result.is_ok() && owner != self.window_id() {
+            self.remember_review(owner, &e);
+        }
+        result
     }
 
     /// Accepts or rejects the proposal at or after the cursor in the
@@ -1024,6 +1068,55 @@ impl Workspace {
         })
     }
 
+    fn remember_review(&mut self, id: WindowId, e: &Entity<Editor>) {
+        self.reviews.retain(|(_, w)| w.upgrade().is_some_and(|other| other != *e));
+        self.reviews.push((id, e.downgrade()));
+    }
+
+    /// Move the buffer, not the view: subscriptions, focus and jumps belong
+    /// to the document window. Never activate the file in the chat window.
+    pub(crate) fn take_proposal(
+        &mut self,
+        chat: Entity<Workspace>,
+        editor: Entity<Editor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let buffer = chat.update(cx, |ws, cx| {
+            let i = ws.items.iter().position(|it| matches!(it, Item::Text(e) if *e == editor))?;
+            if i == ws.active || ws.saving.contains(&editor.entity_id()) {
+                return None;
+            }
+            ws.items.remove(i);
+            if i < ws.active {
+                ws.active -= 1;
+            }
+            ws.disk.remove(&editor.entity_id());
+            cx.notify();
+            Some(editor.update(cx, |e, _| std::mem::take(&mut e.buffer)))
+        });
+        let Some(buffer) = buffer else {
+            window.remove_window();
+            return;
+        };
+        let e = self.new_editor(buffer, cx);
+        self.items[0] = Item::Text(e.clone());
+        chat.update(cx, |ws, _| ws.remember_review(self.window_id(), &e));
+        self.show_proposal(&e, window, cx);
+    }
+
+    fn show_proposal(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.items.iter().position(|it| matches!(it, Item::Text(e) if e == editor)) else { return };
+        self.activate(i, window, cx);
+        editor.update(cx, |e, cx| {
+            if let Some(start) = e.buffer.proposals().first().map(|p| p.start) {
+                e.buffer.set_selection(Selection::point(start));
+                e.moved(cx);
+            }
+        });
+        window.activate_window();
+    }
+
     /// Moves to the next proposal: after the cursor in this buffer, else
     /// in the next buffer that has one.
     fn next_proposal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1036,12 +1129,30 @@ impl Workspace {
             let next = b.proposals().iter().find(|p| k > 0 || p.start > head);
             if let Some(start) = next.map(|p| p.start) {
                 let e = e.clone();
+                if self.in_chat() && b.path().is_some() {
+                    let proposal = Some((self.window_id(), e));
+                    cx.defer(move |cx| windows::open(windows::Open { proposal, ..Default::default() }, cx));
+                    return;
+                }
                 self.activate(i, window, cx);
                 e.update(cx, |e, cx| {
                     e.buffer.set_selection(Selection::point(start));
                     e.moved(cx);
                 });
                 return;
+            }
+        }
+        if self.in_chat() {
+            for (id, weak) in &self.reviews {
+                let Some(e) = weak.upgrade() else { continue };
+                if !e.read(cx).buffer.proposals().is_empty()
+                    && let Some((handle, ws)) = windows::workspace(*id, cx)
+                {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        ws.update(cx, |ws, cx| ws.show_proposal(&e, window, cx));
+                    });
+                    return;
+                }
             }
         }
         // Wrapping around in the active buffer.
@@ -1597,11 +1708,24 @@ impl Workspace {
                             ]));
                         }
                     }
+                    "shell-close-confirmed" => {
+                        if let Some(name) = str_arg(1)
+                            && self.shell_page.as_ref() == Some(&name)
+                        {
+                            if arg(2) == Some(&Value::Bool(true)) {
+                                self.quit_confirmed(window, cx);
+                            } else if self.page(&name, cx) == Some(self.active) {
+                                self.close_confirmed(window, cx);
+                            }
+                        }
+                    }
                     k if k.starts_with("shell-") => self.shell_request(items, cx),
                     "process-send" => {
                         if let (Some(id), Some(t)) = (int_arg(1), str_arg(2))
                             && let Err(e) = self.processes.send(id, &t)
                         {
+                            // A missing frame leaves the peer waiting indefinitely.
+                            self.processes.stop(id);
                             self.set_message(format!("Process {id}: {e}"), cx);
                         }
                     }
@@ -1609,6 +1733,8 @@ impl Workspace {
                         if let (Some(id), Some(msg)) = (int_arg(1), arg(2))
                             && let Err(e) = self.processes.send_json(id, msg)
                         {
+                            // A missing frame leaves the peer waiting indefinitely.
+                            self.processes.stop(id);
                             self.set_message(format!("Process {id}: {e}"), cx);
                         }
                     }
@@ -1616,6 +1742,10 @@ impl Workspace {
                         if let Some(id) = int_arg(1) {
                             self.processes.stop(id);
                         }
+                    }
+                    "proposal-chat" => {
+                        self.proposal_chat =
+                            str_arg(1).and_then(|name| self.page_editor(&name, cx)).map(|e| e.downgrade());
                     }
                     "output-buffer" => {
                         if let Some(name) = str_arg(1) {
@@ -2049,15 +2179,16 @@ impl Workspace {
             Some("buffer-text") => match items.get(1).and_then(Value::as_str) {
                 Some(p) => {
                     let p = Path::new(p);
-                    let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-                    self.items
-                        .iter()
-                        .find_map(|it| match it {
-                            Item::Text(e) => {
-                                let b = &e.read(cx).buffer;
-                                b.path().filter(|bp| *bp == p || *bp == canon).map(|_| Value::Str(b.text().to_string()))
+                    self.document(p, cx)
+                        .map(|(_, e)| {
+                            let buffer = &e.read(cx).buffer;
+                            match items.get(2).and_then(Value::as_int) {
+                                None => Value::Str(buffer.text().to_string()),
+                                Some(offset) => match buffer.line_prefix(offset, 8001) {
+                                    Some((line, text)) => Value::List(vec![Value::Int(line as i64), Value::Str(text)]),
+                                    None => Value::sym("past-end"),
+                                },
                             }
-                            Item::Dir(_) | Item::Image(_) => None,
                         })
                         .unwrap_or(Value::Bool(false))
                 }
@@ -2470,6 +2601,13 @@ impl Workspace {
     }
 
     /// Picker results go back to the Scheme `pick` call that opened it.
+    #[cfg(test)]
+    pub(crate) fn test_cancel_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        assert!(self.picker.is_some());
+        self.picker_event(&PickerEvent::Cancel, window, cx);
+        assert!(self.picker.is_none());
+    }
+
     fn picker_event(&mut self, ev: &PickerEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.picker.as_ref().map(|p| p.id) else { return };
         let (kind, value) = match ev {
@@ -2904,6 +3042,16 @@ impl Workspace {
     }
 
     fn close_buffer(&mut self, _: &CloseBuffer, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = &self.shell_page
+            && self.page(name, cx) == Some(self.active)
+        {
+            self.hook("shell-confirm-close", vec![name.clone().into(), Value::Bool(false)]);
+            return;
+        }
+        self.close_confirmed(window, cx);
+    }
+
+    fn close_confirmed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let i = self.active;
         let editors: Vec<Entity<Editor>> = self.active_editor().cloned().into_iter().collect();
         let same = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
@@ -2916,9 +3064,16 @@ impl Workspace {
             if i >= ws.items.len() {
                 return;
             }
-            if finishes {
+            let shell = ws.shell_page.as_ref().is_some_and(|name| ws.page(name, cx) == Some(i));
+            // A shell window normally just has the initial scratch and the
+            // page. Don't take any other buffers with it on Ctrl+W.
+            if finishes || (shell && (0..ws.items.len()).all(|j| i == j || ws.is_scratch(j, cx))) {
                 window.remove_window();
                 return;
+            }
+            if shell && let Some(name) = ws.shell_page.take() {
+                ws.folders.remove(&name);
+                ws.hook("shell-window-closed", vec![Value::Int(ws.window_id() as i64)]);
             }
             if let Item::Text(e) = ws.items.remove(i) {
                 ws.shell_closed(&e, cx);
@@ -3006,6 +3161,14 @@ impl Workspace {
     /// Closes this window (asking about its unsaved changes); Hubert ends
     /// with its last window.
     pub fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = &self.shell_page {
+            self.hook("shell-confirm-close", vec![name.clone().into(), Value::Bool(true)]);
+            return;
+        }
+        self.quit_confirmed(window, cx);
+    }
+
+    fn quit_confirmed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editors = self.all_editors();
         self.confirm_discard(editors, window, cx, |_, window, _| window.remove_window());
     }

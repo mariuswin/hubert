@@ -606,6 +606,11 @@ draw the whole screen. The page stays an ordinary buffer: what you type
 after the prompt is edited as text, output above it is protected, and
 search, selection, the mouse and Escape work as anywhere.
 
+Alt+S focuses a window showing a shell in the current folder (as of the
+last Bash prompt), or opens an ordinary persistent Hubert window. Alt+Shift+S
+always opens a new one. Only the new window runs the hook to start a page.
+Gliver handles switching back; no buffer switch or jump in the caller.
+
 **One Bash per page** (`shell.scm`, `shell.bash`, `app/src/pty.rs`) runs on
 a pseudo-terminal of its own and keeps variables, aliases, functions, `cd`
 and jobs between commands. Hubert draws the prompt and edits the line, so
@@ -924,7 +929,16 @@ its own repository; what is described here is the editor side.
 - `look-up-scheme` finds names and shows what procedures do and how they are
   defined; it is free, so it refuses variables, whose values may be
   private. `run-scheme` evaluates with all of a program's rights and is
-  `'ask`.
+  `'ask`. Evaluation stays on the editor thread. Remote calls and local
+  `system`, `system*` and read pipes suspend on Hubert's process hooks.
+  `cancel-run-scheme` stops the latest pending child in this window; a
+  `sleep` process enforces `run-scheme-timeout` (30 seconds per child).
+  The answer waits for the child's exit hook. This stops a remote client,
+  not necessarily the computation in the other program. Local children
+  get closed input and buffered, newline-normalized text output, not
+  interactive or binary pipes. These are bindings in `(guile-user)`, not
+  a sandbox: module-qualified primitives, blocking library code and long
+  computations can still block the editor.
 - The question for an `'ask` command starts on Cancel (it may come while you
   type), shows a program line by line, and characters that are invisible or
   reorder text as escapes. A call too long to check is refused.

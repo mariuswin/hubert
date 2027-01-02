@@ -955,6 +955,14 @@ mod tests {
         assert_eq!(complete(&mut p, &["hey"]).as_deref(), Some("0; hey"));
         assert_eq!(complete(&mut p, &["ls", "../so"]).as_deref(), Some("0;/../some folder/"));
         assert_eq!(complete(&mut p, &["ls", "~/so"]).as_deref(), Some("0;/~/some folder/"));
+        // Like bash-completion's _filedir, call compopt with a newline IFS.
+        run(
+            &mut p,
+            "",
+            r#"_dirs() { local IFS=$'\n'; compopt -o filenames -o nospace; mapfile -t COMPREPLY < <(compgen -d -- "$2"); }; complete -F _dirs visit"#,
+        );
+        assert_eq!(complete(&mut p, &["visit", "../so"]).as_deref(), Some("1;/../some folder/"));
+        assert_eq!(complete(&mut p, &["visit", "~/so"]).as_deref(), Some("1;/~/some folder/"));
         run(&mut p, "", "complete -W 'start stop' service");
         assert_eq!(complete(&mut p, &["service", "st"]).as_deref(), Some("0; start\x1f stop"));
         p.news.clear();

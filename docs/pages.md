@@ -29,11 +29,14 @@ tag:guix since:30d")`, or `q`.
 
 ## Shell page
 
-**Alt+S** (`shell`) turns to the `*shell*` page: a Bash of your own, with
-your `~/.bashrc`, in the folder you are looking at. What you write after
-the prompt is text like any other; **Enter** runs it. Colours, progress
-bars and programs that ask something work as in a terminal, and `[exit N]`
-shows when a command failed.
+**Alt+S** (`shell`) focuses a Hubert window showing a shell in the folder
+you are looking at, or opens one with a Bash of your own and your `~/.bashrc`.
+`cd` changes which folder matches. **Alt+Shift+S** always opens a fresh
+window. Use Gliver to return; the window you came from stays as it was.
+
+What you write after the prompt is text like any other; **Enter** runs
+it. Colours, progress bars and programs that ask something work as in a
+terminal, and `[exit N]` shows when a command failed.
 
 | Keys | Action |
 |---|---|
@@ -44,8 +47,8 @@ shows when a command failed.
 | Tab | Complete, as Bash does; a picker shows several choices |
 | Ctrl+C | Stop the program; copy, if something is selected; at the prompt, drop the line |
 | Ctrl+D | End of input for the program that runs |
-| Alt+S, Alt+Shift+S | The next shell page, a new one |
-| Ctrl+W | Close the page (asks if something runs) |
+| Alt+S, Alt+Shift+S | Focus or open a shell window here, open a fresh one |
+| Ctrl+W | Close the shell (asks if something runs); the window stays if it has other work |
 | F8, Shift+F8 | The next and previous place (`FILE:LINE`) in the last output |
 
 A password goes straight to the program that asks (`sudo`, `ssh`, `git`):
